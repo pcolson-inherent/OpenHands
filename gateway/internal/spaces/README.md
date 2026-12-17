@@ -12,6 +12,7 @@ fait partie du lot #8. Le service de création vérifie la même liste à chaque
 
 ```json
 {
+  "can_create_group": true,
   "tenants": [
     { "id": "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "kind": "personal", "name": null, "role": "owner" },
     { "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "kind": "group", "name": "Plateforme", "role": "member" }
@@ -21,15 +22,16 @@ fait partie du lot #8. Le service de création vérifie la même liste à chaque
 
 | Champ | Valeur |
 |---|---|
+| `can_create_group` | Champ facultatif à la racine, présent avec la valeur `true` si la création est autorisée. |
 | `id` | UUID canonique minuscule du tenant. |
 | `kind` | `personal` ou `group`. |
 | `name` | Nom du groupe (`tenants.name`, migration 0002). `null` pour un espace personnel : le client affiche son propre libellé traduit. |
 | `role` | `owner`, `admin`, `member` ou `reader` : rôle du compte dans ce tenant. |
 
-- Un compte sans adhésion, ou inconnu de la base, reçoit `{"tenants":[]}` (200).
+- Un compte sans adhésion, ou inconnu de la base, reçoit un tableau `tenants` vide (200).
 - Tri déterministe : l'espace personnel d'abord, puis les groupes par nom (sans
   tenir compte de la casse, puis nom exact), puis par `id`.
-- Aucun champ supplémentaire : l'enveloppe est un objet, comme `GET /v1/tenants/{id}/agents`.
+- L’autorisation de créer un groupe est indépendante des adhésions existantes.
 
 Erreurs, en `application/problem+json` (`{code,title,status,request_id}`, type
 `httpapi.Problem`), sans identité, nom, requête SQL ni texte de cause :
@@ -80,6 +82,7 @@ un : le libellé est une affaire de traduction côté client.
 h, err := spaces.New(spaces.Config{
     Authenticator: auth,   // httpapi.Authenticator du serveur
     DB:            db,     // *sql.DB, driver pgx (github.com/jackc/pgx/v5/stdlib)
+    GroupCreators: creators, // nil masque la création
     Policy:        policy, // provision.ParsePolicy(...)
 })
 mux.Handle(spaces.Pattern, h)

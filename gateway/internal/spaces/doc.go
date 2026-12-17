@@ -8,6 +8,10 @@
 //	{"tenants":[{"id":"<uuid>","kind":"personal","name":null,"role":"owner"},
 //	            {"id":"<uuid>","kind":"group","name":"Plateforme","role":"member"}]}
 //
+// The top-level can_create_group field is present and true only when the
+// policy exposes groups and GroupCreators allows this identity. Omission
+// means creation is unavailable, regardless of the account’s memberships.
+//
 // Every entry has exactly id, kind, name and role. name is the group name
 // (tenants.name, migration 0002) for a group and null for a personal space: the
 // client shows its own translated label for it. An account without any space
