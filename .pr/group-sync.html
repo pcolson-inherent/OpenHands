@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Temporary OIDC grants</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Temporary OIDC grants</b><a href="#f0">gateway/README.md · +19 −0</a><a href="#f1">gateway/groupsync.go · +48 −0</a><a href="#f2">gateway/groupsync_test.go · +54 −0</a><a href="#f3">gateway/managed.go · +5 −1</a><a href="#f4">config/auth.go · +29 −0</a><a href="#f5">config/config_test.go · +10 −0</a><a href="#f6">groupsync/README.md · +163 −0</a><a href="#f7">groupsync/claims.go · +110 −0</a><a href="#f8">groupsync/doc.go · +43 −0</a><a href="#f9">groupsync/engine.go · +170 −0</a><a href="#f10">groupsync/errors.go · +33 −0</a><a href="#f11">groupsync/groupsync_test.go · +445 −0</a><a href="#f12">groupsynctest/contract.go · +353 −0</a><a href="#f13">groupsynctest/memory.go · +252 −0</a><a href="#f14">groupsynctest/memory_test.go · +13 −0</a><a href="#f15">groupsync/mapping.go · +93 −0</a><a href="#f16">groupsync/mapping_test.go · +81 −0</a><a href="#f17">groupsync/membership.go · +132 −0</a><a href="#f18">groupsync/membership_test.go · +77 −0</a><a href="#f19">pgstore/doc.go · +52 −0</a><a href="#f20">pgstore/fixture_test.go · +135 −0</a><a href="#f21">pgstore/migration_test.go · +369 −0</a><a href="#f22">pgstore/postgres_test.go · +243 −0</a><a href="#f23">pgstore/store.go · +262 −0</a><a href="#f24">pgstore/store_test.go · +401 −0</a><a href="#f25">groupsync/storage.go · +48 −0</a><a href="#f26">spaces/README.md · +5 −2</a><a href="#f27">spaces/doc.go · +4 −0</a><a href="#f28">spaces/spaces.go · +1 −1</a><a href="#f29">sql/0011_group_sync.down.sql · +10 −0</a><a href="#f30">sql/0011_group_sync.up.sql · +123 −0</a></nav><main><h1>Manual access survives group changes</h1><p>Previously only manual membership existed. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/groupsync.go#L20">login callback</a> now reconciles verified claims before issuing the browser session. Each <a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/engine.go#L84">reconciliation</a> replaces only the synchronized grants of this account.</p>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Temporary OIDC grants</b><a href="#f0">gateway/README.md · +19 −0</a><a href="#f1">gateway/groupsync.go · +50 −0</a><a href="#f2">gateway/groupsync_test.go · +54 −0</a><a href="#f3">gateway/managed.go · +5 −1</a><a href="#f4">config/auth.go · +29 −0</a><a href="#f5">config/config_test.go · +10 −0</a><a href="#f6">groupsync/README.md · +163 −0</a><a href="#f7">groupsync/claims.go · +110 −0</a><a href="#f8">groupsync/doc.go · +43 −0</a><a href="#f9">groupsync/engine.go · +170 −0</a><a href="#f10">groupsync/errors.go · +33 −0</a><a href="#f11">groupsync/groupsync_test.go · +445 −0</a><a href="#f12">groupsynctest/contract.go · +353 −0</a><a href="#f13">groupsynctest/memory.go · +252 −0</a><a href="#f14">groupsynctest/memory_test.go · +13 −0</a><a href="#f15">groupsync/mapping.go · +93 −0</a><a href="#f16">groupsync/mapping_test.go · +81 −0</a><a href="#f17">groupsync/membership.go · +132 −0</a><a href="#f18">groupsync/membership_test.go · +77 −0</a><a href="#f19">pgstore/doc.go · +56 −0</a><a href="#f20">pgstore/fixture_test.go · +135 −0</a><a href="#f21">pgstore/migration_test.go · +369 −0</a><a href="#f22">pgstore/postgres_test.go · +243 −0</a><a href="#f23">pgstore/store.go · +260 −0</a><a href="#f24">pgstore/store_test.go · +430 −0</a><a href="#f25">groupsync/storage.go · +48 −0</a><a href="#f26">spaces/README.md · +5 −2</a><a href="#f27">spaces/doc.go · +4 −0</a><a href="#f28">spaces/spaces.go · +1 −1</a><a href="#f29">sql/0011_group_sync.down.sql · +10 −0</a><a href="#f30">sql/0011_group_sync.up.sql · +123 −0</a></nav><main><h1>Manual access survives group changes</h1><p>Previously only manual membership existed. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/cmd/gateway/groupsync.go#L20">login callback</a> now reconciles verified claims before issuing the browser session. Each <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/engine.go#L84">reconciliation</a> replaces only the synchronized grants of this account.</p>
 <svg viewBox="0 0 760 170" role="img" aria-label="A manual reader gains temporary admin access through OIDC and retains reader access after expiry"><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Verified login → Manual reader + synced admin → Admin</text><text x="380" y="132">Grant expires or is removed → Manual reader remains</text></svg>
-<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/migrations/sql/0011_group_sync.up.sql#L75">effective view</a> ignores expired grants. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/groupsync_test.go#L8">login test</a> checks renewal, removal and refusal on storage failure. Callers adopt the view in subsequent layers. Browser activity alone cannot renew grants.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/migrations/sql/0011_group_sync.up.sql#L75">effective view</a> ignores expired grants. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/cmd/gateway/groupsync_test.go#L8">login test</a> checks renewal, removal and refusal on storage failure. Callers adopt the view in subsequent layers. Browser activity alone cannot renew grants.</p><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/pgstore/store_test.go#L403">restricted role test</a> replaces an existing grant using SELECT, INSERT and DELETE on the synchronized table. An account lock serializes replacements.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
 index 8174c7d..51f7b08 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
@@ -28,12 +28,12 @@ index 8174c7d..51f7b08 100644
 +does not extend access. The gateway needs SELECT, INSERT and DELETE on
 +synced_memberships, SELECT on effective_memberships and row locking privileges
 +on users and tenants. Keep the same configuration on every replica.</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/groupsync.go#L21">gateway/cmd/gateway/groupsync.go:21</a><details><summary>Source changes · +48 −0</summary><pre>diff --git a/gateway/cmd/gateway/groupsync.go b/gateway/cmd/gateway/groupsync.go
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/cmd/gateway/groupsync.go#L21">gateway/cmd/gateway/groupsync.go:21</a><details><summary>Source changes · +50 −0</summary><pre>diff --git a/gateway/cmd/gateway/groupsync.go b/gateway/cmd/gateway/groupsync.go
 new file mode 100644
-index 0000000..d1b78ae
+index 0000000..a94ef57
 --- /dev/null
 +++ b/gateway/cmd/gateway/groupsync.go
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,50 @@
 +package main
 +
 +import (
@@ -69,7 +69,9 @@ index 0000000..d1b78ae
 +&#9;var ready bool
 +&#9;if err := db.QueryRowContext(ctx, `SELECT has_table_privilege(&#x27;synced_memberships&#x27;,&#x27;SELECT&#x27;)
 + AND has_table_privilege(&#x27;synced_memberships&#x27;,&#x27;INSERT&#x27;) AND has_table_privilege(&#x27;synced_memberships&#x27;,&#x27;DELETE&#x27;)
-+ AND has_table_privilege(&#x27;effective_memberships&#x27;,&#x27;SELECT&#x27;)`).Scan(&amp;ready); err != nil || !ready {
++ AND has_table_privilege(&#x27;effective_memberships&#x27;,&#x27;SELECT&#x27;)
++ AND has_column_privilege(&#x27;users&#x27;,&#x27;id&#x27;,&#x27;SELECT&#x27;) AND has_any_column_privilege(&#x27;users&#x27;,&#x27;UPDATE&#x27;)
++ AND has_column_privilege(&#x27;tenants&#x27;,&#x27;lock_version&#x27;,&#x27;UPDATE&#x27;)`).Scan(&amp;ready); err != nil || !ready {
 +&#9;&#9;return nil, errors.New(&quot;group synchronization requires migration 0011 and database privileges&quot;)
 +&#9;}
 +&#9;store, err := pgstore.New(db)
@@ -82,7 +84,7 @@ index 0000000..d1b78ae
 +&#9;}
 +&#9;return syncBeforeSession{engine: engine, next: next}, nil
 +}</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/groupsync_test.go#L8">gateway/cmd/gateway/groupsync_test.go:8</a><details><summary>Source changes · +54 −0</summary><pre>diff --git a/gateway/cmd/gateway/groupsync_test.go b/gateway/cmd/gateway/groupsync_test.go
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/cmd/gateway/groupsync_test.go#L8">gateway/cmd/gateway/groupsync_test.go:8</a><details><summary>Source changes · +54 −0</summary><pre>diff --git a/gateway/cmd/gateway/groupsync_test.go b/gateway/cmd/gateway/groupsync_test.go
 new file mode 100644
 index 0000000..59fe7aa
 --- /dev/null
@@ -142,7 +144,7 @@ index 0000000..59fe7aa
 +&#9;}
 +&#9;g.assertNoSecretInLogs()
 +}</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/managed.go#L79">gateway/cmd/gateway/managed.go:79</a><details><summary>Source changes · +5 −1</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/cmd/gateway/managed.go#L79">gateway/cmd/gateway/managed.go:79</a><details><summary>Source changes · +5 −1</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
 index e7f17a1..9aedc11 100644
 --- a/gateway/cmd/gateway/managed.go
 +++ b/gateway/cmd/gateway/managed.go
@@ -159,7 +161,7 @@ index e7f17a1..9aedc11 100644
  &#9;if err != nil {
  &#9;&#9;return nil, err
  &#9;}</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/config/auth.go#L55">gateway/internal/config/auth.go:55</a><details><summary>Source changes · +29 −0</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/config/auth.go#L55">gateway/internal/config/auth.go:55</a><details><summary>Source changes · +29 −0</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
 index 6995549..b1980f8 100644
 --- a/gateway/internal/config/auth.go
 +++ b/gateway/internal/config/auth.go
@@ -227,7 +229,7 @@ index 6995549..b1980f8 100644
 +&#9;}
 +&#9;return groupsync.NewMappingTable(mappings...)
 +}</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/config/config_test.go#L17">gateway/internal/config/config_test.go:17</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/config/config_test.go#L17">gateway/internal/config/config_test.go:17</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
 index 90c8543..a63515e 100644
 --- a/gateway/internal/config/config_test.go
 +++ b/gateway/internal/config/config_test.go
@@ -245,7 +247,7 @@ index 90c8543..a63515e 100644
 +&#9;&#9;}
 +&#9;}
 +}</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/README.md#L1">gateway/internal/groupsync/README.md:1</a><details><summary>Source changes · +163 −0</summary><pre>diff --git a/gateway/internal/groupsync/README.md b/gateway/internal/groupsync/README.md
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/README.md#L1">gateway/internal/groupsync/README.md:1</a><details><summary>Source changes · +163 −0</summary><pre>diff --git a/gateway/internal/groupsync/README.md b/gateway/internal/groupsync/README.md
 new file mode 100644
 index 0000000..7f045f0
 --- /dev/null
@@ -414,7 +416,7 @@ index 0000000..7f045f0
 +go vet ./internal/groupsync/...
 +GROUPSYNC_PG_REQUIRED=1 go test -race -count=1 ./internal/groupsync/...
 +```</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/claims.go#L38">gateway/internal/groupsync/claims.go:38</a><details><summary>Source changes · +110 −0</summary><pre>diff --git a/gateway/internal/groupsync/claims.go b/gateway/internal/groupsync/claims.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/claims.go#L38">gateway/internal/groupsync/claims.go:38</a><details><summary>Source changes · +110 −0</summary><pre>diff --git a/gateway/internal/groupsync/claims.go b/gateway/internal/groupsync/claims.go
 new file mode 100644
 index 0000000..3432fc6
 --- /dev/null
@@ -530,7 +532,7 @@ index 0000000..3432fc6
 +&#9;sort.Strings(out)
 +&#9;return out
 +}</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/doc.go#L1">gateway/internal/groupsync/doc.go:1</a><details><summary>Source changes · +43 −0</summary><pre>diff --git a/gateway/internal/groupsync/doc.go b/gateway/internal/groupsync/doc.go
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/doc.go#L1">gateway/internal/groupsync/doc.go:1</a><details><summary>Source changes · +43 −0</summary><pre>diff --git a/gateway/internal/groupsync/doc.go b/gateway/internal/groupsync/doc.go
 new file mode 100644
 index 0000000..642e8ee
 --- /dev/null
@@ -579,7 +581,7 @@ index 0000000..642e8ee
 +// stays separate. Store is the transactional port and groupsynctest provides
 +// the in-memory implementation plus RunStoreContract for real adapters.
 +package groupsync</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/engine.go#L50">gateway/internal/groupsync/engine.go:50</a><details><summary>Source changes · +170 −0</summary><pre>diff --git a/gateway/internal/groupsync/engine.go b/gateway/internal/groupsync/engine.go
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/engine.go#L50">gateway/internal/groupsync/engine.go:50</a><details><summary>Source changes · +170 −0</summary><pre>diff --git a/gateway/internal/groupsync/engine.go b/gateway/internal/groupsync/engine.go
 new file mode 100644
 index 0000000..32079ad
 --- /dev/null
@@ -755,7 +757,7 @@ index 0000000..32079ad
 +&#9;copy(out, grants)
 +&#9;return out
 +}</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/errors.go#L31">gateway/internal/groupsync/errors.go:31</a><details><summary>Source changes · +33 −0</summary><pre>diff --git a/gateway/internal/groupsync/errors.go b/gateway/internal/groupsync/errors.go
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/errors.go#L31">gateway/internal/groupsync/errors.go:31</a><details><summary>Source changes · +33 −0</summary><pre>diff --git a/gateway/internal/groupsync/errors.go b/gateway/internal/groupsync/errors.go
 new file mode 100644
 index 0000000..e71a2e9
 --- /dev/null
@@ -794,7 +796,7 @@ index 0000000..e71a2e9
 +func (e *unavailableError) Error() string        { return ErrUnavailable.Error() }
 +func (e *unavailableError) Unwrap() error        { return e.cause }
 +func (e *unavailableError) Is(target error) bool { return target == ErrUnavailable }</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/groupsync_test.go#L29">gateway/internal/groupsync/groupsync_test.go:29</a><details><summary>Source changes · +445 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsync_test.go b/gateway/internal/groupsync/groupsync_test.go
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/groupsync_test.go#L29">gateway/internal/groupsync/groupsync_test.go:29</a><details><summary>Source changes · +445 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsync_test.go b/gateway/internal/groupsync/groupsync_test.go
 new file mode 100644
 index 0000000..da945eb
 --- /dev/null
@@ -1245,7 +1247,7 @@ index 0000000..da945eb
 +&#9;&#9;}
 +&#9;}
 +}</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/groupsynctest/contract.go#L27">gateway/internal/groupsync/groupsynctest/contract.go:27</a><details><summary>Source changes · +353 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/contract.go b/gateway/internal/groupsync/groupsynctest/contract.go
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/groupsynctest/contract.go#L27">gateway/internal/groupsync/groupsynctest/contract.go:27</a><details><summary>Source changes · +353 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/contract.go b/gateway/internal/groupsync/groupsynctest/contract.go
 new file mode 100644
 index 0000000..a07d62c
 --- /dev/null
@@ -1604,7 +1606,7 @@ index 0000000..a07d62c
 +&#9;&#9;}
 +&#9;})
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/groupsynctest/memory.go#L33">gateway/internal/groupsync/groupsynctest/memory.go:33</a><details><summary>Source changes · +252 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/memory.go b/gateway/internal/groupsync/groupsynctest/memory.go
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/groupsynctest/memory.go#L33">gateway/internal/groupsync/groupsynctest/memory.go:33</a><details><summary>Source changes · +252 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/memory.go b/gateway/internal/groupsync/groupsynctest/memory.go
 new file mode 100644
 index 0000000..d01fce7
 --- /dev/null
@@ -1862,7 +1864,7 @@ index 0000000..d01fce7
 +&#9;})
 +&#9;return out, nil
 +}</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/groupsynctest/memory_test.go#L9">gateway/internal/groupsync/groupsynctest/memory_test.go:9</a><details><summary>Source changes · +13 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/memory_test.go b/gateway/internal/groupsync/groupsynctest/memory_test.go
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/groupsynctest/memory_test.go#L9">gateway/internal/groupsync/groupsynctest/memory_test.go:9</a><details><summary>Source changes · +13 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/memory_test.go b/gateway/internal/groupsync/groupsynctest/memory_test.go
 new file mode 100644
 index 0000000..d058509
 --- /dev/null
@@ -1881,7 +1883,7 @@ index 0000000..d058509
 +&#9;&#9;return groupsynctest.NewMemory()
 +&#9;})
 +}</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/mapping.go#L36">gateway/internal/groupsync/mapping.go:36</a><details><summary>Source changes · +93 −0</summary><pre>diff --git a/gateway/internal/groupsync/mapping.go b/gateway/internal/groupsync/mapping.go
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/mapping.go#L36">gateway/internal/groupsync/mapping.go:36</a><details><summary>Source changes · +93 −0</summary><pre>diff --git a/gateway/internal/groupsync/mapping.go b/gateway/internal/groupsync/mapping.go
 new file mode 100644
 index 0000000..cb44a77
 --- /dev/null
@@ -1980,7 +1982,7 @@ index 0000000..cb44a77
 +&#9;})
 +&#9;return out
 +}</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/mapping_test.go#L12">gateway/internal/groupsync/mapping_test.go:12</a><details><summary>Source changes · +81 −0</summary><pre>diff --git a/gateway/internal/groupsync/mapping_test.go b/gateway/internal/groupsync/mapping_test.go
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/mapping_test.go#L12">gateway/internal/groupsync/mapping_test.go:12</a><details><summary>Source changes · +81 −0</summary><pre>diff --git a/gateway/internal/groupsync/mapping_test.go b/gateway/internal/groupsync/mapping_test.go
 new file mode 100644
 index 0000000..a0083fa
 --- /dev/null
@@ -2067,7 +2069,7 @@ index 0000000..a0083fa
 +&#9;&#9;}
 +&#9;}
 +}</pre></details></section>
-<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/membership.go#L25">gateway/internal/groupsync/membership.go:25</a><details><summary>Source changes · +132 −0</summary><pre>diff --git a/gateway/internal/groupsync/membership.go b/gateway/internal/groupsync/membership.go
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/membership.go#L25">gateway/internal/groupsync/membership.go:25</a><details><summary>Source changes · +132 −0</summary><pre>diff --git a/gateway/internal/groupsync/membership.go b/gateway/internal/groupsync/membership.go
 new file mode 100644
 index 0000000..f45bbab
 --- /dev/null
@@ -2205,7 +2207,7 @@ index 0000000..f45bbab
 +&#9;}
 +&#9;return best, found
 +}</pre></details></section>
-<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/membership_test.go#L11">gateway/internal/groupsync/membership_test.go:11</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/internal/groupsync/membership_test.go b/gateway/internal/groupsync/membership_test.go
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/membership_test.go#L11">gateway/internal/groupsync/membership_test.go:11</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/internal/groupsync/membership_test.go b/gateway/internal/groupsync/membership_test.go
 new file mode 100644
 index 0000000..d4841bc
 --- /dev/null
@@ -2288,12 +2290,12 @@ index 0000000..d4841bc
 +&#9;&#9;t.Fatal(&quot;empty membership list resolved&quot;)
 +&#9;}
 +}</pre></details></section>
-<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/doc.go#L1">gateway/internal/groupsync/pgstore/doc.go:1</a><details><summary>Source changes · +52 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/doc.go b/gateway/internal/groupsync/pgstore/doc.go
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/pgstore/doc.go#L1">gateway/internal/groupsync/pgstore/doc.go:1</a><details><summary>Source changes · +56 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/doc.go b/gateway/internal/groupsync/pgstore/doc.go
 new file mode 100644
-index 0000000..e02a4ca
+index 0000000..f0447f3
 --- /dev/null
 +++ b/gateway/internal/groupsync/pgstore/doc.go
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,56 @@
 +// Package pgstore implements groupsync.Store on PostgreSQL using the schema of
 +// migration 0011_group_sync (on top of 0001_identity_tenancy and 0002_groups).
 +//
@@ -2322,11 +2324,15 @@ index 0000000..e02a4ca
 +// need the membership source or synchronized expiry (for example the groupsync
 +// store itself) read the underlying tables through Store/Tx.
 +//
++// The replacement needs SELECT, INSERT and DELETE on synced_memberships.
++// The account lock requires SELECT on users.id and UPDATE on at least one
++// users column. The managed gateway also requires UPDATE on tenants.lock_version.
++//
 +// # Transactions and concurrency
 +//
 +// InTx runs at READ COMMITTED. ReplaceSyncedMemberships validates every grant
 +// and target before changing rows, then locks the user row with SELECT ... FOR
-+// UPDATE to serialize concurrent replacements for the same account; manual
++// NO KEY UPDATE to serialize concurrent replacements for the same account; manual
 +// rows are never touched. A failed callback or cancellation rolls back every
 +// write. Serialization failures and deadlocks (SQLSTATE 40001, 40P01) are
 +// reported as groupsync.ErrRetry with the driver cause reachable via
@@ -2346,7 +2352,7 @@ index 0000000..e02a4ca
 +// end. Without Docker the tests skip; set GROUPSYNC_PG_REQUIRED=1 (CI) to fail
 +// instead.
 +package pgstore</pre></details></section>
-<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/fixture_test.go#L29">gateway/internal/groupsync/pgstore/fixture_test.go:29</a><details><summary>Source changes · +135 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/fixture_test.go b/gateway/internal/groupsync/pgstore/fixture_test.go
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/pgstore/fixture_test.go#L29">gateway/internal/groupsync/pgstore/fixture_test.go:29</a><details><summary>Source changes · +135 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/fixture_test.go b/gateway/internal/groupsync/pgstore/fixture_test.go
 new file mode 100644
 index 0000000..ff3cded
 --- /dev/null
@@ -2487,7 +2493,7 @@ index 0000000..ff3cded
 +&#9;&#9;rawTenant.String(), rawUser.String(), string(m.Role))
 +&#9;return err
 +}</pre></details></section>
-<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/migration_test.go#L16">gateway/internal/groupsync/pgstore/migration_test.go:16</a><details><summary>Source changes · +369 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/migration_test.go b/gateway/internal/groupsync/pgstore/migration_test.go
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/pgstore/migration_test.go#L16">gateway/internal/groupsync/pgstore/migration_test.go:16</a><details><summary>Source changes · +369 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/migration_test.go b/gateway/internal/groupsync/pgstore/migration_test.go
 new file mode 100644
 index 0000000..44d3503
 --- /dev/null
@@ -2862,7 +2868,7 @@ index 0000000..44d3503
 +&#9;&#9;}
 +&#9;}
 +}</pre></details></section>
-<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/postgres_test.go#L37">gateway/internal/groupsync/pgstore/postgres_test.go:37</a><details><summary>Source changes · +243 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/postgres_test.go b/gateway/internal/groupsync/pgstore/postgres_test.go
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/pgstore/postgres_test.go#L37">gateway/internal/groupsync/pgstore/postgres_test.go:37</a><details><summary>Source changes · +243 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/postgres_test.go b/gateway/internal/groupsync/pgstore/postgres_test.go
 new file mode 100644
 index 0000000..5f37cd0
 --- /dev/null
@@ -3111,12 +3117,12 @@ index 0000000..5f37cd0
 +&#9;sort.Strings(out)
 +&#9;return out
 +}</pre></details></section>
-<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/store.go#L23">gateway/internal/groupsync/pgstore/store.go:23</a><details><summary>Source changes · +262 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/store.go b/gateway/internal/groupsync/pgstore/store.go
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/pgstore/store.go#L23">gateway/internal/groupsync/pgstore/store.go:23</a><details><summary>Source changes · +260 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/store.go b/gateway/internal/groupsync/pgstore/store.go
 new file mode 100644
-index 0000000..fd0bcf0
+index 0000000..f86d6c3
 --- /dev/null
 +++ b/gateway/internal/groupsync/pgstore/store.go
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,260 @@
 +package pgstore
 +
 +import (
@@ -3229,10 +3235,10 @@ index 0000000..fd0bcf0
 +
 +&#9;// Serialize replacements for one account so concurrent transactions cannot
 +&#9;// interleave delete/insert and leave a mixture of grants or unique
-+&#9;// conflicts. FOR UPDATE also reports an unknown account as not found.
++&#9;// conflicts. FOR NO KEY UPDATE also reports an unknown account as not found.
 +&#9;var locked string
 +&#9;err := t.tx.QueryRowContext(ctx,
-+&#9;&#9;`SELECT id::text FROM users WHERE id = $1::uuid FOR UPDATE`,
++&#9;&#9;`SELECT id::text FROM users WHERE id = $1::uuid FOR NO KEY UPDATE`,
 +&#9;&#9;rawUserID).Scan(&amp;locked)
 +&#9;switch {
 +&#9;case errors.Is(err, sql.ErrNoRows):
@@ -3268,11 +3274,9 @@ index 0000000..fd0bcf0
 +&#9;&#9;expires := g.ExpiresAt.UTC().Truncate(time.Microsecond)
 +&#9;&#9;if _, err := t.tx.ExecContext(ctx, `
 +&#9;&#9;&#9;INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
-+&#9;&#9;&#9;VALUES ($1::uuid, $2::uuid, $3, $4::timestamptz)
-+&#9;&#9;&#9;ON CONFLICT (tenant_id, user_id) DO UPDATE
-+&#9;&#9;&#9;   SET role = EXCLUDED.role, expires_at = EXCLUDED.expires_at`,
++&#9;&#9;&#9;VALUES ($1::uuid, $2::uuid, $3, $4::timestamptz)`,
 +&#9;&#9;&#9;g.TenantID.String(), rawUserID, string(g.Role), expires); err != nil {
-+&#9;&#9;&#9;return fmt.Errorf(&quot;pgstore: upsert synchronized membership: %w&quot;, err)
++&#9;&#9;&#9;return fmt.Errorf(&quot;pgstore: insert synchronized membership: %w&quot;, err)
 +&#9;&#9;}
 +&#9;}
 +&#9;return nil
@@ -3379,12 +3383,12 @@ index 0000000..fd0bcf0
 +&#9;}
 +&#9;return nil
 +}</pre></details></section>
-<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/store_test.go#L18">gateway/internal/groupsync/pgstore/store_test.go:18</a><details><summary>Source changes · +401 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/store_test.go b/gateway/internal/groupsync/pgstore/store_test.go
+<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/pgstore/store_test.go#L18">gateway/internal/groupsync/pgstore/store_test.go:18</a><details><summary>Source changes · +430 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/store_test.go b/gateway/internal/groupsync/pgstore/store_test.go
 new file mode 100644
-index 0000000..fe9d646
+index 0000000..ce38eef
 --- /dev/null
 +++ b/gateway/internal/groupsync/pgstore/store_test.go
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,430 @@
 +package pgstore_test
 +
 +import (
@@ -3785,8 +3789,37 @@ index 0000000..fe9d646
 +&#9;&#9;t.Errorf(&quot;after revocation memberships = %#v (manualKept=%v adminRevoked=%v readerSynced=%v)&quot;,
 +&#9;&#9;&#9;ms, manualKept, adminRevoked, readerSynced)
 +&#9;}
++}
++
++func TestReplaceWithRestrictedSyncRole(t *testing.T) {
++&#9;db := openDB(t, 1)
++&#9;f := newFixture(t, db)
++&#9;user, team := testUser(t, 1), testTenant(t, 10)
++&#9;if err := f.SeedAccount(fixtureIssuer, &quot;alice&quot;, user); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.SeedTenant(team, access.KindGroup); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;roleName := &quot;sync_writer_&quot; + randomHex(6)
++&#9;if _, err := db.Exec(fmt.Sprintf(`CREATE ROLE %[1]s;
++ GRANT SELECT, INSERT, DELETE ON synced_memberships TO %[1]s;
++ GRANT SELECT, UPDATE(id) ON users TO %[1]s;
++ GRANT SELECT, UPDATE(lock_version) ON tenants TO %[1]s;
++ SET ROLE %[1]s`, roleName)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for _, role := range []access.Role{access.RoleMember, access.RoleReader} {
++&#9;&#9;if err := replaceMemberships(f, user, []groupsync.Grant{{TenantID: team, Role: role, ExpiresAt: time.Now().Add(time.Minute)}}); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;var got string
++&#9;&#9;if err := db.QueryRow(&quot;SELECT role FROM synced_memberships WHERE user_id=$1&quot;, user.String()).Scan(&amp;got); err != nil || got != string(role) {
++&#9;&#9;&#9;t.Fatalf(&quot;role = %s, error %v&quot;, got, err)
++&#9;&#9;}
++&#9;}
 +}</pre></details></section>
-<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/storage.go#L1">gateway/internal/groupsync/storage.go:1</a><details><summary>Source changes · +48 −0</summary><pre>diff --git a/gateway/internal/groupsync/storage.go b/gateway/internal/groupsync/storage.go
+<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/groupsync/storage.go#L1">gateway/internal/groupsync/storage.go:1</a><details><summary>Source changes · +48 −0</summary><pre>diff --git a/gateway/internal/groupsync/storage.go b/gateway/internal/groupsync/storage.go
 new file mode 100644
 index 0000000..69c282b
 --- /dev/null
@@ -3840,7 +3873,7 @@ index 0000000..69c282b
 +&#9;// source. It returns ErrAccountNotFound for an unknown account.
 +&#9;ListMemberships(ctx context.Context, userID access.UserID) ([]Membership, error)
 +}</pre></details></section>
-<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/spaces/README.md#L1">gateway/internal/spaces/README.md:1</a><details><summary>Source changes · +5 −2</summary><pre>diff --git a/gateway/internal/spaces/README.md b/gateway/internal/spaces/README.md
+<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/spaces/README.md#L1">gateway/internal/spaces/README.md:1</a><details><summary>Source changes · +5 −2</summary><pre>diff --git a/gateway/internal/spaces/README.md b/gateway/internal/spaces/README.md
 index 146e9ef..f9cd7f3 100644
 --- a/gateway/internal/spaces/README.md
 +++ b/gateway/internal/spaces/README.md
@@ -3879,7 +3912,7 @@ index 146e9ef..f9cd7f3 100644
      Policy:        policy, // provision.ParsePolicy(...)
  })
  mux.Handle(spaces.Pattern, h)</pre></details></section>
-<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/spaces/doc.go#L1">gateway/internal/spaces/doc.go:1</a><details><summary>Source changes · +4 −0</summary><pre>diff --git a/gateway/internal/spaces/doc.go b/gateway/internal/spaces/doc.go
+<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/spaces/doc.go#L1">gateway/internal/spaces/doc.go:1</a><details><summary>Source changes · +4 −0</summary><pre>diff --git a/gateway/internal/spaces/doc.go b/gateway/internal/spaces/doc.go
 index deb361a..29272a0 100644
 --- a/gateway/internal/spaces/doc.go
 +++ b/gateway/internal/spaces/doc.go
@@ -3894,7 +3927,7 @@ index deb361a..29272a0 100644
  // Every entry has exactly id, kind, name and role. name is the group name
  // (tenants.name, migration 0002) for a group and null for a personal space: the
  // client shows its own translated label for it. An account without any space</pre></details></section>
-<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/spaces/spaces.go#L55">gateway/internal/spaces/spaces.go:55</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/internal/spaces/spaces.go b/gateway/internal/spaces/spaces.go
+<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/internal/spaces/spaces.go#L55">gateway/internal/spaces/spaces.go:55</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/internal/spaces/spaces.go b/gateway/internal/spaces/spaces.go
 index 0154dcc..66c983c 100644
 --- a/gateway/internal/spaces/spaces.go
 +++ b/gateway/internal/spaces/spaces.go
@@ -3907,7 +3940,7 @@ index 0154dcc..66c983c 100644
  type Config struct {
  &#9;// Authenticator establishes the identity from server-verified material.
  &#9;Authenticator httpapi.Authenticator</pre></details></section>
-<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/migrations/sql/0011_group_sync.down.sql#L6">gateway/migrations/sql/0011_group_sync.down.sql:6</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/gateway/migrations/sql/0011_group_sync.down.sql b/gateway/migrations/sql/0011_group_sync.down.sql
+<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/migrations/sql/0011_group_sync.down.sql#L6">gateway/migrations/sql/0011_group_sync.down.sql:6</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/gateway/migrations/sql/0011_group_sync.down.sql b/gateway/migrations/sql/0011_group_sync.down.sql
 new file mode 100644
 index 0000000..696ecc8
 --- /dev/null
@@ -3923,7 +3956,7 @@ index 0000000..696ecc8
 +DROP FUNCTION IF EXISTS enforce_synced_membership_group_only();
 +
 +COMMIT;</pre></details></section>
-<section id="f30"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/migrations/sql/0011_group_sync.up.sql#L15">gateway/migrations/sql/0011_group_sync.up.sql:15</a><details><summary>Source changes · +123 −0</summary><pre>diff --git a/gateway/migrations/sql/0011_group_sync.up.sql b/gateway/migrations/sql/0011_group_sync.up.sql
+<section id="f30"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fe9585821d67426820ab37e95288304433458ac/gateway/migrations/sql/0011_group_sync.up.sql#L15">gateway/migrations/sql/0011_group_sync.up.sql:15</a><details><summary>Source changes · +123 −0</summary><pre>diff --git a/gateway/migrations/sql/0011_group_sync.up.sql b/gateway/migrations/sql/0011_group_sync.up.sql
 new file mode 100644
 index 0000000..2e68d35
 --- /dev/null
