@@ -3,7 +3,7 @@
   "info": {
     "title": "Agent Canvas managed gateway",
     "version": "1.0.0",
-    "description": "HTTP contract of the managed-mode gateway. The tenant is always selected explicitly in the request path and is a canonical lowercase UUID. Identity is established only by the server (never by browser-supplied identity headers) and every tenant decision is made server-side. The kagent destination is chosen by server configuration only and no request field can select or influence it. When kagent or any server dependency is unavailable the gateway answers 503 and never falls back to another backend. Breaking changes require a new major version and a new /v{major} path prefix."
+    "description": "HTTP contract of the managed-mode gateway. The tenant is always selected explicitly in the request path and is a nonzero canonical lowercase UUID. Identity is established only by the server (never by browser-supplied identity headers) and every tenant decision is made server-side. The kagent destination is chosen by server configuration only and no request field can select or influence it. Business requests stop at the first failed check. An unavailable dependency returns 503 only when the request reaches it. For example, a missing session returns 401 before the catalogue is queried, even during a kagent outage. The gateway never falls back to another backend. Breaking changes require a new major version and a new /v{major} path prefix."
   },
   "servers": [{ "url": "/" }],
   "paths": {
@@ -25,7 +25,7 @@
       "get": {
         "operationId": "getReadiness",
         "summary": "Readiness probe",
-        "description": "Ready only when every dependency required to serve business routes is usable. This probe informs the orchestrator. Each business request checks its own dependencies and returns 503 if one it needs is unavailable.",
+        "description": "Ready only when every dependency required to serve business routes is usable. This probe informs the orchestrator. The probe does not override the outcome of an individual request.",
         "security": [],
         "responses": {
           "200": {
@@ -92,7 +92,7 @@
     },
     "responses": {
       "InvalidTenant": {
-        "description": "The tenant identifier is not a canonical lowercase UUID.",
+        "description": "The tenant identifier is not a nonzero canonical lowercase UUID.",
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "Unauthenticated": {
@@ -111,7 +111,7 @@
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "Unavailable": {
-        "description": "The gateway or a dependency (identity, tenant authorization, kagent) is unavailable. The gateway fails closed and never falls back to another backend.",
+        "description": "A dependency reached while processing this request is unavailable. The gateway fails closed and never falls back to another backend.",
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       }
     },
