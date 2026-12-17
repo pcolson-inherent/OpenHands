@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Reading a group journal</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Reading a group journal</b><a href="#f0">gateway/README.md · +13 −0</a><a href="#f1">api/openapi.json · +61 −0</a><a href="#f2">gateway/audit_test.go · +86 −0</a><a href="#f3">gateway/managed.go · +17 −0</a><a href="#f4">gateway/managed_refusal_test.go · +9 −8</a><a href="#f5">audit/README.md · +4 −9</a><a href="#f6">audit/authz.go · +5 −0</a><a href="#f7">httpaudit/authorizer.go · +65 −0</a><a href="#f8">httpaudit/cursor.go · +63 −0</a><a href="#f9">httpaudit/cursor_test.go · +65 −0</a><a href="#f10">httpaudit/doc.go · +97 −0</a><a href="#f11">httpaudit/handler.go · +414 −0</a><a href="#f12">httpaudit/handler_test.go · +693 −0</a><a href="#f13">httpaudit/harness_test.go · +534 −0</a><a href="#f14">httpaudit/identity.go · +48 −0</a><a href="#f15">config/auth.go · +11 −5</a><a href="#f16">httpapi/contract_test.go · +2 −2</a></nav><main><h1>Reading a group journal</h1><p>Previously the journal had a storage API only. The new <a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/handler.go#L170">HTTP handler</a> verifies the session, checks scope and records the read before releasing any events.</p><svg viewBox="0 0 760 170" role="img" aria-label="An authorized reader receives a filtered page. A revoked reader receives no events."><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Owner or admin → Record read → Return retained events</text><text x="380" y="132">Expired grant or archived group → Deny → No events</text></svg><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/authorizer.go#L30">role check</a> uses effective membership when synchronization is enabled. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/cmd/gateway/audit_test.go#L10">managed test</a> exercises expiry and cross-group isolation. The purge job follows separately.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +13 −0</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Reading a group journal</b><a href="#f0">gateway/README.md · +13 −0</a><a href="#f1">api/openapi.json · +61 −0</a><a href="#f2">gateway/audit_test.go · +86 −0</a><a href="#f3">gateway/managed.go · +17 −0</a><a href="#f4">gateway/managed_refusal_test.go · +9 −8</a><a href="#f5">audit/README.md · +4 −9</a><a href="#f6">audit/authz.go · +5 −0</a><a href="#f7">httpaudit/authorizer.go · +65 −0</a><a href="#f8">httpaudit/cursor.go · +63 −0</a><a href="#f9">httpaudit/cursor_test.go · +65 −0</a><a href="#f10">httpaudit/doc.go · +97 −0</a><a href="#f11">httpaudit/handler.go · +413 −0</a><a href="#f12">httpaudit/handler_test.go · +697 −0</a><a href="#f13">httpaudit/harness_test.go · +534 −0</a><a href="#f14">httpaudit/identity.go · +48 −0</a><a href="#f15">config/auth.go · +11 −5</a><a href="#f16">httpapi/contract_test.go · +2 −2</a></nav><main><h1>Reading a group journal</h1><p>Previously the journal had a storage API only. The new <a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/handler.go#L170">HTTP handler</a> verifies the session, checks scope and records the read before releasing any events.</p><svg viewBox="0 0 760 170" role="img" aria-label="An authorized reader receives a filtered page. A revoked reader receives no events."><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Owner or admin → Record read → Return retained events</text><text x="380" y="132">Expired grant or archived group → Deny → No events</text></svg><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/authorizer.go#L30">role check</a> uses effective membership when synchronization is enabled. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/cmd/gateway/audit_test.go#L10">managed test</a> exercises expiry and cross-group isolation. The purge job follows separately.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +13 −0</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
 index 51f7b08..ec22ee9 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
@@ -20,7 +20,7 @@ index 51f7b08..ec22ee9 100644
 +separate platform job with the same retention period. No deletion job runs
 +inside the gateway. Rate-limit this endpoint at the ingress because denied
 +reads also generate journal entries.</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +61 −0</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +61 −0</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
 index 65d3884..caba7a5 100644
 --- a/gateway/api/openapi.json
 +++ b/gateway/api/openapi.json
@@ -99,7 +99,7 @@ index 65d3884..caba7a5 100644
        &quot;SpaceList&quot;: {
          &quot;type&quot;: &quot;object&quot;,
          &quot;required&quot;: [&quot;tenants&quot;],</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/cmd/gateway/audit_test.go#L10">gateway/cmd/gateway/audit_test.go:10</a><details><summary>Source changes · +86 −0</summary><pre>diff --git a/gateway/cmd/gateway/audit_test.go b/gateway/cmd/gateway/audit_test.go
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/cmd/gateway/audit_test.go#L10">gateway/cmd/gateway/audit_test.go:10</a><details><summary>Source changes · +86 −0</summary><pre>diff --git a/gateway/cmd/gateway/audit_test.go b/gateway/cmd/gateway/audit_test.go
 new file mode 100644
 index 0000000..c8adec7
 --- /dev/null
@@ -191,7 +191,7 @@ index 0000000..c8adec7
 +&#9;&#9;}
 +&#9;}
 +}</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/cmd/gateway/managed.go#L82">gateway/cmd/gateway/managed.go:82</a><details><summary>Source changes · +17 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/cmd/gateway/managed.go#L82">gateway/cmd/gateway/managed.go:82</a><details><summary>Source changes · +17 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
 index 9aedc11..db8247f 100644
 --- a/gateway/cmd/gateway/managed.go
 +++ b/gateway/cmd/gateway/managed.go
@@ -240,7 +240,7 @@ index 9aedc11..db8247f 100644
  &#9;for _, pattern := range memberships.Patterns() {
  &#9;&#9;mux.Handle(pattern, m.members)
  &#9;}</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +9 −8</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +9 −8</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
 index 7753370..09c7c65 100644
 --- a/gateway/cmd/gateway/managed_refusal_test.go
 +++ b/gateway/cmd/gateway/managed_refusal_test.go
@@ -268,7 +268,7 @@ index 7753370..09c7c65 100644
  &#9;&#9;&quot;unparseable database&quot;: func(e map[string]string) {
  &#9;&#9;&#9;e[&quot;GATEWAY_DATABASE_URL&quot;] = &quot;postgres://gateway:&quot; + dbCanary + &quot;@db.internal:notaport/gateway&quot;
  &#9;&#9;},</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/README.md#L1">gateway/internal/audit/README.md:1</a><details><summary>Source changes · +4 −9</summary><pre>diff --git a/gateway/internal/audit/README.md b/gateway/internal/audit/README.md
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/README.md#L1">gateway/internal/audit/README.md:1</a><details><summary>Source changes · +4 −9</summary><pre>diff --git a/gateway/internal/audit/README.md b/gateway/internal/audit/README.md
 index 638e845..6cae53a 100644
 --- a/gateway/internal/audit/README.md
 +++ b/gateway/internal/audit/README.md
@@ -313,7 +313,7 @@ index 638e845..6cae53a 100644
    kagent qui n&#x27;en sont pas ne peuvent pas être consignés tels quels.
  - Pas de protection contre l&#x27;inondation du journal d&#x27;un tenant par des refus
    répétés (limitation de débit à prévoir au raccordement).</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/authz.go#L15">gateway/internal/audit/authz.go:15</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/gateway/internal/audit/authz.go b/gateway/internal/audit/authz.go
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/authz.go#L15">gateway/internal/audit/authz.go:15</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/gateway/internal/audit/authz.go b/gateway/internal/audit/authz.go
 index 79508e0..8c60037 100644
 --- a/gateway/internal/audit/authz.go
 +++ b/gateway/internal/audit/authz.go
@@ -329,7 +329,7 @@ index 79508e0..8c60037 100644
  &#9;switch {
  &#9;case m == nil:
  &#9;&#9;return &amp;DeniedError{Reason: access.ReasonNotMember}</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/authorizer.go#L30">gateway/internal/audit/httpaudit/authorizer.go:30</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/authorizer.go b/gateway/internal/audit/httpaudit/authorizer.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/authorizer.go#L30">gateway/internal/audit/httpaudit/authorizer.go:30</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/authorizer.go b/gateway/internal/audit/httpaudit/authorizer.go
 new file mode 100644
 index 0000000..fb4100d
 --- /dev/null
@@ -400,7 +400,7 @@ index 0000000..fb4100d
 +&#9;}
 +&#9;return audit.CheckReadMembership(actor, t, m)
 +}</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/cursor.go#L31">gateway/internal/audit/httpaudit/cursor.go:31</a><details><summary>Source changes · +63 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/cursor.go b/gateway/internal/audit/httpaudit/cursor.go
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/cursor.go#L31">gateway/internal/audit/httpaudit/cursor.go:31</a><details><summary>Source changes · +63 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/cursor.go b/gateway/internal/audit/httpaudit/cursor.go
 new file mode 100644
 index 0000000..4f784c8
 --- /dev/null
@@ -469,7 +469,7 @@ index 0000000..4f784c8
 +&#9;}
 +&#9;return inner, true
 +}</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/cursor_test.go#L11">gateway/internal/audit/httpaudit/cursor_test.go:11</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/cursor_test.go b/gateway/internal/audit/httpaudit/cursor_test.go
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/cursor_test.go#L11">gateway/internal/audit/httpaudit/cursor_test.go:11</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/cursor_test.go b/gateway/internal/audit/httpaudit/cursor_test.go
 new file mode 100644
 index 0000000..dc497c8
 --- /dev/null
@@ -540,9 +540,9 @@ index 0000000..dc497c8
 +&#9;&#9;t.Fatal(&quot;a digest with a separator opened the cursor&quot;)
 +&#9;}
 +}</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/doc.go#L1">gateway/internal/audit/httpaudit/doc.go:1</a><details><summary>Source changes · +97 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/doc.go b/gateway/internal/audit/httpaudit/doc.go
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/doc.go#L1">gateway/internal/audit/httpaudit/doc.go:1</a><details><summary>Source changes · +97 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/doc.go b/gateway/internal/audit/httpaudit/doc.go
 new file mode 100644
-index 0000000..71c76fd
+index 0000000..ec0a6a3
 --- /dev/null
 +++ b/gateway/internal/audit/httpaudit/doc.go
 @@ -0,0 +1,97 @@
@@ -620,9 +620,9 @@ index 0000000..71c76fd
 +// # Database role
 +//
 +// The handler needs SELECT on external_references, tenants and memberships and
-+// SELECT and INSERT on audit_events, nothing else. The tests run it with
-+// exactly that role and check it can neither update nor delete the journal nor
-+// run the purge. Migrations 0001, 0002 (archived_at) and 0027 must be applied.
++// SELECT and INSERT on audit_events. Sync also requires migration 0011 and
++// SELECT on effective_memberships. Tests verify the restricted role cannot
++// modify existing events or purge them. Apply 0001, 0002 and 0027 first.
 +//
 +// # Tests
 +//
@@ -643,12 +643,12 @@ index 0000000..71c76fd
 +//   - A single signing key, no rotation: changing it invalidates cursors in flight.
 +//   - Only GET is served (no HEAD).
 +package httpaudit</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/handler.go#L67">gateway/internal/audit/httpaudit/handler.go:67</a><details><summary>Source changes · +414 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/handler.go b/gateway/internal/audit/httpaudit/handler.go
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/handler.go#L67">gateway/internal/audit/httpaudit/handler.go:67</a><details><summary>Source changes · +413 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/handler.go b/gateway/internal/audit/httpaudit/handler.go
 new file mode 100644
-index 0000000..1f2dc90
+index 0000000..c0b9dd4
 --- /dev/null
 +++ b/gateway/internal/audit/httpaudit/handler.go
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,413 @@
 +package httpaudit
 +
 +import (
@@ -720,9 +720,8 @@ index 0000000..1f2dc90
 +// requestTimeout bounds one request: authorization, trace and query.
 +const requestTimeout = 10 * time.Second
 +
-+// NewPostgres builds the audit consultation route over PostgreSQL. It is a
-+// constructor only: nothing is mounted and the route is not in
-+// api/openapi.json. Configuration errors are returned and no handler is built.
++// NewPostgres builds the audit handler mounted by the managed gateway.
++// Invalid configuration prevents construction.
 +func NewPostgres(cfg Config) (http.Handler, error) {
 +&#9;switch {
 +&#9;case cfg.DB == nil:
@@ -1063,12 +1062,12 @@ index 0000000..1f2dc90
 +&#9;w.WriteHeader(status)
 +&#9;_, _ = w.Write(buf.Bytes())
 +}</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/handler_test.go#L20">gateway/internal/audit/httpaudit/handler_test.go:20</a><details><summary>Source changes · +693 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/handler_test.go b/gateway/internal/audit/httpaudit/handler_test.go
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/handler_test.go#L20">gateway/internal/audit/httpaudit/handler_test.go:20</a><details><summary>Source changes · +697 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/handler_test.go b/gateway/internal/audit/httpaudit/handler_test.go
 new file mode 100644
-index 0000000..d75f020
+index 0000000..024a839
 --- /dev/null
 +++ b/gateway/internal/audit/httpaudit/handler_test.go
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,697 @@
 +package httpaudit_test
 +
 +import (
@@ -1504,7 +1503,11 @@ index 0000000..d75f020
 +&#9;refused(&quot;other filters&quot;, path(tenantA, &quot;operation=membership.remove&amp;cursor=&quot;+cur), bob, 400, &quot;invalid_cursor&quot;)
 +&#9;refused(&quot;no filter&quot;, path(tenantA, &quot;cursor=&quot;+cur), bob, 400, &quot;invalid_cursor&quot;)
 +&#9;refused(&quot;added filter&quot;, path(tenantA, &quot;operation=membership.add&amp;outcome=allow&amp;cursor=&quot;+cur), bob, 400, &quot;invalid_cursor&quot;)
-+&#9;refused(&quot;tampered&quot;, path(tenantA, &quot;operation=membership.add&amp;cursor=&quot;+cur[:len(cur)-2]+&quot;AA&quot;), bob, 400, &quot;invalid_cursor&quot;)
++&#9;replacement := &quot;A&quot;
++&#9;if cur[len(cur)-2] == &#x27;A&#x27; {
++&#9;&#9;replacement = &quot;B&quot;
++&#9;}
++&#9;refused(&quot;tampered&quot;, path(tenantA, &quot;operation=membership.add&amp;cursor=&quot;+cur[:len(cur)-2]+replacement+cur[len(cur)-1:]), bob, 400, &quot;invalid_cursor&quot;)
 +&#9;refused(&quot;truncated&quot;, path(tenantA, &quot;operation=membership.add&amp;cursor=&quot;+cur[:len(cur)-5]), bob, 400, &quot;invalid_cursor&quot;)
 +&#9;refused(&quot;empty&quot;, path(tenantA, &quot;cursor=&quot;), bob, 400, &quot;invalid_cursor&quot;)
 +&#9;refused(&quot;too long&quot;, path(tenantA, &quot;cursor=&quot;+strings.Repeat(&quot;a&quot;, 300)), bob, 400, &quot;invalid_cursor&quot;)
@@ -1762,7 +1765,7 @@ index 0000000..d75f020
 +&#9;fmt.Println(httpaudit.Patterns())
 +&#9;// Output: [/v1/tenants/{tenant_id}/audit]
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/harness_test.go#L52">gateway/internal/audit/httpaudit/harness_test.go:52</a><details><summary>Source changes · +534 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/harness_test.go b/gateway/internal/audit/httpaudit/harness_test.go
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/harness_test.go#L52">gateway/internal/audit/httpaudit/harness_test.go:52</a><details><summary>Source changes · +534 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/harness_test.go b/gateway/internal/audit/httpaudit/harness_test.go
 new file mode 100644
 index 0000000..8bcbbd5
 --- /dev/null
@@ -2302,7 +2305,7 @@ index 0000000..8bcbbd5
 +&#9;}
 +&#9;return p
 +}</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/audit/httpaudit/identity.go#L25">gateway/internal/audit/httpaudit/identity.go:25</a><details><summary>Source changes · +48 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/identity.go b/gateway/internal/audit/httpaudit/identity.go
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/identity.go#L25">gateway/internal/audit/httpaudit/identity.go:25</a><details><summary>Source changes · +48 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/identity.go b/gateway/internal/audit/httpaudit/identity.go
 new file mode 100644
 index 0000000..ddcb729
 --- /dev/null
@@ -2356,7 +2359,7 @@ index 0000000..ddcb729
 +&#9;}
 +&#9;return u, nil
 +}</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/config/auth.go#L57">gateway/internal/config/auth.go:57</a><details><summary>Source changes · +11 −5</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/config/auth.go#L57">gateway/internal/config/auth.go:57</a><details><summary>Source changes · +11 −5</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
 index b1980f8..fb749d3 100644
 --- a/gateway/internal/config/auth.go
 +++ b/gateway/internal/config/auth.go
@@ -2404,7 +2407,7 @@ index b1980f8..fb749d3 100644
  &#9;if raw := getenv(EnvGroupMappings); raw != &quot;&quot; {
  &#9;&#9;if a.GroupMappings, err = groupMappings(raw, a.IssuerURL); err != nil || a.Policy == provision.PolicyPersonal {
  &#9;&#9;&#9;fail(EnvGroupMappings, errors.New(&quot;expected unique [issuer, group, tenant UUID, role] entries for a group-enabled policy&quot;))</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4a1ef52f6555085986eb14bd2a930101b7f4ddf2/gateway/internal/httpapi/contract_test.go#L55">gateway/internal/httpapi/contract_test.go:55</a><details><summary>Source changes · +2 −2</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/httpapi/contract_test.go#L55">gateway/internal/httpapi/contract_test.go:55</a><details><summary>Source changes · +2 −2</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
 index b24bde3..d61e2b6 100644
 --- a/gateway/internal/httpapi/contract_test.go
 +++ b/gateway/internal/httpapi/contract_test.go
