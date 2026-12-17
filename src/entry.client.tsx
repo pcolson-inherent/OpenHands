@@ -4,6 +4,8 @@
  * For more information, see https://remix.run/file-conventions/entry.client
  */
 
+// Must stay the first import: it clears leftovers before other modules read storage.
+import "./api/gateway/managed-boot-purge";
 import { HydratedRouter } from "react-router/dom";
 import { startTransition, StrictMode } from "react";
 import { hydrateRoot } from "react-dom/client";

@@ -1,4 +1,5 @@
 import { getUserFacingConnectionErrorMessage } from "#/utils/user-facing-error";
+import { isManagedRegistry } from "./managed-backend";
 
 export const BACKEND_HEALTH_STORAGE_KEY = "openhands-backend-health";
 
@@ -39,7 +40,7 @@ function isValidEntry(value: unknown): value is BackendHealthEntry {
 }
 
 export function readStoredHealth(): BackendHealthMap {
-  if (typeof window === "undefined") return {};
+  if (typeof window === "undefined" || isManagedRegistry()) return {};
   try {
     const raw = window.localStorage.getItem(BACKEND_HEALTH_STORAGE_KEY);
     if (!raw) return {};
@@ -59,7 +60,7 @@ export function readStoredHealth(): BackendHealthMap {
 }
 
 export function writeStoredHealth(map: BackendHealthMap): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || isManagedRegistry()) return;
   try {
     if (Object.keys(map).length === 0) {
       window.localStorage.removeItem(BACKEND_HEALTH_STORAGE_KEY);

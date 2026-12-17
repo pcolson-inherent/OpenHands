@@ -1,5 +1,11 @@
 import { getBackendHealthEntry } from "./health-store";
 import {
+  isManagedRegistry,
+  makeManagedBackend,
+  managedBackendId,
+  type ManagedScope,
+} from "./managed-backend";
+import {
   readStoredActiveBackend,
   readStoredBackends,
   writeStoredActiveBackend,
@@ -104,6 +110,8 @@ function computeSnapshot(
  * parameters — keeps the same backend.
  */
 function readInitialSelection(backends: Backend[]): BackendSelection | null {
+  // Managed mode ignores the URL and every stored selection.
+  if (isManagedRegistry()) return null;
   const search = currentLocationSearch();
   const fromUrl = readBackendSelectionFromUrl(backends, search);
   if (fromUrl) {
@@ -128,6 +136,8 @@ let snapshot: Snapshot = computeSnapshot(
 );
 
 const listeners = new Set<Listener>();
+
+let managedScope: ManagedScope | null = null;
 
 function notify(): void {
   listeners.forEach((listener) => listener());
@@ -164,12 +174,16 @@ export function getSnapshot(): Snapshot {
 }
 
 export function setActiveSelection(selection: BackendSelection | null): void {
+  // Managed mode has one backend, chosen by the gateway session and the space
+  // in the URL: nothing else can select or persist a backend.
+  if (isManagedRegistry()) return;
   writeStoredActiveBackend(selection);
   snapshot = computeSnapshot(snapshot.backends, selection);
   notify();
 }
 
 export function setRegisteredBackends(backends: Backend[]): void {
+  if (isManagedRegistry()) return;
   writeStoredBackends(backends);
 
   let nextSelection = snapshot.selection;
@@ -185,6 +199,38 @@ export function setRegisteredBackends(backends: Backend[]): void {
   notify();
 }
 
+export function getManagedScope(): ManagedScope | null {
+  return managedScope;
+}
+
+/**
+ * Managed mode's only writer of the registry. The scope names the signed in
+ * account and the space the URL opens; the single backend is derived from it,
+ * so every cache keyed by backend id is also keyed by account and space.
+ * `null` (signed out, no space, space refused) leaves no backend at all.
+ * It never stores anything and does nothing outside managed mode.
+ */
+export function setManagedScope(scope: ManagedScope | null): void {
+  if (!isManagedRegistry()) return;
+  const next = scope
+    ? { ...scope, tenantId: scope.tenantId.toLowerCase() }
+    : null;
+  const unchanged =
+    next === null || managedScope === null
+      ? next === managedScope
+      : managedBackendId(next) === managedBackendId(managedScope);
+  if (unchanged) return;
+  managedScope = next;
+  snapshot = computeManagedSnapshot(next);
+  notify();
+}
+
+function computeManagedSnapshot(scope: ManagedScope | null): Snapshot {
+  if (!scope) return computeSnapshot([], null);
+  const backend = makeManagedBackend(scope);
+  return computeSnapshot([backend], { backendId: backend.id, orgId: null });
+}
+
 export function subscribeActiveBackend(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
@@ -195,6 +241,7 @@ export function subscribeActiveBackend(listener: Listener): () => void {
 /** Test-only: re-read storage and clear listeners. */
 
 export function __resetActiveStoreForTests(): void {
+  managedScope = null;
   const backends = readStoredBackends();
   snapshot = computeSnapshot(backends, readInitialSelection(backends));
   listeners.clear();

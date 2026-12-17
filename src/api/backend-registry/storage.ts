@@ -3,6 +3,7 @@ import {
   makeDefaultLocalBackend,
   makeLockedCloudBackend,
 } from "./default-backend";
+import { isManagedRegistry } from "./managed-backend";
 import type {
   Backend,
   BackendAuthMode,
@@ -93,7 +94,8 @@ function syncLauncherDefaultLocalBackend(backends: Backend[]): Backend[] {
 }
 
 export function writeStoredBackends(backends: Backend[]): void {
-  if (typeof window === "undefined") return;
+  // Managed mode keeps nothing about backends in the browser.
+  if (typeof window === "undefined" || isManagedRegistry()) return;
   try {
     window.localStorage.setItem(BACKENDS_STORAGE_KEY, JSON.stringify(backends));
   } catch {
@@ -102,7 +104,9 @@ export function writeStoredBackends(backends: Backend[]): void {
 }
 
 export function readStoredBackends(): Backend[] {
-  if (typeof window === "undefined") return [];
+  // Managed mode ignores every locally stored, launcher-seeded or locked
+  // backend: its only backend comes from the gateway session.
+  if (typeof window === "undefined" || isManagedRegistry()) return [];
 
   try {
     const lockedCloudBackend = makeLockedCloudBackend();
@@ -203,7 +207,7 @@ function removeStorageItem(storage: Storage | undefined, key: string): void {
 }
 
 export function readStoredActiveBackend(): BackendSelection | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined" || isManagedRegistry()) return null;
 
   // Active backend is tab-scoped so reloading tab A does not adopt tab B's
   // backend. localStorage remains a last-used fallback for fresh tabs and old
@@ -221,7 +225,7 @@ export function readStoredActiveBackend(): BackendSelection | null {
 export function writeStoredActiveBackend(
   selection: BackendSelection | null,
 ): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || isManagedRegistry()) return;
 
   if (!selection) {
     removeStorageItem(window.sessionStorage, ACTIVE_BACKEND_STORAGE_KEY);

@@ -5,3 +5,8 @@
 export function redirectBrowserTo(url: string): void {
   window.location.assign(url);
 }
+
+/** Reloads the page so nothing held in memory survives an account change. */
+export function reloadBrowser(): void {
+  window.location.reload();
+}

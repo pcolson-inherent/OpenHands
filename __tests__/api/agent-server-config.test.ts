@@ -303,3 +303,44 @@ describe("getAgentServerSessionApiKey runtime-injection fallback", () => {
     expect(getAgentServerSessionApiKey()).toBeNull();
   });
 });
+
+describe("managed mode", () => {
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>)
+      .__AGENT_CANVAS_AUTH_REQUIRED__;
+  });
+
+  it("ignores every local backend setting", () => {
+    vi.stubEnv("VITE_GATEWAY_ENABLED", "true");
+    vi.stubEnv("VITE_BACKEND_BASE_URL", "http://localhost:9000");
+    vi.stubEnv("VITE_SESSION_API_KEY", "baked-key");
+    vi.stubEnv("VITE_WORKING_DIR", "/Users/someone/workspaces");
+    vi.stubEnv("VITE_LOCK_TO_CLOUD", "https://app.example.test");
+    vi.stubEnv("VITE_AUTH_REQUIRED", "true");
+    Object.assign(window, {
+      __AGENT_CANVAS_SESSION_API_KEY__: "injected-key",
+      __AGENT_CANVAS_LOCK_TO_CLOUD__: "https://injected.example.test",
+      __AGENT_CANVAS_AUTH_REQUIRED__: true,
+    });
+
+    expect(getAgentServerBaseUrl()).toBeNull();
+    expect(getAgentServerSessionApiKey()).toBeNull();
+    expect(getAgentServerFormDefaults()).toEqual({
+      baseUrl: "",
+      sessionApiKey: "",
+    });
+    expect(getAgentServerWorkingDir()).toBe(DEFAULT_WORKING_DIR);
+    expect(getLockedCloudHost()).toBeNull();
+    expect(isAuthRequired()).toBe(false);
+    expect(isAuthRequiredAndMissing()).toBe(false);
+  });
+
+  it("keeps local mode reading the same settings", () => {
+    vi.stubEnv("VITE_GATEWAY_ENABLED", "false");
+    vi.stubEnv("VITE_BACKEND_BASE_URL", "http://localhost:9000");
+    vi.stubEnv("VITE_SESSION_API_KEY", "baked-key");
+
+    expect(getAgentServerBaseUrl()).toBe("http://localhost:9000");
+    expect(getAgentServerSessionApiKey()).toBe("baked-key");
+  });
+});

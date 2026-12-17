@@ -1,4 +1,5 @@
 import { LOCKED_CLOUD_BACKEND_ID } from "./default-backend";
+import { isManagedRegistry } from "./managed-backend";
 import type { Backend, BackendSelection, ResolvedActiveBackend } from "./types";
 
 /**
@@ -28,7 +29,9 @@ export function withBackendSelectionParams(
   active: ResolvedActiveBackend,
 ): string {
   const { backend, orgId } = active;
-  if (!backend.id) return path;
+  // Managed links never carry a backend: the account and space are not put
+  // in an address that can be copied or shared.
+  if (!backend.id || isManagedRegistry()) return path;
 
   const hashIndex = path.indexOf("#");
   const fragment = hashIndex === -1 ? "" : path.slice(hashIndex);
@@ -60,7 +63,7 @@ export function readBackendSelectionFromUrl(
   backends: Backend[],
   search: string,
 ): BackendSelection | null {
-  if (!search) return null;
+  if (!search || isManagedRegistry()) return null;
 
   let params: URLSearchParams;
   try {
@@ -88,7 +91,7 @@ export function readLockedCloudOrgFromUrl(
   backends: Backend[],
   search: string,
 ): BackendSelection | null {
-  if (!search) return null;
+  if (!search || isManagedRegistry()) return null;
   let params: URLSearchParams;
   try {
     params = new URLSearchParams(search);
