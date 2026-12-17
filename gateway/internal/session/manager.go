@@ -107,8 +107,12 @@ func (m *Manager) CreateSession(ctx context.Context, w http.ResponseWriter, r *h
 	err = m.cfg.Store.Create(ctx, rec)
 	if errors.Is(err, ErrFull) {
 		// Dead sessions may be what fills the store: recycle them once.
-		if perr := m.Purge(ctx); perr == nil {
-			err = m.cfg.Store.Create(ctx, rec)
+		if perr := m.Purge(ctx); perr != nil {
+			return fmt.Errorf("session: purge failed: %w", perr)
+		}
+		err = m.cfg.Store.Create(ctx, rec)
+		if errors.Is(err, ErrFull) {
+			return errors.Join(oidc.ErrSessionCapacity, err)
 		}
 	}
 	if err != nil {

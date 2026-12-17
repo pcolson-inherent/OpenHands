@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// Default login budgets per one-minute window on a single replica.
+const (
+	DefaultLoginStartsPerPeer = 60
+	DefaultLoginStartsTotal   = 800
+)
+
 // Config configures an Authenticator.
 type Config struct {
 	// Issuer is the Keycloak realm URL, e.g. https://sso.example/realms/openhands.
@@ -73,10 +79,10 @@ func (c *Config) applyDefaults() {
 		c.TransactionTTL = 10 * time.Minute
 	}
 	if c.LoginStartsPerPeer == 0 {
-		c.LoginStartsPerPeer = 60
+		c.LoginStartsPerPeer = DefaultLoginStartsPerPeer
 	}
 	if c.LoginStartsTotal == 0 {
-		c.LoginStartsTotal = 800
+		c.LoginStartsTotal = DefaultLoginStartsTotal
 	}
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: 10 * time.Second}

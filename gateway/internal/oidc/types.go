@@ -58,7 +58,7 @@ type Login struct {
 // Implementations create the server side session, attach an opaque session id
 // cookie to w (headers only: do not write the body or the status line, the
 // callback redirects afterwards) and return nil. Any error aborts the login:
-// the user gets a 500 and no redirect.
+// the user gets a 503 for ErrSessionCapacity or a 500 otherwise, without redirect.
 type SessionCreator interface {
 	CreateSession(ctx context.Context, w http.ResponseWriter, r *http.Request, login Login) error
 }

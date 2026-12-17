@@ -1,0 +1,2239 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Managed login</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Managed login</b><a href="#f0">gateway/README.md · +42 −16</a><a href="#f1">gateway/fakeoidc_test.go · +155 −0</a><a href="#f2">gateway/main.go · +69 −10</a><a href="#f3">gateway/managed.go · +235 −0</a><a href="#f4">gateway/managed_refusal_test.go · +231 −0</a><a href="#f5">gateway/managed_test.go · +515 −0</a><a href="#f6">gateway/postgres_test.go · +192 −0</a><a href="#f7">config/auth.go · +245 −0</a><a href="#f8">config/config.go · +29 −1</a><a href="#f9">config/config_test.go · +192 −0</a><a href="#f10">oidc/authenticator.go · +12 −3</a><a href="#f11">oidc/config.go · +8 −2</a><a href="#f12">oidc/store.go · +2 −0</a><a href="#f13">oidc/types.go · +1 −1</a><a href="#f14">session/manager.go · +6 −2</a></nav><main><small>OPENHANDS / GATEWAY · ISSUES 6 AND 7</small>
+<h1>From a verified callback to a browser session</h1>
+<p>Browser authentication is disabled by default. When enabled, startup validates the effective login budgets, public origin, issuer and account policy before connecting to PostgreSQL. It checks for required tables and column types before opening the HTTP listener.</p>
+<svg viewBox="0 0 720 224" role="img" aria-label="The callback verifies the token, commits the account and opens the session. A provisioning failure stops the flow before any cookie.">
+<path d="M183 48H246 M468 48H532 M356 80V145 M623 80V145" fill="none" stroke="#356480" stroke-width="2"/>
+<rect x="3" y="16" width="180" height="64" rx="8" fill="#e1ecfa"/>
+<rect x="246" y="16" width="222" height="64" rx="8" fill="#efe4fc"/>
+<rect x="532" y="16" width="182" height="64" rx="8" fill="#cff1dc"/>
+<text x="93" y="43">Verify callback</text><text x="93" y="64">PKCE + ID token</text>
+<text x="357" y="43">Commit account</text><text x="357" y="64">Apply tenant policy</text>
+<text x="623" y="43">Store session</text><text x="623" y="64">Seal provider tokens</text>
+<text x="357" y="119" style="paint-order:stroke;stroke:white;stroke-width:6">Failure</text>
+<rect x="246" y="145" width="222" height="55" rx="8" fill="#ffe1ce"/>
+<rect x="532" y="145" width="182" height="55" rx="8" fill="#cff1dc"/>
+<text x="357" y="178">Stop before session</text><text x="623" y="178">Issue opaque cookie</text></svg>
+<h2>Across replicas</h2><p>The replicas share a database and secret key. A login transaction is consumed once. A second replica can resolve the session and sees a committed logout. The process periodically purges expired data and waits for maintenance to stop before closing the pool.</p>
+<aside>Keep the HTTP listener behind a TLS ingress. Choose database TLS in the DSN. Readiness remains 503 because tenant authorization and kagent execution are still disconnected. No real Keycloak or cluster was used.</aside>
+<h2>Reproduce with Docker</h2><p>From gateway run <code>GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...</code>. A simulated TLS provider and disposable PostgreSQL 18 exercised login, groups-only and personal policies, logout, replay and failure before session creation. The refusal tests also check that invalid quotas never contact the database. Tests distinguish login storage failure from both quotas and reject incompatible session columns before listening.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +42 −16</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index 13de925..1863ed3 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -5,12 +5,12 @@ It is separate from the local mode, which is untouched.
+
+ The gateway provides probes, a versioned HTTP contract and explicit tenant
+ selection. Migration 0001 supplies account and membership storage. The binary
+-keeps login and kagent execution disabled until their adapters are wired.
++offers opt-in browser login. Execution remains disabled pending kagent integration.
+
+ ## Account provisioning
+
+-After OIDC verification, wrap the session creator with
+-`provision.NewSessionCreator`. Parse the required policy at startup.
++At startup the gateway parses the account policy. After OIDC verification
++`provision.NewSessionCreator` provisions the account before issuing a session.
+ `personal` and `both` create one private space per issuer and subject pair.
+ `groups` creates the account alone. Switching policies preserves existing
+ data. Check membership separately for every tenant request.
+@@ -43,7 +43,7 @@ both answer 403.
+
+ ## Trust rules
+
+-- Identity comes only from the server-side `Authenticator`. No browser header
++- Identity comes only from the server-side `Authenticator`. No browser identity header
+   (`X-User`, `X-Forwarded-*`, `X-Tenant-Id`, `Authorization`, ...) is read by
+   the HTTP layer.
+ - The tenant comes only from the request path.
+@@ -58,26 +58,52 @@ both answer 403.
+ |---|---|---|
+ | `GATEWAY_KAGENT_URL` | yes | Absolute http(s) URL, no credentials, query or fragment. |
+ | `GATEWAY_LISTEN_ADDR` | no | Defaults to `:8080`. |
+-
+-With an invalid or missing configuration the process exits before opening a
+-listener. Until the identity, tenant and kagent adapters exist they are wired
+-to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
+-business route answers 503.
++| `GATEWAY_AUTH_ENABLED` | no | Exactly `true` or `false`. Defaults to `false`. |
+
+ ## OIDC login
+
+-The handlers in [internal/oidc](internal/oidc/doc.go) implement Authorization
+-Code with PKCE. The executable keeps login disabled until managed startup
+-supplies the database, secret key and browser origin. Configure the exact Keycloak realm issuer, client ID and
+-public HTTPS callback URL. The default login transaction store supports one
+-replica only. Use a shared atomic transaction store before scaling out.
++With authentication disabled the gateway mounts no browser endpoints.
++With `GATEWAY_AUTH_ENABLED=true`, set the following values before startup.
++
++| Variable | Required | Meaning |
++|---|---|---|
++| `GATEWAY_OIDC_ISSUER_URL` | yes | Exact HTTPS Keycloak realm issuer. |
++| `GATEWAY_OIDC_CLIENT_ID` | yes | Gateway client registered with the provider. |
++| `GATEWAY_OIDC_CLIENT_SECRET` | for confidential clients | Supply through a secret manager. |
++| `GATEWAY_PUBLIC_ORIGIN` | yes | Single HTTPS origin without a trailing slash or path. |
++| `GATEWAY_ACCOUNT_POLICY` | yes | One of `personal`, `groups`, `both`. |
++| `GATEWAY_DATABASE_URL` | yes | PostgreSQL DSN. Configure TLS verification explicitly for remote databases. |
++| `GATEWAY_SESSION_KEY` | yes | At least 32 random bytes in standard base64, shared across replicas. |
++| `GATEWAY_MAX_SESSIONS` | yes | Positive capacity across replicas. |
++| `GATEWAY_MAX_LOGIN_TRANSACTIONS` | yes | Positive capacity for pending logins across replicas. |
++| `GATEWAY_DB_MAX_CONNS` | no | PostgreSQL pool size per replica, default 10. |
++| `GATEWAY_LOGIN_STARTS_PER_PEER` | no | Positive per-minute limit, default 60. |
++| `GATEWAY_LOGIN_STARTS_TOTAL` | no | Per-minute limit at least as large as the peer limit, default 800. |
++
++Apply migrations 0001 and 0003 before startup. The gateway checks for the
++required tables, column names and types. It never runs migrations or validates
++every database constraint. Terminate TLS at the
++ingress and keep the HTTP listener private. Register the public origin plus
++`/auth/callback` as the exact redirect URI. Serve the four routes on that origin.
++
++- `GET /auth/login` starts Authorization Code with PKCE.
++- `GET /auth/callback` consumes the transaction, verifies identity and provisions the account.
++- `GET /auth/session` returns the profile and CSRF token for a valid session.
++- `POST /auth/logout` revokes the session. Include Origin and `X-CSRF-Token`.
++
++Liveness stays available. Readiness remains 503 while tenant authorization
++and the kagent catalog are disconnected. With authentication enabled, the
++agents route returns 401 without a session and 503 for an authenticated
++request with a valid tenant ID. No execution backend is available.
+
+ Configure Keycloak to issue ID tokens with the gateway client as the sole
+ audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)
+ and 800 overall (LoginStartsTotal) per fixed minute. Excess requests return
+-429 before discovery or storage. The default store caps pending transactions at 10,000.
++429 before discovery or storage. The database enforces the configured pending login limit.
+ Slow provider discovery can delay reservations across windows. If the
+ store fills after recovery, new logins receive 503 until space is available.
++The response distinguishes pending transaction capacity, active session capacity
++and failure to store a pending login. No storage diagnostic is sent to the browser.
+ Adjust both limits for custom TTLs, store capacity and replica count.
+ Behind a reverse proxy all clients sharing its address share this budget.
+ Apply per-client limits at the ingress and size the shared budget before
+@@ -120,5 +146,5 @@ expired records. Provider logout and token refresh remain separate work.
+ Run the suite from gateway with Docker to require both durable stores.
+
+ ```sh
+-SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
++GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
+ ```</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/fakeoidc_test.go#L46">gateway/cmd/gateway/fakeoidc_test.go:46</a><details><summary>Source changes · +155 −0</summary><pre>diff --git a/gateway/cmd/gateway/fakeoidc_test.go b/gateway/cmd/gateway/fakeoidc_test.go
+new file mode 100644
+index 0000000..5733f66
+--- /dev/null
++++ b/gateway/cmd/gateway/fakeoidc_test.go
+@@ -0,0 +1,155 @@
++package main
++
++import (
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;crypto/rsa&quot;
++&#9;&quot;crypto/sha256&quot;
++&#9;&quot;encoding/base64&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;net/url&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/go-jose/go-jose/v4&quot;
++&#9;&quot;github.com/go-jose/go-jose/v4/jwt&quot;
++)
++
++const (
++&#9;testClientID     = &quot;openhands-gateway&quot;
++&#9;testClientSecret = &quot;client-secret-canary&quot;
++&#9;// Provider tokens the gateway must keep sealed in the database.
++&#9;testAccessToken  = &quot;access-token-canary&quot;
++&#9;testRefreshToken = &quot;refresh-token-canary&quot;
++)
++
++// fakeProvider is a TLS OpenID Provider: discovery, JWKS, an authorize
++// endpoint that signs the user in at once and a token endpoint that enforces
++// single-use codes, PKCE S256 and the client secret.
++type fakeProvider struct {
++&#9;server *httptest.Server
++&#9;key    *rsa.PrivateKey
++
++&#9;mu      sync.Mutex
++&#9;subject string
++&#9;groups  []string
++&#9;codes   map[string]*issuedCode
++}
++
++type issuedCode struct {
++&#9;redirectURI, challenge, nonce string
++&#9;used                          bool
++}
++
++func newFakeProvider(t *testing.T) *fakeProvider {
++&#9;t.Helper()
++&#9;key, err := rsa.GenerateKey(rand.Reader, 2048)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;p := &amp;fakeProvider{key: key, subject: &quot;user-1&quot;, groups: []string{&quot;/team-a&quot;}, codes: map[string]*issuedCode{}}
++&#9;mux := http.NewServeMux()
++&#9;mux.HandleFunc(&quot;/realms/openhands/.well-known/openid-configuration&quot;, p.discovery)
++&#9;mux.HandleFunc(&quot;/certs&quot;, p.jwks)
++&#9;mux.HandleFunc(&quot;/auth&quot;, p.authorize)
++&#9;mux.HandleFunc(&quot;/token&quot;, p.token)
++&#9;p.server = httptest.NewTLSServer(mux)
++&#9;t.Cleanup(p.server.Close)
++&#9;return p
++}
++
++func (p *fakeProvider) issuer() string { return p.server.URL + &quot;/realms/openhands&quot; }
++
++// loginAs sets the identity the next logins are issued for.
++func (p *fakeProvider) loginAs(subject string, groups ...string) {
++&#9;p.mu.Lock()
++&#9;defer p.mu.Unlock()
++&#9;p.subject, p.groups = subject, groups
++}
++
++func (p *fakeProvider) discovery(w http.ResponseWriter, _ *http.Request) {
++&#9;_ = json.NewEncoder(w).Encode(map[string]any{
++&#9;&#9;&quot;issuer&quot;: p.issuer(), &quot;authorization_endpoint&quot;: p.server.URL + &quot;/auth&quot;, &quot;token_endpoint&quot;: p.server.URL + &quot;/token&quot;,
++&#9;&#9;&quot;jwks_uri&quot;: p.server.URL + &quot;/certs&quot;, &quot;id_token_signing_alg_values_supported&quot;: []string{&quot;RS256&quot;},
++&#9;&#9;&quot;code_challenge_methods_supported&quot;: []string{&quot;S256&quot;},
++&#9;})
++}
++
++func (p *fakeProvider) jwks(w http.ResponseWriter, _ *http.Request) {
++&#9;_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &amp;p.key.PublicKey, KeyID: &quot;k&quot;, Algorithm: &quot;RS256&quot;, Use: &quot;sig&quot;}}})
++}
++
++func (p *fakeProvider) authorize(w http.ResponseWriter, r *http.Request) {
++&#9;q := r.URL.Query()
++&#9;if q.Get(&quot;response_type&quot;) != &quot;code&quot; || q.Get(&quot;code_challenge&quot;) == &quot;&quot; || q.Get(&quot;code_challenge_method&quot;) != &quot;S256&quot; || q.Get(&quot;client_id&quot;) != testClientID {
++&#9;&#9;http.Error(w, &quot;invalid_request&quot;, http.StatusBadRequest)
++&#9;&#9;return
++&#9;}
++&#9;code := &quot;code-&quot; + q.Get(&quot;state&quot;)
++&#9;p.mu.Lock()
++&#9;p.codes[code] = &amp;issuedCode{redirectURI: q.Get(&quot;redirect_uri&quot;), challenge: q.Get(&quot;code_challenge&quot;), nonce: q.Get(&quot;nonce&quot;)}
++&#9;p.mu.Unlock()
++&#9;u, _ := url.Parse(q.Get(&quot;redirect_uri&quot;))
++&#9;v := u.Query()
++&#9;v.Set(&quot;code&quot;, code)
++&#9;v.Set(&quot;state&quot;, q.Get(&quot;state&quot;))
++&#9;v.Set(&quot;iss&quot;, p.issuer())
++&#9;u.RawQuery = v.Encode()
++&#9;http.Redirect(w, r, u.String(), http.StatusFound)
++}
++
++func oauthError(w http.ResponseWriter) {
++&#9;w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++&#9;w.WriteHeader(http.StatusBadRequest)
++&#9;_ = json.NewEncoder(w).Encode(map[string]string{&quot;error&quot;: &quot;invalid_grant&quot;})
++}
++
++func (p *fakeProvider) token(w http.ResponseWriter, r *http.Request) {
++&#9;_ = r.ParseForm()
++&#9;id, secret, basic := r.BasicAuth()
++&#9;if !basic {
++&#9;&#9;id, secret = r.PostForm.Get(&quot;client_id&quot;), r.PostForm.Get(&quot;client_secret&quot;)
++&#9;}
++&#9;if id != testClientID || secret != testClientSecret {
++&#9;&#9;oauthError(w)
++&#9;&#9;return
++&#9;}
++&#9;p.mu.Lock()
++&#9;c, ok := p.codes[r.PostForm.Get(&quot;code&quot;)]
++&#9;if !ok || c.used {
++&#9;&#9;p.mu.Unlock()
++&#9;&#9;oauthError(w)
++&#9;&#9;return
++&#9;}
++&#9;c.used = true
++&#9;subject, groups := p.subject, p.groups
++&#9;p.mu.Unlock()
++&#9;sum := sha256.Sum256([]byte(r.PostForm.Get(&quot;code_verifier&quot;)))
++&#9;if base64.RawURLEncoding.EncodeToString(sum[:]) != c.challenge || r.PostForm.Get(&quot;redirect_uri&quot;) != c.redirectURI {
++&#9;&#9;oauthError(w)
++&#9;&#9;return
++&#9;}
++&#9;signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: p.key},
++&#9;&#9;(&amp;jose.SignerOptions{}).WithType(&quot;JWT&quot;).WithHeader(&quot;kid&quot;, &quot;k&quot;))
++&#9;if err != nil {
++&#9;&#9;http.Error(w, err.Error(), http.StatusInternalServerError)
++&#9;&#9;return
++&#9;}
++&#9;idToken, err := jwt.Signed(signer).Claims(map[string]any{
++&#9;&#9;&quot;iss&quot;: p.issuer(), &quot;sub&quot;: subject, &quot;aud&quot;: testClientID, &quot;azp&quot;: testClientID, &quot;nonce&quot;: c.nonce,
++&#9;&#9;&quot;email&quot;: subject + &quot;@example.org&quot;, &quot;email_verified&quot;: true, &quot;groups&quot;: groups, &quot;sid&quot;: &quot;kc-session&quot;,
++&#9;&#9;&quot;iat&quot;: time.Now().Unix(), &quot;exp&quot;: time.Now().Add(5 * time.Minute).Unix(),
++&#9;}).Serialize()
++&#9;if err != nil {
++&#9;&#9;http.Error(w, err.Error(), http.StatusInternalServerError)
++&#9;&#9;return
++&#9;}
++&#9;w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++&#9;w.Header().Set(&quot;Cache-Control&quot;, &quot;no-store&quot;)
++&#9;_ = json.NewEncoder(w).Encode(map[string]any{
++&#9;&#9;&quot;access_token&quot;: testAccessToken, &quot;refresh_token&quot;: testRefreshToken, &quot;token_type&quot;: &quot;Bearer&quot;,
++&#9;&#9;&quot;expires_in&quot;: 300, &quot;id_token&quot;: idToken,
++&#9;})
++}</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/main.go#L30">gateway/cmd/gateway/main.go:30</a><details><summary>Source changes · +69 −10</summary><pre>diff --git a/gateway/cmd/gateway/main.go b/gateway/cmd/gateway/main.go
+index 34b189e..2071ca8 100644
+--- a/gateway/cmd/gateway/main.go
++++ b/gateway/cmd/gateway/main.go
+@@ -1,9 +1,11 @@
+ // Command gateway is the managed-mode gateway of Agent Canvas.
+ //
+-// This lot ships the HTTP contract and the fail-closed skeleton. Identity,
+-// tenant authorization and the kagent adapter are not implemented yet, so they
+-// are wired to httpapi.Unwired: probes work, readiness stays false and every
+-// business route answers 503.
++// Identity, tenant authorization and the kagent adapter are not all wired yet.
++// Browser login, sessions and account provisioning exist but stay off unless
++// GATEWAY_AUTH_ENABLED=true (see package config for every variable). Whatever
++// the switch, the tenant authorizer, the agent catalog and the kagent check are
++// httpapi.Unwired: readiness stays false and authenticated requests with a
++// valid tenant ID fail at authorization until the adapters are connected.
+ package main
+
+ import (
+@@ -16,11 +18,13 @@ import (
+ &#9;&quot;net/http&quot;
+ &#9;&quot;os&quot;
+ &#9;&quot;os/signal&quot;
++&#9;&quot;sync&quot;
+ &#9;&quot;syscall&quot;
+ &#9;&quot;time&quot;
+
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/session&quot;
+ )
+
+ func main() {
+@@ -33,28 +37,71 @@ func main() {
+ &#9;}
+ }
+
++// overrides are test seams. The zero value is the production behavior.
++type overrides struct {
++&#9;// httpClient replaces the OIDC discovery and token client, so a test can
++&#9;// trust the private CA of a fake provider.
++&#9;httpClient *http.Client
++&#9;// tuneSession adjusts the session manager configuration, for instance to
++&#9;// shorten its sweep and purge intervals.
++&#9;tuneSession func(*session.Config)
++&#9;// transactionPurgeInterval replaces the default of one minute.
++&#9;transactionPurgeInterval time.Duration
++}
++
+ // run validates the configuration, then serves until ctx is cancelled. It
+-// returns before opening any listener when the configuration is invalid.
+-// onListening, when non-nil, receives the bound address.
++// returns before opening any listener when the configuration is invalid or,
++// with managed authentication enabled, when the database is unreachable or its
++// schema is not applied. onListening, when non-nil, receives the bound address.
+ func run(ctx context.Context, getenv func(string) string, stderr io.Writer, onListening func(net.Addr)) error {
++&#9;return runWith(ctx, getenv, stderr, onListening, overrides{})
++}
++
++func runWith(ctx context.Context, getenv func(string) string, stderr io.Writer, onListening func(net.Addr), ov overrides) error {
+ &#9;cfg, err := config.Load(getenv)
+ &#9;if err != nil {
+ &#9;&#9;return fmt.Errorf(&quot;invalid configuration: %w&quot;, err)
+ &#9;}
++&#9;logger := slog.New(slog.NewTextHandler(stderr, nil))
+
+ &#9;// cfg.KagentURL is consumed by the kagent adapter once the delegation
+-&#9;// contract is validated. Until then nothing may reach kagent.
++&#9;// contract is validated. Until then nothing may reach kagent, and the
++&#9;// tenant authorizer and the catalog stay unwired: no business route can
++&#9;// succeed and readiness stays false.
+ &#9;unwired := httpapi.Unwired{}
+-&#9;handler, err := httpapi.New(httpapi.Deps{
++&#9;deps := httpapi.Deps{
+ &#9;&#9;Authenticator: unwired,
+ &#9;&#9;Authorizer:    unwired,
+ &#9;&#9;Catalog:       unwired,
+ &#9;&#9;Checks:        map[string]httpapi.Checker{&quot;identity&quot;: unwired, &quot;tenants&quot;: unwired, &quot;kagent&quot;: unwired},
+-&#9;&#9;Logger:        slog.New(slog.NewTextHandler(stderr, nil)),
+-&#9;})
++&#9;&#9;Logger:        logger,
++&#9;}
++
++&#9;var managed *managedStack
++&#9;if cfg.Auth.Enabled {
++&#9;&#9;// Everything below happens before the listener opens: any failure
++&#9;&#9;// stops the process with nothing served.
++&#9;&#9;managed, err = wireManaged(ctx, cfg.Auth, logger, ov)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;defer managed.close()
++&#9;&#9;deps.Authenticator = managed.sessions
++&#9;&#9;deps.Checks[&quot;identity&quot;] = managed
++&#9;&#9;logger.Info(&quot;managed authentication enabled&quot;,
++&#9;&#9;&#9;&quot;issuer&quot;, cfg.Auth.IssuerURL, &quot;origin&quot;, cfg.Auth.PublicOrigin, &quot;policy&quot;, string(cfg.Auth.Policy))
++&#9;} else {
++&#9;&#9;logger.Info(&quot;managed authentication disabled, set GATEWAY_AUTH_ENABLED=true to enable it&quot;)
++&#9;}
++
++&#9;api, err := httpapi.New(deps)
+ &#9;if err != nil {
+ &#9;&#9;return err
+ &#9;}
++&#9;handler := api
++&#9;if managed != nil {
++&#9;&#9;handler = managed.mount(api)
++&#9;}
+
+ &#9;ln, err := net.Listen(&quot;tcp&quot;, cfg.ListenAddr)
+ &#9;if err != nil {
+@@ -64,6 +111,18 @@ func run(ctx context.Context, getenv func(string) string, stderr io.Writer, onLi
+ &#9;&#9;onListening(ln.Addr())
+ &#9;}
+
++&#9;// Background maintenance runs for the life of the server and is stopped,
++&#9;// and awaited, only after the server stopped accepting requests.
++&#9;bg, stopBackground := context.WithCancel(context.Background())
++&#9;var background sync.WaitGroup
++&#9;defer func() {
++&#9;&#9;stopBackground()
++&#9;&#9;background.Wait()
++&#9;}()
++&#9;if managed != nil {
++&#9;&#9;managed.startBackground(bg, &amp;background)
++&#9;}
++
+ &#9;srv := &amp;http.Server{
+ &#9;&#9;Handler:           handler,
+ &#9;&#9;ReadHeaderTimeout: 5 * time.Second,</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/managed.go#L67">gateway/cmd/gateway/managed.go:67</a><details><summary>Source changes · +235 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+new file mode 100644
+index 0000000..8d5586d
+--- /dev/null
++++ b/gateway/cmd/gateway/managed.go
+@@ -0,0 +1,235 @@
++package main
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/jackc/pgx/v5/pgxpool&quot;
++&#9;&quot;github.com/jackc/pgx/v5/stdlib&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;provisionpg &quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/session&quot;
++&#9;sessionpg &quot;github.com/pcolson-inherent/openhands/gateway/internal/session/pgstore&quot;
++)
++
++const (
++&#9;// startupTimeout bounds the connection and the schema check at start.
++&#9;startupTimeout = 15 * time.Second
++&#9;// healthTimeout bounds one readiness probe of the database.
++&#9;healthTimeout = 2 * time.Second
++&#9;// purgeTimeout bounds one cleanup of expired login transactions.
++&#9;purgeTimeout = 30 * time.Second
++
++&#9;defaultTransactionPurgeInterval = time.Minute
++)
++
++// Required columns from migrations 0001 and 0003. Later migrations may
++// add columns. Compare PostgreSQL types as well as names before listening.
++var requiredSchema = []struct{ table, columns string }{
++&#9;{&quot;users&quot;, &quot;id:uuid&quot;},
++&#9;{&quot;external_references&quot;, &quot;user_id:uuid issuer:text subject:text&quot;},
++&#9;{&quot;tenants&quot;, &quot;id:uuid kind:text personal_owner_user_id:uuid lock_version:int8&quot;},
++&#9;{&quot;memberships&quot;, &quot;tenant_id:uuid user_id:uuid role:text&quot;},
++&#9;{&quot;web_sessions&quot;, &quot;id:text issuer:text subject:text email:text email_verified:bool display_name:text preferred_username:text groups:jsonb realm_roles:jsonb provider_session_id:text auth_time:timestamptz sealed_tokens:bytea created_at:timestamptz rotated_at:timestamptz last_seen_at:timestamptz expires_at:timestamptz&quot;},
++&#9;{&quot;web_session_keys&quot;, &quot;key:text session_id:text slot:int2 valid_until:timestamptz&quot;},
++&#9;{&quot;oidc_login_transactions&quot;, &quot;key:text sealed:bytea expires_at:timestamptz created_at:timestamptz&quot;},
++}
++
++// managedStack is the browser authentication wired to PostgreSQL. It is built
++// before the listener opens and owns the database pool.
++type managedStack struct {
++&#9;logger *slog.Logger
++&#9;pool   *pgxpool.Pool
++&#9;db     *sql.DB
++
++&#9;sessions     *session.Manager
++&#9;auth         *oidc.Authenticator
++&#9;transactions *sessionpg.TransactionStore
++
++&#9;purgeEvery time.Duration
++&#9;closeOnce  sync.Once
++}
++
++// wireManaged connects to PostgreSQL, checks that the schema is applied (it
++// never migrates) and builds the shared stores, the provisioning session
++// creator, the session manager and the OIDC authenticator. The provisioner sits
++// in front of the session manager, so no session exists for an account that
++// could not be provisioned.
++func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov overrides) (*managedStack, error) {
++&#9;// ParseConfig and the driver errors may quote the DSN: keep only a static
++&#9;// message for a parse failure.
++&#9;pcfg, err := pgxpool.ParseConfig(cfg.DatabaseURL.Reveal())
++&#9;if err != nil {
++&#9;&#9;return nil, errors.New(config.EnvDatabaseURL + &quot;: is not a valid PostgreSQL connection string&quot;)
++&#9;}
++&#9;pcfg.MaxConns = int32(cfg.DBMaxConns)
++
++&#9;startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
++&#9;defer cancel()
++&#9;pool, err := pgxpool.NewWithConfig(startCtx, pcfg)
++&#9;if err != nil {
++&#9;&#9;return nil, errors.New(&quot;database pool failed&quot;)
++&#9;}
++&#9;m := &amp;managedStack{logger: logger, pool: pool, db: stdlib.OpenDBFromPool(pool), purgeEvery: defaultTransactionPurgeInterval}
++&#9;if ov.transactionPurgeInterval &gt; 0 {
++&#9;&#9;m.purgeEvery = ov.transactionPurgeInterval
++&#9;}
++&#9;ok := false
++&#9;defer func() {
++&#9;&#9;if !ok {
++&#9;&#9;&#9;m.close()
++&#9;&#9;}
++&#9;}()
++
++&#9;if err := m.db.PingContext(startCtx); err != nil {
++&#9;&#9;return nil, errors.New(&quot;database is unreachable&quot;)
++&#9;}
++&#9;if err := requireSchema(startCtx, m.db); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++
++&#9;key := []byte(cfg.SessionKey.Reveal())
++&#9;m.transactions, err = sessionpg.NewTransactionStore(m.db, sessionpg.TransactionOptions{
++&#9;&#9;Key: key, MaxTransactions: cfg.MaxLoginTransactions,
++&#9;})
++&#9;if err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;login transaction store: %w&quot;, err)
++&#9;}
++&#9;sessionStore, err := sessionpg.NewSessionStore(m.db, sessionpg.SessionOptions{MaxSessions: cfg.MaxSessions})
++&#9;if err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;session store: %w&quot;, err)
++&#9;}
++
++&#9;sessionCfg := session.Config{
++&#9;&#9;Store:          sessionStore,
++&#9;&#9;TokenKey:       key,
++&#9;&#9;AllowedOrigins: []string{cfg.PublicOrigin},
++&#9;&#9;Logger:         logger,
++&#9;}
++&#9;if ov.tuneSession != nil {
++&#9;&#9;ov.tuneSession(&amp;sessionCfg)
++&#9;}
++&#9;if m.sessions, err = session.New(sessionCfg); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++
++&#9;accounts, err := provisionpg.New(m.db)
++&#9;if err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;account store: %w&quot;, err)
++&#9;}
++&#9;provisioner, err := provision.New(accounts, cfg.Policy)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;creator, err := provision.NewSessionCreator(provisioner, m.sessions)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++
++&#9;m.auth, err = oidc.New(oidc.Config{
++&#9;&#9;Issuer:             cfg.IssuerURL,
++&#9;&#9;ClientID:           cfg.ClientID,
++&#9;&#9;ClientSecret:       cfg.ClientSecret.Reveal(),
++&#9;&#9;RedirectURL:        cfg.RedirectURL,
++&#9;&#9;Sessions:           creator,
++&#9;&#9;Store:              m.transactions,
++&#9;&#9;LoginStartsPerPeer: cfg.LoginStartsPerPeer,
++&#9;&#9;LoginStartsTotal:   cfg.LoginStartsTotal,
++&#9;&#9;HTTPClient:         ov.httpClient,
++&#9;&#9;Logger:             logger,
++&#9;})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;ok = true
++&#9;return m, nil
++}
++
++// requireSchema checks the catalog without issuing writes or migrations.
++func requireSchema(ctx context.Context, db *sql.DB) error {
++&#9;const compatible = `
++&#9;&#9;SELECT NOT EXISTS (
++&#9;&#9;&#9;SELECT 1 FROM unnest(string_to_array($2::text, &#x27; &#x27;)) AS expected(spec)
++&#9;&#9;&#9;WHERE NOT EXISTS (
++&#9;&#9;&#9;&#9;SELECT 1 FROM pg_catalog.pg_attribute a
++&#9;&#9;&#9;&#9;JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
++&#9;&#9;&#9;&#9;WHERE c.oid = to_regclass($1) AND c.relkind IN (&#x27;r&#x27;,&#x27;p&#x27;)
++&#9;&#9;&#9;&#9;  AND NOT a.attisdropped AND a.attname = split_part(spec, &#x27;:&#x27;, 1)
++&#9;&#9;&#9;&#9;  AND a.atttypid = to_regtype(&#x27;pg_catalog.&#x27; || split_part(spec, &#x27;:&#x27;, 2))
++&#9;&#9;&#9;&#9;  AND a.atttypmod = -1
++&#9;&#9;&#9;)
++&#9;&#9;)`
++&#9;for _, required := range requiredSchema {
++&#9;&#9;var ok bool
++&#9;&#9;if err := db.QueryRowContext(ctx, compatible, required.table, required.columns).Scan(&amp;ok); err != nil {
++&#9;&#9;&#9;return errors.New(&quot;database schema check failed&quot;)
++&#9;&#9;}
++&#9;&#9;if !ok {
++&#9;&#9;&#9;return fmt.Errorf(&quot;missing or incompatible table %s, check migrations 0001 and 0003&quot;, required.table)
++&#9;&#9;}
++&#9;}
++&#9;return nil
++}
++
++// mount puts the browser routes (/auth/login, /auth/callback, /auth/session,
++// /auth/logout) and the session middleware around the gateway handler.
++func (m *managedStack) mount(gateway http.Handler) http.Handler {
++&#9;return m.sessions.Handler(m.auth, gateway)
++}
++
++// Check is the readiness check of the identity dependency: PostgreSQL
++// holds the sessions, the login transactions and the accounts.
++func (m *managedStack) Check(ctx context.Context) error {
++&#9;ctx, cancel := context.WithTimeout(ctx, healthTimeout)
++&#9;defer cancel()
++&#9;return m.db.PingContext(ctx)
++}
++
++// startBackground runs the session sweeper and purger and the login
++// transaction purge until ctx is done. Add to wg is done here so the caller can
++// wait for both loops before the pool closes.
++func (m *managedStack) startBackground(ctx context.Context, wg *sync.WaitGroup) {
++&#9;wg.Add(2)
++&#9;go func() {
++&#9;&#9;defer wg.Done()
++&#9;&#9;m.sessions.Run(ctx)
++&#9;}()
++&#9;go func() {
++&#9;&#9;defer wg.Done()
++&#9;&#9;m.purgeTransactions(ctx)
++&#9;}()
++}
++
++func (m *managedStack) purgeTransactions(ctx context.Context) {
++&#9;tick := time.NewTicker(m.purgeEvery)
++&#9;defer tick.Stop()
++&#9;for {
++&#9;&#9;select {
++&#9;&#9;case &lt;-ctx.Done():
++&#9;&#9;&#9;return
++&#9;&#9;case &lt;-tick.C:
++&#9;&#9;&#9;pctx, cancel := context.WithTimeout(ctx, purgeTimeout)
++&#9;&#9;&#9;if _, err := m.transactions.PurgeExpired(pctx); err != nil &amp;&amp; ctx.Err() == nil {
++&#9;&#9;&#9;&#9;m.logger.Error(&quot;login transaction purge failed&quot;, &quot;error&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;cancel()
++&#9;&#9;}
++&#9;}
++}
++
++// close releases the database. It is safe to call more than once.
++func (m *managedStack) close() {
++&#9;m.closeOnce.Do(func() {
++&#9;&#9;_ = m.db.Close()
++&#9;&#9;m.pool.Close()
++&#9;})
++}</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +231 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
+new file mode 100644
+index 0000000..4e710bc
+--- /dev/null
++++ b/gateway/cmd/gateway/managed_refusal_test.go
+@@ -0,0 +1,231 @@
++package main
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;context&quot;
++&#9;&quot;encoding/base64&quot;
++&#9;&quot;net&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++)
++
++// dbCanary is the password of every DSN below. It must never be echoed.
++const dbCanary = &quot;db-password-canary&quot;
++
++// countingServer accepts and closes TCP connections, so a test can prove the
++// gateway did, or did not, try to reach the database.
++func countingServer(t *testing.T) (addr string, attempts *atomic.Int64) {
++&#9;t.Helper()
++&#9;ln, err := net.Listen(&quot;tcp&quot;, &quot;127.0.0.1:0&quot;)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;attempts = &amp;atomic.Int64{}
++&#9;go func() {
++&#9;&#9;for {
++&#9;&#9;&#9;c, err := ln.Accept()
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;attempts.Add(1)
++&#9;&#9;&#9;c.Close()
++&#9;&#9;}
++&#9;}()
++&#9;t.Cleanup(func() { ln.Close() })
++&#9;return ln.Addr().String(), attempts
++}
++
++func completeEnv(dsn string) map[string]string {
++&#9;return map[string]string{
++&#9;&#9;&quot;GATEWAY_KAGENT_URL&quot;:             &quot;http://kagent.internal:8083&quot;,
++&#9;&#9;&quot;GATEWAY_LISTEN_ADDR&quot;:            &quot;127.0.0.1:0&quot;,
++&#9;&#9;&quot;GATEWAY_AUTH_ENABLED&quot;:           &quot;true&quot;,
++&#9;&#9;&quot;GATEWAY_OIDC_ISSUER_URL&quot;:        &quot;https://sso.example/realms/openhands&quot;,
++&#9;&#9;&quot;GATEWAY_OIDC_CLIENT_ID&quot;:         testClientID,
++&#9;&#9;&quot;GATEWAY_OIDC_CLIENT_SECRET&quot;:     testClientSecret,
++&#9;&#9;&quot;GATEWAY_PUBLIC_ORIGIN&quot;:          &quot;https://canvas.example&quot;,
++&#9;&#9;&quot;GATEWAY_ACCOUNT_POLICY&quot;:         &quot;personal&quot;,
++&#9;&#9;&quot;GATEWAY_DATABASE_URL&quot;:           dsn,
++&#9;&#9;&quot;GATEWAY_SESSION_KEY&quot;:            base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)),
++&#9;&#9;&quot;GATEWAY_MAX_SESSIONS&quot;:           &quot;100&quot;,
++&#9;&#9;&quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;: &quot;100&quot;,
++&#9;}
++}
++
++// runRefused runs the gateway and requires it to return an error without ever
++// calling onListening, then checks that no secret reached the error or logs.
++func runRefused(t *testing.T, env map[string]string) (string, error) {
++&#9;t.Helper()
++&#9;ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++&#9;defer cancel()
++&#9;var stderr syncBuffer
++&#9;var listened atomic.Bool
++&#9;err := runWith(ctx, func(k string) string { return env[k] }, &amp;stderr, func(net.Addr) { listened.Store(true) }, overrides{})
++&#9;if err == nil {
++&#9;&#9;t.Fatal(&quot;the gateway started with an unusable configuration&quot;)
++&#9;}
++&#9;if ctx.Err() != nil {
++&#9;&#9;t.Fatal(&quot;the gateway blocked instead of refusing to start&quot;)
++&#9;}
++&#9;if listened.Load() {
++&#9;&#9;t.Fatal(&quot;a listener was opened before the configuration was usable&quot;)
++&#9;}
++&#9;rendered := err.Error() + stderr.String()
++&#9;for _, secret := range []string{dbCanary, testClientSecret, env[&quot;GATEWAY_SESSION_KEY&quot;], string(bytes.Repeat([]byte{9}, 32))} {
++&#9;&#9;if secret != &quot;&quot; &amp;&amp; strings.Contains(rendered, secret) {
++&#9;&#9;&#9;t.Errorf(&quot;the refusal leaks a secret: %s&quot;, rendered)
++&#9;&#9;}
++&#9;}
++&#9;return stderr.String(), err
++}
++
++func TestManagedStartupRefusesIncompleteConfigurationBeforeAnyListenerOrDatabaseAccess(t *testing.T) {
++&#9;addr, attempts := countingServer(t)
++&#9;dsn := &quot;postgres://gateway:&quot; + dbCanary + &quot;@&quot; + addr + &quot;/gateway?sslmode=disable&quot;
++
++&#9;cases := map[string]func(env map[string]string){
++&#9;&#9;&quot;no issuer&quot;:         func(e map[string]string) { delete(e, &quot;GATEWAY_OIDC_ISSUER_URL&quot;) },
++&#9;&#9;&quot;plain http issuer&quot;: func(e map[string]string) { e[&quot;GATEWAY_OIDC_ISSUER_URL&quot;] = &quot;http://sso.example/realms/x&quot; },
++&#9;&#9;&quot;no client id&quot;:      func(e map[string]string) { delete(e, &quot;GATEWAY_OIDC_CLIENT_ID&quot;) },
++&#9;&#9;&quot;no public origin&quot;:  func(e map[string]string) { delete(e, &quot;GATEWAY_PUBLIC_ORIGIN&quot;) },
++&#9;&#9;&quot;plain http origin&quot;: func(e map[string]string) { e[&quot;GATEWAY_PUBLIC_ORIGIN&quot;] = &quot;http://canvas.example&quot; },
++&#9;&#9;&quot;no policy&quot;:         func(e map[string]string) { delete(e, &quot;GATEWAY_ACCOUNT_POLICY&quot;) },
++&#9;&#9;&quot;unknown policy&quot;:    func(e map[string]string) { e[&quot;GATEWAY_ACCOUNT_POLICY&quot;] = &quot;all&quot; },
++&#9;&#9;&quot;no database&quot;:       func(e map[string]string) { delete(e, &quot;GATEWAY_DATABASE_URL&quot;) },
++&#9;&#9;&quot;unparseable database&quot;: func(e map[string]string) {
++&#9;&#9;&#9;e[&quot;GATEWAY_DATABASE_URL&quot;] = &quot;postgres://gateway:&quot; + dbCanary + &quot;@db.internal:notaport/gateway&quot;
++&#9;&#9;},
++&#9;&#9;&quot;no session key&quot;: func(e map[string]string) { delete(e, &quot;GATEWAY_SESSION_KEY&quot;) },
++&#9;&#9;&quot;short session key&quot;: func(e map[string]string) {
++&#9;&#9;&#9;e[&quot;GATEWAY_SESSION_KEY&quot;] = base64.StdEncoding.EncodeToString([]byte(&quot;short&quot;))
++&#9;&#9;},
++&#9;&#9;&quot;no session limit&quot;:         func(e map[string]string) { delete(e, &quot;GATEWAY_MAX_SESSIONS&quot;) },
++&#9;&#9;&quot;zero session limit&quot;:       func(e map[string]string) { e[&quot;GATEWAY_MAX_SESSIONS&quot;] = &quot;0&quot; },
++&#9;&#9;&quot;no transaction limit&quot;:     func(e map[string]string) { delete(e, &quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;) },
++&#9;&#9;&quot;negative pool&quot;:            func(e map[string]string) { e[&quot;GATEWAY_DB_MAX_CONNS&quot;] = &quot;-1&quot; },
++&#9;&#9;&quot;invalid switch&quot;:           func(e map[string]string) { e[&quot;GATEWAY_AUTH_ENABLED&quot;] = &quot;1&quot; },
++&#9;&#9;&quot;peer above default total&quot;: func(e map[string]string) { e[&quot;GATEWAY_LOGIN_STARTS_PER_PEER&quot;] = &quot;801&quot; },
++&#9;&#9;&quot;total below default peer&quot;: func(e map[string]string) { e[&quot;GATEWAY_LOGIN_STARTS_TOTAL&quot;] = &quot;59&quot; },
++&#9;&#9;&quot;per peer above total&quot;: func(e map[string]string) {
++&#9;&#9;&#9;e[&quot;GATEWAY_LOGIN_STARTS_PER_PEER&quot;], e[&quot;GATEWAY_LOGIN_STARTS_TOTAL&quot;] = &quot;9&quot;, &quot;3&quot;
++&#9;&#9;},
++&#9;&#9;&quot;invalid kagent target&quot;: func(e map[string]string) { e[&quot;GATEWAY_KAGENT_URL&quot;] = &quot;not a url&quot; },
++&#9;}
++&#9;for name, mutate := range cases {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;env := completeEnv(dsn)
++&#9;&#9;&#9;mutate(env)
++&#9;&#9;&#9;runRefused(t, env)
++&#9;&#9;&#9;if n := attempts.Load(); n != 0 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;the gateway reached the database %d times before validating its configuration&quot;, n)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestManagedStartupRefusesAnUnreachableDatabase(t *testing.T) {
++&#9;addr, attempts := countingServer(t) // accepts then hangs up: not a PostgreSQL server
++&#9;runRefused(t, completeEnv(&quot;postgres://gateway:&quot;+dbCanary+&quot;@&quot;+addr+&quot;/gateway?sslmode=disable&quot;))
++&#9;if attempts.Load() == 0 {
++&#9;&#9;t.Error(&quot;the database was never contacted&quot;)
++&#9;}
++}
++
++func TestManagedStartupRefusesWrongDatabaseCredentials(t *testing.T) {
++&#9;db := newDatabase(t, true)
++&#9;wrong := strings.Replace(db.DSN, &quot;postgres://postgres:&quot;, &quot;postgres://postgres:&quot;+dbCanary+&quot;x&quot;, 1)
++&#9;runRefused(t, completeEnv(wrong))
++}
++
++func TestManagedStartupRequiresTheSchemaAndNeverMigrates(t *testing.T) {
++&#9;t.Run(&quot;empty database&quot;, func(t *testing.T) {
++&#9;&#9;db := newDatabase(t, false)
++&#9;&#9;_, err := runRefused(t, completeEnv(db.DSN))
++&#9;&#9;if !strings.Contains(err.Error(), &quot;migrat&quot;) {
++&#9;&#9;&#9;t.Errorf(&quot;error does not tell the operator to migrate: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if n := db.count(t, `SELECT count(*) FROM pg_tables WHERE schemaname = &#x27;public&#x27;`); n != 0 {
++&#9;&#9;&#9;t.Errorf(&quot;the gateway created %d tables: it must never migrate&quot;, n)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;sessions schema without the identity schema&quot;, func(t *testing.T) {
++&#9;&#9;db := newDatabase(t, false)
++&#9;&#9;if _, err := db.DB.Exec(readMigration(t, &quot;0003_sessions.up.sql&quot;)); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;before := db.count(t, `SELECT count(*) FROM pg_tables WHERE schemaname = &#x27;public&#x27;`)
++&#9;&#9;_, err := runRefused(t, completeEnv(db.DSN))
++&#9;&#9;if !strings.Contains(err.Error(), &quot;users&quot;) {
++&#9;&#9;&#9;t.Errorf(&quot;error does not name the missing table: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if after := db.count(t, `SELECT count(*) FROM pg_tables WHERE schemaname = &#x27;public&#x27;`); after != before {
++&#9;&#9;&#9;t.Errorf(&quot;tables went from %d to %d: the gateway must never migrate&quot;, before, after)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;identity schema without the sessions schema&quot;, func(t *testing.T) {
++&#9;&#9;db := newDatabase(t, false)
++&#9;&#9;if _, err := db.DB.Exec(readMigration(t, &quot;0001_identity_tenancy.up.sql&quot;)); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;_, err := runRefused(t, completeEnv(db.DSN))
++&#9;&#9;if !strings.Contains(err.Error(), &quot;web_sessions&quot;) {
++&#9;&#9;&#9;t.Errorf(&quot;error does not name the missing table: %v&quot;, err)
++&#9;&#9;}
++&#9;})
++}
++
++func TestManagedAuthenticationStaysOffWithoutExplicitActivation(t *testing.T) {
++&#9;addr, attempts := countingServer(t)
++&#9;env := completeEnv(&quot;postgres://gateway:&quot; + dbCanary + &quot;@&quot; + addr + &quot;/gateway&quot;)
++&#9;delete(env, &quot;GATEWAY_AUTH_ENABLED&quot;)
++
++&#9;ctx, cancel := context.WithCancel(context.Background())
++&#9;defer cancel()
++&#9;ready, done := make(chan net.Addr, 1), make(chan error, 1)
++&#9;go func() {
++&#9;&#9;done &lt;- runWith(ctx, func(k string) string { return env[k] }, &amp;syncBuffer{}, func(a net.Addr) { ready &lt;- a }, overrides{})
++&#9;}()
++&#9;var base string
++&#9;select {
++&#9;case a := &lt;-ready:
++&#9;&#9;base = &quot;http://&quot; + a.String()
++&#9;case err := &lt;-done:
++&#9;&#9;t.Fatalf(&quot;run exited early: %v&quot;, err)
++&#9;case &lt;-time.After(5 * time.Second):
++&#9;&#9;t.Fatal(&quot;server did not start&quot;)
++&#9;}
++&#9;noRedirect := &amp;http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
++&#9;for _, path := range []string{&quot;/auth/login&quot;, &quot;/auth/session&quot;} {
++&#9;&#9;resp, err := noRedirect.Get(base + path)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;resp.Body.Close()
++&#9;&#9;if resp.StatusCode != http.StatusNotFound {
++&#9;&#9;&#9;t.Errorf(&quot;%s = %d, want 404: login is not served unless explicitly enabled&quot;, path, resp.StatusCode)
++&#9;&#9;}
++&#9;}
++&#9;if attempts.Load() != 0 {
++&#9;&#9;t.Error(&quot;the database was contacted although managed authentication is disabled&quot;)
++&#9;}
++&#9;cancel()
++&#9;if err := &lt;-done; err != nil {
++&#9;&#9;t.Errorf(&quot;shutdown returned %v&quot;, err)
++&#9;}
++}
++
++func TestIncompatibleColumns(t *testing.T) {
++&#9;for _, change := range []string{&quot;DROP COLUMN email&quot;, &quot;ALTER COLUMN email TYPE varchar(20)&quot;} {
++&#9;&#9;db := newDatabase(t, true)
++&#9;&#9;if _, err := db.DB.Exec(&quot;ALTER TABLE web_sessions &quot; + change); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;_, err := runRefused(t, completeEnv(db.DSN))
++&#9;&#9;if !strings.Contains(err.Error(), &quot;web_sessions&quot;) {
++&#9;&#9;&#9;t.Errorf(&quot;expected incompatible table after %s, got %v&quot;, change, err)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +515 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
+new file mode 100644
+index 0000000..44c15bb
+--- /dev/null
++++ b/gateway/cmd/gateway/managed_test.go
+@@ -0,0 +1,515 @@
++package main
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;context&quot;
++&#9;&quot;crypto/tls&quot;
++&#9;&quot;crypto/x509&quot;
++&#9;&quot;encoding/base64&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;io&quot;
++&#9;&quot;net&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/cookiejar&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;net/http/httputil&quot;
++&#9;&quot;net/url&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/session&quot;
++)
++
++const (
++&#9;cookieName = &quot;__Host-gateway-session&quot;
++&#9;agentsPath = &quot;/v1/tenants/29af4287-8abc-42ae-9212-3ee07a1b026b/agents&quot;
++)
++
++// syncBuffer is a log sink safe for the gateway goroutines.
++type syncBuffer struct {
++&#9;mu  sync.Mutex
++&#9;buf bytes.Buffer
++}
++
++func (b *syncBuffer) Write(p []byte) (int, error) {
++&#9;b.mu.Lock()
++&#9;defer b.mu.Unlock()
++&#9;return b.buf.Write(p)
++}
++
++func (b *syncBuffer) String() string {
++&#9;b.mu.Lock()
++&#9;defer b.mu.Unlock()
++&#9;return b.buf.String()
++}
++
++// testGateway is one gateway process (run) behind a TLS front that plays the
++// ingress: the gateway itself listens in plain HTTP, browsers only ever see the
++// https public origin.
++type testGateway struct {
++&#9;t       *testing.T
++&#9;origin  string
++&#9;logs    *syncBuffer
++&#9;secrets []string // values that must never appear in logs or errors
++&#9;stop    func() error
++&#9;trust   *x509.CertPool
++&#9;env     map[string]string
++
++&#9;mu         sync.Mutex
++&#9;setCookies []*http.Cookie // every cookie a browser received, attributes included
++}
++
++// recordingTransport keeps the Set-Cookie attributes a cookie jar discards.
++type recordingTransport struct {
++&#9;g    *testGateway
++&#9;base http.RoundTripper
++}
++
++func (rt recordingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
++&#9;resp, err := rt.base.RoundTrip(r)
++&#9;if err == nil {
++&#9;&#9;rt.g.mu.Lock()
++&#9;&#9;rt.g.setCookies = append(rt.g.setCookies, resp.Cookies()...)
++&#9;&#9;rt.g.mu.Unlock()
++&#9;}
++&#9;return resp, err
++}
++
++// receivedCookie returns the last cookie of that name any browser received.
++func (g *testGateway) receivedCookie(name string) *http.Cookie {
++&#9;g.mu.Lock()
++&#9;defer g.mu.Unlock()
++&#9;for i := len(g.setCookies) - 1; i &gt;= 0; i-- {
++&#9;&#9;if g.setCookies[i].Name == name {
++&#9;&#9;&#9;return g.setCookies[i]
++&#9;&#9;}
++&#9;}
++&#9;return nil
++}
++
++type gatewayOptions struct {
++&#9;provider  *fakeProvider
++&#9;db        testDatabase
++&#9;sessKey   []byte
++&#9;configure func(env map[string]string)
++&#9;overrides overrides
++}
++
++func startGateway(t *testing.T, opts gatewayOptions) *testGateway {
++&#9;t.Helper()
++&#9;if opts.sessKey == nil {
++&#9;&#9;opts.sessKey = []byte(randomHex(16)) // 32 bytes
++&#9;}
++&#9;var target atomic.Value
++&#9;front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++&#9;&#9;addr, _ := target.Load().(string)
++&#9;&#9;(&amp;httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
++&#9;&#9;&#9;pr.SetURL(&amp;url.URL{Scheme: &quot;http&quot;, Host: addr})
++&#9;&#9;&#9;pr.Out.Host = pr.In.Host
++&#9;&#9;}}).ServeHTTP(w, r)
++&#9;}))
++&#9;front.StartTLS()
++&#9;t.Cleanup(front.Close)
++&#9;pool := x509.NewCertPool()
++&#9;pool.AddCert(front.Certificate())
++
++&#9;g := &amp;testGateway{t: t, origin: front.URL, logs: &amp;syncBuffer{}, trust: pool}
++&#9;g.env = map[string]string{
++&#9;&#9;&quot;GATEWAY_KAGENT_URL&quot;:             &quot;http://kagent.internal:8083&quot;,
++&#9;&#9;&quot;GATEWAY_LISTEN_ADDR&quot;:            &quot;127.0.0.1:0&quot;,
++&#9;&#9;&quot;GATEWAY_AUTH_ENABLED&quot;:           &quot;true&quot;,
++&#9;&#9;&quot;GATEWAY_OIDC_ISSUER_URL&quot;:        opts.provider.issuer(),
++&#9;&#9;&quot;GATEWAY_OIDC_CLIENT_ID&quot;:         testClientID,
++&#9;&#9;&quot;GATEWAY_OIDC_CLIENT_SECRET&quot;:     testClientSecret,
++&#9;&#9;&quot;GATEWAY_PUBLIC_ORIGIN&quot;:          front.URL,
++&#9;&#9;&quot;GATEWAY_ACCOUNT_POLICY&quot;:         &quot;both&quot;,
++&#9;&#9;&quot;GATEWAY_DATABASE_URL&quot;:           opts.db.DSN,
++&#9;&#9;&quot;GATEWAY_SESSION_KEY&quot;:            base64.StdEncoding.EncodeToString(opts.sessKey),
++&#9;&#9;&quot;GATEWAY_MAX_SESSIONS&quot;:           &quot;100&quot;,
++&#9;&#9;&quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;: &quot;100&quot;,
++&#9;}
++&#9;if opts.configure != nil {
++&#9;&#9;opts.configure(g.env)
++&#9;}
++&#9;g.secrets = []string{testClientSecret, g.env[&quot;GATEWAY_DATABASE_URL&quot;], string(opts.sessKey), g.env[&quot;GATEWAY_SESSION_KEY&quot;], testAccessToken, testRefreshToken}
++&#9;if i := strings.Index(opts.db.DSN, &quot;postgres:&quot;); i &gt;= 0 {
++&#9;&#9;pw := strings.TrimPrefix(opts.db.DSN[i:], &quot;postgres:&quot;)
++&#9;&#9;g.secrets = append(g.secrets, pw[:strings.Index(pw, &quot;@&quot;)])
++&#9;}
++
++&#9;ov := opts.overrides
++&#9;ov.httpClient = opts.provider.server.Client()
++
++&#9;ctx, cancel := context.WithCancel(context.Background())
++&#9;listening := make(chan net.Addr, 1)
++&#9;done := make(chan error, 1)
++&#9;go func() {
++&#9;&#9;done &lt;- runWith(ctx, func(k string) string { return g.env[k] }, g.logs, func(a net.Addr) { listening &lt;- a }, ov)
++&#9;}()
++&#9;select {
++&#9;case a := &lt;-listening:
++&#9;&#9;target.Store(a.String())
++&#9;case err := &lt;-done:
++&#9;&#9;cancel()
++&#9;&#9;t.Fatalf(&quot;gateway exited early: %v\nlogs: %s&quot;, err, g.logs.String())
++&#9;case &lt;-time.After(30 * time.Second):
++&#9;&#9;cancel()
++&#9;&#9;t.Fatal(&quot;gateway did not start&quot;)
++&#9;}
++
++&#9;var once sync.Once
++&#9;var stopErr error
++&#9;g.stop = func() error {
++&#9;&#9;once.Do(func() {
++&#9;&#9;&#9;cancel()
++&#9;&#9;&#9;select {
++&#9;&#9;&#9;case stopErr = &lt;-done:
++&#9;&#9;&#9;case &lt;-time.After(20 * time.Second):
++&#9;&#9;&#9;&#9;t.Error(&quot;gateway did not stop&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;&#9;return stopErr
++&#9;}
++&#9;t.Cleanup(func() { _ = g.stop() })
++&#9;t.Cleanup(func() {
++&#9;&#9;if t.Failed() {
++&#9;&#9;&#9;t.Logf(&quot;gateway logs:\n%s&quot;, g.logs.String())
++&#9;&#9;}
++&#9;})
++&#9;return g
++}
++
++// browser is an HTTP client with its own cookie jar that trusts the test CA.
++func (g *testGateway) browser() *http.Client {
++&#9;jar, _ := cookiejar.New(nil)
++&#9;return &amp;http.Client{Jar: jar, Transport: recordingTransport{g, &amp;http.Transport{TLSClientConfig: &amp;tls.Config{RootCAs: g.trust}}}}
++}
++
++func (g *testGateway) do(c *http.Client, method, path string, header map[string]string) (*http.Response, string) {
++&#9;g.t.Helper()
++&#9;req, _ := http.NewRequest(method, g.origin+path, nil)
++&#9;for k, v := range header {
++&#9;&#9;req.Header.Set(k, v)
++&#9;}
++&#9;resp, err := c.Do(req)
++&#9;if err != nil {
++&#9;&#9;g.t.Fatalf(&quot;%s %s: %v&quot;, method, path, err)
++&#9;}
++&#9;defer resp.Body.Close()
++&#9;b, _ := io.ReadAll(resp.Body)
++&#9;return resp, string(b)
++}
++
++// login drives the browser through /auth/login, the provider and the callback.
++func (g *testGateway) login(c *http.Client) *http.Response {
++&#9;g.t.Helper()
++&#9;resp, _ := g.do(c, http.MethodGet, &quot;/auth/login?return_to=/app&quot;, nil)
++&#9;return resp
++}
++
++func (g *testGateway) sessionCookie(c *http.Client) *http.Cookie {
++&#9;u, _ := url.Parse(g.origin)
++&#9;for _, ck := range c.Jar.Cookies(u) {
++&#9;&#9;if ck.Name == cookieName {
++&#9;&#9;&#9;return ck
++&#9;&#9;}
++&#9;}
++&#9;return nil
++}
++
++func (g *testGateway) csrf(c *http.Client) string {
++&#9;g.t.Helper()
++&#9;resp, body := g.do(c, http.MethodGet, &quot;/auth/session&quot;, nil)
++&#9;var info struct {
++&#9;&#9;Issuer    string `json:&quot;issuer&quot;`
++&#9;&#9;Subject   string `json:&quot;subject&quot;`
++&#9;&#9;CSRFToken string `json:&quot;csrf_token&quot;`
++&#9;}
++&#9;if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &amp;info) != nil || info.CSRFToken == &quot;&quot; {
++&#9;&#9;g.t.Fatalf(&quot;/auth/session = %d %s&quot;, resp.StatusCode, body)
++&#9;}
++&#9;return info.CSRFToken
++}
++
++func (g *testGateway) assertNoSecretInLogs() {
++&#9;g.t.Helper()
++&#9;logs := g.logs.String()
++&#9;for _, s := range g.secrets {
++&#9;&#9;if s != &quot;&quot; &amp;&amp; strings.Contains(logs, s) {
++&#9;&#9;&#9;g.t.Errorf(&quot;logs contain a secret value&quot;)
++&#9;&#9;}
++&#9;}
++}
++
++func TestManagedBrowserLoginProvisionsTheAccountAndStoresTheSessionDurably(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db})
++&#9;browser := g.browser()
++
++&#9;resp, body := g.do(browser, http.MethodGet, agentsPath, nil)
++&#9;if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(&quot;WWW-Authenticate&quot;) != `Session realm=&quot;canvas&quot;` {
++&#9;&#9;t.Fatalf(&quot;anonymous request = %d %s&quot;, resp.StatusCode, body)
++&#9;}
++
++&#9;// Login goes /auth/login -&gt; provider (TLS) -&gt; /auth/callback -&gt; return_to.
++&#9;if end := g.login(browser); end.Request.URL.Path != &quot;/app&quot; {
++&#9;&#9;t.Fatalf(&quot;login ended at %s (status %d)&quot;, end.Request.URL, end.StatusCode)
++&#9;}
++&#9;ck := g.sessionCookie(browser)
++&#9;if ck == nil {
++&#9;&#9;t.Fatal(&quot;no session cookie after login&quot;)
++&#9;}
++&#9;if set := g.receivedCookie(cookieName); set == nil || !set.Secure || !set.HttpOnly || set.SameSite != http.SameSiteLaxMode || set.Path != &quot;/&quot; || set.Domain != &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;session cookie attributes = %+v, want Secure, HttpOnly, SameSite=Lax, Path=/ and no Domain&quot;, set)
++&#9;}
++&#9;for _, token := range []string{testAccessToken, testRefreshToken, &quot;eyJ&quot;} {
++&#9;&#9;if strings.Contains(ck.Value, token) {
++&#9;&#9;&#9;t.Errorf(&quot;the cookie carries %q&quot;, token)
++&#9;&#9;}
++&#9;}
++
++&#9;resp, body = g.do(browser, http.MethodGet, &quot;/auth/session&quot;, nil)
++&#9;var info struct{ Issuer, Subject string }
++&#9;if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &amp;info) != nil || info.Issuer != provider.issuer() || info.Subject != &quot;user-1&quot; {
++&#9;&#9;t.Fatalf(&quot;/auth/session = %d %s&quot;, resp.StatusCode, body)
++&#9;}
++&#9;if strings.Contains(body, testAccessToken) || strings.Contains(body, testRefreshToken) {
++&#9;&#9;t.Error(&quot;/auth/session exposes a provider token&quot;)
++&#9;}
++
++&#9;// The account and its personal space exist before the session.
++&#9;if n := db.count(t, `SELECT count(*) FROM external_references WHERE issuer = $1 AND subject = &#x27;user-1&#x27;`, provider.issuer()); n != 1 {
++&#9;&#9;t.Errorf(&quot;accounts = %d, want 1&quot;, n)
++&#9;}
++&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;personal&#x27;`); n != 1 {
++&#9;&#9;t.Errorf(&quot;personal tenants = %d, want 1 under the both policy&quot;, n)
++&#9;}
++&#9;// The session is in PostgreSQL, sealed and keyed by a digest.
++&#9;if n := db.count(t, `SELECT count(*) FROM web_sessions`); n != 1 {
++&#9;&#9;t.Errorf(&quot;web sessions = %d, want 1&quot;, n)
++&#9;}
++&#9;for _, canary := range []string{testAccessToken, testRefreshToken, ck.Value} {
++&#9;&#9;if n := db.count(t, `SELECT count(*) FROM web_sessions WHERE position($1::bytea in sealed_tokens) &gt; 0`, []byte(canary)); n != 0 {
++&#9;&#9;&#9;t.Errorf(&quot;a secret is stored in clear in sealed_tokens&quot;)
++&#9;&#9;}
++&#9;&#9;if n := db.count(t, `SELECT count(*) FROM web_session_keys WHERE key = $1`, canary); n != 0 {
++&#9;&#9;&#9;t.Errorf(&quot;the cookie value is stored instead of its digest&quot;)
++&#9;&#9;}
++&#9;}
++
++&#9;// A second login of the same subject reuses the account and the space.
++&#9;other := g.browser()
++&#9;g.login(other)
++&#9;if db.count(t, `SELECT count(*) FROM users`) != 1 || db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;personal&#x27;`) != 1 {
++&#9;&#9;t.Error(&quot;a second login created a second account or personal tenant&quot;)
++&#9;}
++&#9;if n := db.count(t, `SELECT count(*) FROM web_sessions`); n != 2 {
++&#9;&#9;t.Errorf(&quot;web sessions = %d, want 2&quot;, n)
++&#9;}
++&#9;g.assertNoSecretInLogs()
++}
++
++func TestManagedBusinessRoutesAndReadinessStayClosedUntilAuthorizationAndKagentAreWired(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db})
++&#9;browser := g.browser()
++&#9;g.login(browser)
++
++&#9;resp, body := g.do(browser, http.MethodGet, agentsPath, nil)
++&#9;var problem struct{ Code string }
++&#9;if err := json.Unmarshal([]byte(body), &amp;problem); err != nil || resp.StatusCode != http.StatusServiceUnavailable || problem.Code != &quot;unavailable&quot; {
++&#9;&#9;t.Fatalf(&quot;authenticated business route = %d %s, want 503 from the unwired authorizer&quot;, resp.StatusCode, body)
++&#9;}
++&#9;if resp, _ := g.do(browser, http.MethodGet, &quot;/healthz&quot;, nil); resp.StatusCode != 200 {
++&#9;&#9;t.Errorf(&quot;/healthz = %d&quot;, resp.StatusCode)
++&#9;}
++&#9;resp, body = g.do(browser, http.MethodGet, &quot;/readyz&quot;, nil)
++&#9;var ready struct{ Failing []string }
++&#9;if err := json.Unmarshal([]byte(body), &amp;ready); err != nil || resp.StatusCode != http.StatusServiceUnavailable {
++&#9;&#9;t.Fatalf(&quot;/readyz = %d %s, want 503&quot;, resp.StatusCode, body)
++&#9;}
++&#9;if got := strings.Join(ready.Failing, &quot;,&quot;); got != &quot;kagent,tenants&quot; {
++&#9;&#9;t.Errorf(&quot;failing checks = %q, want kagent,tenants (identity is wired and usable)&quot;, got)
++&#9;}
++}
++
++func TestManagedLogoutRevokesTheSharedSessionAndRefusesTheReplayedCookie(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db})
++&#9;browser := g.browser()
++&#9;g.login(browser)
++&#9;token := g.csrf(browser)
++&#9;stolen := g.sessionCookie(browser)
++
++&#9;if resp, _ := g.do(browser, http.MethodPost, &quot;/auth/logout&quot;, map[string]string{&quot;Origin&quot;: g.origin}); resp.StatusCode != 403 {
++&#9;&#9;t.Errorf(&quot;logout without CSRF token = %d, want 403&quot;, resp.StatusCode)
++&#9;}
++&#9;if resp, _ := g.do(browser, http.MethodPost, &quot;/auth/logout&quot;, map[string]string{&quot;Origin&quot;: &quot;https://evil.example&quot;, session.CSRFHeader: token}); resp.StatusCode != 403 {
++&#9;&#9;t.Errorf(&quot;cross-origin logout = %d, want 403&quot;, resp.StatusCode)
++&#9;}
++&#9;if n := db.count(t, `SELECT count(*) FROM web_sessions`); n != 1 {
++&#9;&#9;t.Fatalf(&quot;a refused logout removed the session (%d rows)&quot;, n)
++&#9;}
++
++&#9;if resp, _ := g.do(browser, http.MethodPost, &quot;/auth/logout&quot;, map[string]string{&quot;Origin&quot;: g.origin, session.CSRFHeader: token}); resp.StatusCode != 204 {
++&#9;&#9;t.Fatalf(&quot;logout = %d, want 204&quot;, resp.StatusCode)
++&#9;}
++&#9;if n := db.count(t, `SELECT count(*) FROM web_sessions`); n != 0 {
++&#9;&#9;t.Errorf(&quot;web sessions after logout = %d, want 0&quot;, n)
++&#9;}
++&#9;// Another client replaying the pre-logout cookie is refused.
++&#9;attacker := g.browser()
++&#9;req, _ := http.NewRequest(http.MethodGet, g.origin+&quot;/auth/session&quot;, nil)
++&#9;req.AddCookie(stolen)
++&#9;resp, err := attacker.Do(req)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;resp.Body.Close()
++&#9;if resp.StatusCode != http.StatusUnauthorized {
++&#9;&#9;t.Errorf(&quot;replayed cookie = %d, want 401&quot;, resp.StatusCode)
++&#9;}
++&#9;g.assertNoSecretInLogs()
++}
++
++func TestManagedReplicasShareSessionsAndLoginTransactions(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;key := []byte(randomHex(16))
++&#9;a := startGateway(t, gatewayOptions{provider: provider, db: db, sessKey: key})
++&#9;b := startGateway(t, gatewayOptions{provider: provider, db: db, sessKey: key})
++&#9;browser := a.browser()
++&#9;a.login(browser)
++&#9;cookie := a.sessionCookie(browser)
++
++&#9;onB := func() int {
++&#9;&#9;req, _ := http.NewRequest(http.MethodGet, b.origin+&quot;/auth/session&quot;, nil)
++&#9;&#9;req.AddCookie(cookie)
++&#9;&#9;resp, err := b.browser().Do(req)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;resp.Body.Close()
++&#9;&#9;return resp.StatusCode
++&#9;}
++&#9;if got := onB(); got != 200 {
++&#9;&#9;t.Fatalf(&quot;session created on replica A seen by replica B = %d, want 200&quot;, got)
++&#9;}
++&#9;token := a.csrf(browser)
++&#9;if resp, _ := a.do(browser, http.MethodPost, &quot;/auth/logout&quot;, map[string]string{&quot;Origin&quot;: a.origin, session.CSRFHeader: token}); resp.StatusCode != 204 {
++&#9;&#9;t.Fatalf(&quot;logout on A = %d&quot;, resp.StatusCode)
++&#9;}
++&#9;if got := onB(); got != http.StatusUnauthorized {
++&#9;&#9;t.Errorf(&quot;session revoked on A still accepted by B = %d, want 401&quot;, got)
++&#9;}
++}
++
++func TestManagedGroupsPolicyCreatesNoPersonalTenant(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db, configure: func(env map[string]string) {
++&#9;&#9;env[&quot;GATEWAY_ACCOUNT_POLICY&quot;] = &quot;groups&quot;
++&#9;}})
++&#9;g.login(g.browser())
++&#9;if db.count(t, `SELECT count(*) FROM users`) != 1 || db.count(t, `SELECT count(*) FROM tenants`) != 0 {
++&#9;&#9;t.Error(&quot;the groups policy must create the account alone&quot;)
++&#9;}
++}
++
++func TestManagedLoginIsRefusedWithoutASessionWhenProvisioningFails(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db})
++&#9;// The schema is valid at start, then provisioning loses its tenant tables.
++&#9;if _, err := db.DB.Exec(`DROP TABLE memberships, tenants`); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;browser := g.browser()
++&#9;resp := g.login(browser)
++&#9;if resp.StatusCode &lt; 400 {
++&#9;&#9;t.Errorf(&quot;login ended with %d at %s, want a refusal&quot;, resp.StatusCode, resp.Request.URL)
++&#9;}
++&#9;if g.sessionCookie(browser) != nil {
++&#9;&#9;t.Error(&quot;a session cookie was issued for an unprovisioned account&quot;)
++&#9;}
++&#9;if n := db.count(t, `SELECT count(*) FROM web_sessions`); n != 0 {
++&#9;&#9;t.Errorf(&quot;web sessions = %d, want 0: the provisioner must run before the session layer&quot;, n)
++&#9;}
++}
++
++func TestManagedPurgesExpiredRowsAndShutsDownCleanly(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;tx, err := db.DB.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for _, q := range []string{
++&#9;&#9;`INSERT INTO web_sessions (id, issuer, subject, sealed_tokens, created_at, rotated_at, last_seen_at, expires_at)
++&#9;&#9;   VALUES (&#x27;dead&#x27;, &#x27;iss&#x27;, &#x27;sub&#x27;, &#x27;\x00&#x27;, now() - interval &#x27;3 hours&#x27;, now() - interval &#x27;3 hours&#x27;, now() - interval &#x27;3 hours&#x27;, now() - interval &#x27;1 hour&#x27;)`,
++&#9;&#9;`INSERT INTO web_session_keys (key, session_id, slot) VALUES (&#x27;deadkey&#x27;, &#x27;dead&#x27;, 0)`,
++&#9;&#9;`INSERT INTO oidc_login_transactions (key, sealed, expires_at) VALUES (&#x27;deadtx&#x27;, decode(repeat(&#x27;00&#x27;, 40), &#x27;hex&#x27;), now() - interval &#x27;1 hour&#x27;)`,
++&#9;} {
++&#9;&#9;if _, err := tx.Exec(q); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db, overrides: overrides{
++&#9;&#9;tuneSession:              func(c *session.Config) { c.PurgeInterval, c.SweepInterval = 50*time.Millisecond, 50*time.Millisecond },
++&#9;&#9;transactionPurgeInterval: 50 * time.Millisecond,
++&#9;}})
++&#9;eventually(t, 10*time.Second, &quot;expired rows to be purged&quot;, func() bool {
++&#9;&#9;return db.count(t, `SELECT count(*) FROM web_sessions`) == 0 &amp;&amp; db.count(t, `SELECT count(*) FROM oidc_login_transactions`) == 0
++&#9;})
++&#9;if db.serverConnections(t) == 0 {
++&#9;&#9;t.Fatal(&quot;the gateway holds no database connection while running&quot;)
++&#9;}
++
++&#9;if err := g.stop(); err != nil {
++&#9;&#9;t.Fatalf(&quot;graceful shutdown returned %v&quot;, err)
++&#9;}
++&#9;eventually(t, 5*time.Second, &quot;the pool to close its connections&quot;, func() bool { return db.serverConnections(t) == 0 })
++}
++
++func eventually(t *testing.T, d time.Duration, what string, cond func() bool) {
++&#9;t.Helper()
++&#9;deadline := time.Now().Add(d)
++&#9;for !cond() {
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;t.Fatalf(&quot;timed out waiting for %s&quot;, what)
++&#9;&#9;}
++&#9;&#9;time.Sleep(25 * time.Millisecond)
++&#9;}
++}
++
++func TestLoginReportsCapacitySeparatelyFromStorageFailure(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db, configure: func(env map[string]string) {
++&#9;&#9;env[&quot;GATEWAY_MAX_SESSIONS&quot;] = &quot;1&quot;
++&#9;&#9;env[&quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;] = &quot;1&quot;
++&#9;}})
++&#9;g.login(g.browser())
++&#9;check := func(want string) {
++&#9;&#9;t.Helper()
++&#9;&#9;browser := g.browser()
++&#9;&#9;resp, body := g.do(browser, &quot;GET&quot;, &quot;/auth/login?return_to=/app&quot;, nil)
++&#9;&#9;if resp.StatusCode != 503 || strings.TrimSpace(body) != want || g.sessionCookie(browser) != nil || !strings.Contains(g.logs.String(), want) {
++&#9;&#9;&#9;t.Errorf(&quot;want %q, got status %d, body %q&quot;, want, resp.StatusCode, body)
++&#9;&#9;}
++&#9;}
++&#9;check(&quot;session capacity reached&quot;)
++&#9;pending := g.browser()
++&#9;pending.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
++&#9;if response := g.login(pending); response.StatusCode != http.StatusFound {
++&#9;&#9;t.Fatalf(&quot;pending login: %d&quot;, response.StatusCode)
++&#9;}
++&#9;check(&quot;too many pending logins&quot;)
++&#9;if _, err := db.DB.Exec(&quot;DROP TABLE oidc_login_transactions&quot;); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;check(&quot;login storage unavailable&quot;)
++&#9;g.assertNoSecretInLogs()
++}</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/postgres_test.go#L39">gateway/cmd/gateway/postgres_test.go:39</a><details><summary>Source changes · +192 −0</summary><pre>diff --git a/gateway/cmd/gateway/postgres_test.go b/gateway/cmd/gateway/postgres_test.go
+new file mode 100644
+index 0000000..a80112a
+--- /dev/null
++++ b/gateway/cmd/gateway/postgres_test.go
+@@ -0,0 +1,192 @@
++package main
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;path/filepath&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;_ &quot;github.com/jackc/pgx/v5/stdlib&quot; // database/sql driver &quot;pgx&quot;
++)
++
++// The PostgreSQL tests use a throwaway container started on first use, with a
++// random name and password, a port bound to 127.0.0.1 only, a tmpfs data
++// directory and no volume. Nothing existing is reused, every test gets its own
++// database and the container is removed when the tests end.
++//
++//&#9;POSTGRES_IMAGE         image to run (default postgres:18-alpine)
++//&#9;GATEWAY_PG_REQUIRED=1  fail instead of skipping when Docker is missing
++
++const migrationsDir = &quot;../../migrations/sql&quot;
++
++var (
++&#9;pgOnce    sync.Once
++&#9;pgCleanup func()
++&#9;adminDSN  string
++&#9;pgSkipWhy string
++&#9;dbCount   atomic.Int64
++)
++
++func TestMain(m *testing.M) {
++&#9;code := m.Run()
++&#9;if pgCleanup != nil {
++&#9;&#9;pgCleanup()
++&#9;}
++&#9;os.Exit(code)
++}
++
++func randomHex(n int) string {
++&#9;b := make([]byte, n)
++&#9;if _, err := rand.Read(b); err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;return hex.EncodeToString(b)
++}
++
++func docker(args ...string) (string, error) {
++&#9;out, err := exec.Command(&quot;docker&quot;, args...).CombinedOutput()
++&#9;return strings.TrimSpace(string(out)), err
++}
++
++func startPostgres() (func(), string, error) {
++&#9;if _, err := exec.LookPath(&quot;docker&quot;); err != nil {
++&#9;&#9;return nil, &quot;&quot;, fmt.Errorf(&quot;docker not found: %w&quot;, err)
++&#9;}
++&#9;image := os.Getenv(&quot;POSTGRES_IMAGE&quot;)
++&#9;if image == &quot;&quot; {
++&#9;&#9;image = &quot;postgres:18-alpine&quot;
++&#9;}
++&#9;name, password := &quot;gateway-main-pgtest-&quot;+randomHex(6), randomHex(16)
++&#9;if out, err := docker(&quot;run&quot;, &quot;-d&quot;, &quot;--rm&quot;, &quot;--name&quot;, name,
++&#9;&#9;&quot;-e&quot;, &quot;POSTGRES_PASSWORD=&quot;+password,
++&#9;&#9;&quot;-p&quot;, &quot;127.0.0.1::5432&quot;,
++&#9;&#9;&quot;--tmpfs&quot;, &quot;/var/lib/postgresql&quot;,
++&#9;&#9;image, &quot;-c&quot;, &quot;fsync=off&quot;, &quot;-c&quot;, &quot;max_connections=300&quot;); err != nil {
++&#9;&#9;return nil, &quot;&quot;, fmt.Errorf(&quot;docker run %s: %v: %s&quot;, image, err, out)
++&#9;}
++&#9;cleanup := func() { _, _ = docker(&quot;rm&quot;, &quot;-f&quot;, name) }
++
++&#9;out, err := docker(&quot;port&quot;, name, &quot;5432/tcp&quot;)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, &quot;&quot;, fmt.Errorf(&quot;docker port: %v: %s&quot;, err, out)
++&#9;}
++&#9;addr := strings.Fields(strings.Split(out, &quot;\n&quot;)[0])[0]
++&#9;dsn := fmt.Sprintf(&quot;postgres://postgres:%s@%s/postgres?sslmode=disable&quot;, password, addr)
++
++&#9;db, err := sql.Open(&quot;pgx&quot;, dsn)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, &quot;&quot;, err
++&#9;}
++&#9;defer db.Close()
++&#9;deadline := time.Now().Add(90 * time.Second)
++&#9;for {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;&#9;err = db.PingContext(ctx)
++&#9;&#9;cancel()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;return cleanup, dsn, nil
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;cleanup()
++&#9;&#9;&#9;return nil, &quot;&quot;, fmt.Errorf(&quot;postgres did not become ready: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;time.Sleep(300 * time.Millisecond)
++&#9;}
++}
++
++func requirePostgres(t *testing.T) {
++&#9;t.Helper()
++&#9;pgOnce.Do(func() {
++&#9;&#9;cleanup, dsn, err := startPostgres()
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;pgSkipWhy = err.Error()
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;pgCleanup, adminDSN = cleanup, dsn
++&#9;})
++&#9;if pgSkipWhy != &quot;&quot; {
++&#9;&#9;if os.Getenv(&quot;GATEWAY_PG_REQUIRED&quot;) == &quot;1&quot; {
++&#9;&#9;&#9;t.Fatal(&quot;PostgreSQL is required: &quot; + pgSkipWhy)
++&#9;&#9;}
++&#9;&#9;t.Skip(&quot;no PostgreSQL available: &quot; + pgSkipWhy)
++&#9;}
++}
++
++func readMigration(t *testing.T, name string) string {
++&#9;t.Helper()
++&#9;b, err := os.ReadFile(filepath.Join(filepath.FromSlash(migrationsDir), name))
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;migration %s: %v&quot;, name, err)
++&#9;}
++&#9;return string(b)
++}
++
++// testDatabase is a new database on the throwaway server.
++type testDatabase struct {
++&#9;// DSN is the connection string the gateway under test is given.
++&#9;DSN string
++&#9;// Name is the database name, for pg_stat_activity.
++&#9;Name string
++&#9;// DB is a pool for the test&#x27;s own queries.
++&#9;DB *sql.DB
++}
++
++// newDatabase returns a new empty database. With migrate, migrations 0001
++// (identity) and 0003 (sessions) are applied, the schema the gateway requires.
++func newDatabase(t *testing.T, migrate bool) testDatabase {
++&#9;t.Helper()
++&#9;requirePostgres(t)
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++
++&#9;admin, err := sql.Open(&quot;pgx&quot;, adminDSN)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer admin.Close()
++&#9;name := fmt.Sprintf(&quot;gateway_main_%d&quot;, dbCount.Add(1))
++&#9;if _, err := admin.ExecContext(ctx, &quot;CREATE DATABASE &quot;+name); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;dsn := strings.Replace(adminDSN, &quot;/postgres?&quot;, &quot;/&quot;+name+&quot;?&quot;, 1)
++&#9;db, err := sql.Open(&quot;pgx&quot;, dsn)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { db.Close() })
++&#9;if migrate {
++&#9;&#9;for _, m := range []string{&quot;0001_identity_tenancy.up.sql&quot;, &quot;0003_sessions.up.sql&quot;} {
++&#9;&#9;&#9;if _, err := db.ExecContext(ctx, readMigration(t, m)); err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;apply %s: %v&quot;, m, err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;}
++&#9;return testDatabase{DSN: dsn, Name: name, DB: db}
++}
++
++func (d testDatabase) count(t *testing.T, query string, args ...any) int {
++&#9;t.Helper()
++&#9;var n int
++&#9;if err := d.DB.QueryRow(query, args...).Scan(&amp;n); err != nil {
++&#9;&#9;t.Fatalf(&quot;%s: %v&quot;, query, err)
++&#9;}
++&#9;return n
++}
++
++// serverConnections counts the connections other than the test&#x27;s own that are
++// open on the database.
++func (d testDatabase) serverConnections(t *testing.T) int {
++&#9;t.Helper()
++&#9;return d.count(t, &quot;SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid &lt;&gt; pg_backend_pid()&quot;, d.Name)
++}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/config/auth.go#L48">gateway/internal/config/auth.go:48</a><details><summary>Source changes · +245 −0</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
+new file mode 100644
+index 0000000..4c70748
+--- /dev/null
++++ b/gateway/internal/config/auth.go
+@@ -0,0 +1,245 @@
++package config
++
++import (
++&#9;&quot;encoding/base64&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;math&quot;
++&#9;&quot;net/url&quot;
++&#9;&quot;strconv&quot;
++&#9;&quot;strings&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++)
++
++// Names of the managed authentication variables.
++const (
++&#9;EnvAuthEnabled          = &quot;GATEWAY_AUTH_ENABLED&quot;
++&#9;EnvOIDCIssuerURL        = &quot;GATEWAY_OIDC_ISSUER_URL&quot;
++&#9;EnvOIDCClientID         = &quot;GATEWAY_OIDC_CLIENT_ID&quot;
++&#9;EnvOIDCClientSecret     = &quot;GATEWAY_OIDC_CLIENT_SECRET&quot;
++&#9;EnvPublicOrigin         = &quot;GATEWAY_PUBLIC_ORIGIN&quot;
++&#9;EnvAccountPolicy        = &quot;GATEWAY_ACCOUNT_POLICY&quot;
++&#9;EnvDatabaseURL          = &quot;GATEWAY_DATABASE_URL&quot;
++&#9;EnvSessionKey           = &quot;GATEWAY_SESSION_KEY&quot;
++&#9;EnvMaxSessions          = &quot;GATEWAY_MAX_SESSIONS&quot;
++&#9;EnvMaxLoginTransactions = &quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;
++&#9;EnvDBMaxConns           = &quot;GATEWAY_DB_MAX_CONNS&quot;
++&#9;EnvLoginStartsPerPeer   = &quot;GATEWAY_LOGIN_STARTS_PER_PEER&quot;
++&#9;EnvLoginStartsTotal     = &quot;GATEWAY_LOGIN_STARTS_TOTAL&quot;
++
++&#9;// CallbackPath is where the gateway serves the OIDC callback. The
++&#9;// redirect URI registered in the provider is PublicOrigin + CallbackPath.
++&#9;CallbackPath = &quot;/auth/callback&quot;
++
++&#9;defaultDBMaxConns = 10
++&#9;minSessionKeySize = 32
++&#9;redacted          = &quot;[redacted]&quot;
++)
++
++// Secret holds a value that must never reach a log, an error or a response.
++// Every formatting verb, slog and JSON render it as &quot;[redacted]&quot;; the only way
++// to read it is Reveal.
++type Secret struct{ value string }
++
++// Reveal returns the secret. Call it only where the value is consumed.
++func (s Secret) Reveal() string { return s.value }
++
++func (Secret) String() string               { return redacted }
++func (Secret) GoString() string             { return redacted }
++func (Secret) LogValue() slog.Value         { return slog.StringValue(redacted) }
++func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
++func (Secret) Format(f fmt.State, _ rune)   { _, _ = f.Write([]byte(redacted)) }
++
++// Auth is the validated managed browser authentication configuration. It is
++// only meaningful when Enabled is true.
++type Auth struct {
++&#9;Enabled bool
++
++&#9;IssuerURL    string
++&#9;ClientID     string
++&#9;ClientSecret Secret
++&#9;// PublicOrigin is the normalized https origin browsers reach the gateway
++&#9;// at. It is the only origin allowed to send session-bound mutations.
++&#9;PublicOrigin string
++&#9;RedirectURL  string
++&#9;Policy       provision.Policy
++
++&#9;DatabaseURL Secret
++&#9;// SessionKey holds the decoded key bytes shared by every replica.
++&#9;SessionKey Secret
++
++&#9;MaxSessions          int
++&#9;MaxLoginTransactions int
++&#9;DBMaxConns           int
++&#9;// Login budgets include OIDC defaults so validation precedes database access.
++&#9;LoginStartsPerPeer int
++&#9;LoginStartsTotal   int
++}
++
++func loadAuth(getenv func(string) string) (Auth, []error) {
++&#9;var errs []error
++&#9;fail := func(name string, err error) { errs = append(errs, fmt.Errorf(&quot;%s: %w&quot;, name, err)) }
++
++&#9;switch strings.TrimSpace(getenv(EnvAuthEnabled)) {
++&#9;case &quot;&quot;, &quot;false&quot;:
++&#9;&#9;return Auth{}, nil
++&#9;case &quot;true&quot;:
++&#9;default:
++&#9;&#9;return Auth{}, []error{fmt.Errorf(&quot;%s: must be true or false&quot;, EnvAuthEnabled)}
++&#9;}
++
++&#9;a := Auth{Enabled: true, DBMaxConns: defaultDBMaxConns}
++&#9;var err error
++
++&#9;if a.IssuerURL, err = parseHTTPSURL(getenv(EnvOIDCIssuerURL)); err != nil {
++&#9;&#9;fail(EnvOIDCIssuerURL, err)
++&#9;}
++&#9;if a.ClientID = strings.TrimSpace(getenv(EnvOIDCClientID)); a.ClientID == &quot;&quot; {
++&#9;&#9;fail(EnvOIDCClientID, errors.New(&quot;is required&quot;))
++&#9;}
++&#9;a.ClientSecret = Secret{strings.TrimSpace(getenv(EnvOIDCClientSecret))}
++
++&#9;if a.PublicOrigin, err = parseHTTPSOrigin(getenv(EnvPublicOrigin)); err != nil {
++&#9;&#9;fail(EnvPublicOrigin, err)
++&#9;} else {
++&#9;&#9;a.RedirectURL = a.PublicOrigin + CallbackPath
++&#9;}
++
++&#9;if a.Policy, err = provision.ParsePolicy(strings.TrimSpace(getenv(EnvAccountPolicy))); err != nil {
++&#9;&#9;if strings.TrimSpace(getenv(EnvAccountPolicy)) == &quot;&quot; {
++&#9;&#9;&#9;fail(EnvAccountPolicy, errors.New(&quot;is required: choose personal, groups or both&quot;))
++&#9;&#9;} else {
++&#9;&#9;&#9;fail(EnvAccountPolicy, errors.New(&quot;must be exactly personal, groups or both&quot;))
++&#9;&#9;}
++&#9;}
++
++&#9;if dsn := strings.TrimSpace(getenv(EnvDatabaseURL)); dsn == &quot;&quot; {
++&#9;&#9;fail(EnvDatabaseURL, errors.New(&quot;is required&quot;))
++&#9;} else {
++&#9;&#9;a.DatabaseURL = Secret{dsn}
++&#9;}
++
++&#9;if a.SessionKey, err = parseSessionKey(getenv(EnvSessionKey)); err != nil {
++&#9;&#9;fail(EnvSessionKey, err)
++&#9;}
++
++&#9;if a.MaxSessions, err = positiveInt(getenv(EnvMaxSessions), true, 0); err != nil {
++&#9;&#9;fail(EnvMaxSessions, err)
++&#9;}
++&#9;if a.MaxLoginTransactions, err = positiveInt(getenv(EnvMaxLoginTransactions), true, 0); err != nil {
++&#9;&#9;fail(EnvMaxLoginTransactions, err)
++&#9;}
++&#9;if a.DBMaxConns, err = positiveInt(getenv(EnvDBMaxConns), false, defaultDBMaxConns); err != nil {
++&#9;&#9;fail(EnvDBMaxConns, err)
++&#9;}
++&#9;if a.LoginStartsPerPeer, err = positiveInt(getenv(EnvLoginStartsPerPeer), false, oidc.DefaultLoginStartsPerPeer); err != nil {
++&#9;&#9;fail(EnvLoginStartsPerPeer, err)
++&#9;}
++&#9;if a.LoginStartsTotal, err = positiveInt(getenv(EnvLoginStartsTotal), false, oidc.DefaultLoginStartsTotal); err != nil {
++&#9;&#9;fail(EnvLoginStartsTotal, err)
++&#9;}
++&#9;if a.LoginStartsPerPeer &gt; 0 &amp;&amp; a.LoginStartsTotal &gt; 0 &amp;&amp; a.LoginStartsPerPeer &gt; a.LoginStartsTotal {
++&#9;&#9;fail(EnvLoginStartsPerPeer, errors.New(&quot;must not exceed &quot;+EnvLoginStartsTotal))
++&#9;}
++
++&#9;if len(errs) &gt; 0 {
++&#9;&#9;return Auth{}, errs
++&#9;}
++&#9;return a, nil
++}
++
++// positiveInt parses a strictly positive integer. An empty value is an error
++// when required and def otherwise.
++func positiveInt(raw string, required bool, def int) (int, error) {
++&#9;raw = strings.TrimSpace(raw)
++&#9;if raw == &quot;&quot; {
++&#9;&#9;if required {
++&#9;&#9;&#9;return 0, errors.New(&quot;is required and must be a positive integer&quot;)
++&#9;&#9;}
++&#9;&#9;return def, nil
++&#9;}
++&#9;n, err := strconv.Atoi(raw)
++&#9;if err != nil || n &lt; 1 || n &gt; math.MaxInt32 {
++&#9;&#9;return 0, errors.New(&quot;must be a positive integer&quot;)
++&#9;}
++&#9;return n, nil
++}
++
++// parseHTTPSURL accepts an absolute https URL without credentials, query or
++// fragment. There is no plain http exception: the issuer is a remote trust
++// anchor, also in development.
++func parseHTTPSURL(raw string) (string, error) {
++&#9;raw = strings.TrimSpace(raw)
++&#9;if raw == &quot;&quot; {
++&#9;&#9;return &quot;&quot;, errors.New(&quot;is required&quot;)
++&#9;}
++&#9;u, err := url.Parse(raw)
++&#9;switch {
++&#9;case err != nil:
++&#9;&#9;return &quot;&quot;, errors.New(&quot;is not a valid URL&quot;)
++&#9;case u.Scheme != &quot;https&quot;:
++&#9;&#9;return &quot;&quot;, errors.New(&quot;must be an absolute https URL&quot;)
++&#9;case u.Hostname() == &quot;&quot;:
++&#9;&#9;return &quot;&quot;, errors.New(&quot;must include a host&quot;)
++&#9;case u.User != nil:
++&#9;&#9;return &quot;&quot;, errors.New(&quot;must not embed credentials&quot;)
++&#9;case u.RawQuery != &quot;&quot; || u.ForceQuery || u.Fragment != &quot;&quot;:
++&#9;&#9;return &quot;&quot;, errors.New(&quot;must not include a query or fragment&quot;)
++&#9;}
++&#9;return raw, nil
++}
++
++// parseHTTPSOrigin accepts exactly scheme://host[:port] over https and returns
++// it normalized (lower case host, default port removed).
++func parseHTTPSOrigin(raw string) (string, error) {
++&#9;raw = strings.TrimSpace(raw)
++&#9;if raw == &quot;&quot; {
++&#9;&#9;return &quot;&quot;, errors.New(&quot;is required&quot;)
++&#9;}
++&#9;u, err := url.Parse(raw)
++&#9;switch {
++&#9;case err != nil:
++&#9;&#9;return &quot;&quot;, errors.New(&quot;is not a valid origin&quot;)
++&#9;case u.Scheme != &quot;https&quot;:
++&#9;&#9;return &quot;&quot;, errors.New(&quot;must be an https origin&quot;)
++&#9;case u.Hostname() == &quot;&quot; || strings.Contains(raw, &quot;*&quot;):
++&#9;&#9;return &quot;&quot;, errors.New(&quot;must be a single host, wildcards are refused&quot;)
++&#9;case u.User != nil || u.Opaque != &quot;&quot; || u.Path != &quot;&quot; || u.RawQuery != &quot;&quot; || u.ForceQuery || u.Fragment != &quot;&quot;:
++&#9;&#9;return &quot;&quot;, errors.New(&quot;must be scheme://host[:port] only, without path, query, fragment or credentials&quot;)
++&#9;}
++&#9;host := strings.ToLower(u.Hostname())
++&#9;if strings.Contains(host, &quot;:&quot;) {
++&#9;&#9;host = &quot;[&quot; + host + &quot;]&quot;
++&#9;}
++&#9;out := &quot;https://&quot; + host
++&#9;if port := u.Port(); port != &quot;&quot; {
++&#9;&#9;n, err := strconv.ParseUint(port, 10, 16)
++&#9;&#9;if err != nil || n == 0 {
++&#9;&#9;&#9;return &quot;&quot;, errors.New(&quot;port must be between 1 and 65535&quot;)
++&#9;&#9;}
++&#9;&#9;if n != 443 {
++&#9;&#9;&#9;out += &quot;:&quot; + strconv.FormatUint(n, 10)
++&#9;&#9;}
++&#9;}
++&#9;return out, nil
++}
++
++func parseSessionKey(raw string) (Secret, error) {
++&#9;raw = strings.TrimSpace(raw)
++&#9;if raw == &quot;&quot; {
++&#9;&#9;return Secret{}, errors.New(&quot;is required&quot;)
++&#9;}
++&#9;key, err := base64.StdEncoding.DecodeString(raw)
++&#9;if err != nil {
++&#9;&#9;if key, err = base64.RawStdEncoding.DecodeString(raw); err != nil {
++&#9;&#9;&#9;return Secret{}, errors.New(&quot;must be standard base64&quot;)
++&#9;&#9;}
++&#9;}
++&#9;if len(key) &lt; minSessionKeySize {
++&#9;&#9;return Secret{}, fmt.Errorf(&quot;must decode to at least %d bytes&quot;, minSessionKeySize)
++&#9;}
++&#9;return Secret{string(key)}, nil
++}</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/config/config.go#L59">gateway/internal/config/config.go:59</a><details><summary>Source changes · +29 −1</summary><pre>diff --git a/gateway/internal/config/config.go b/gateway/internal/config/config.go
+index 64f9041..105eeb1 100644
+--- a/gateway/internal/config/config.go
++++ b/gateway/internal/config/config.go
+@@ -3,6 +3,29 @@
+ // The configuration is the only source of the kagent destination: nothing a
+ // browser sends can select or influence it. Loading fails closed, there is no
+ // default kagent target and no fallback backend.
++//
++// # Managed browser authentication
++//
++// Login, sessions and account provisioning are off unless
++// GATEWAY_AUTH_ENABLED=true. When they are on, every variable below is
++// validated before any listener or database connection is opened, and the
++// load fails with the name of each missing or invalid variable. Secrets are
++// held in Secret values that render as &quot;[redacted]&quot; and error messages never
++// echo a configured value.
++//
++//&#9;GATEWAY_AUTH_ENABLED             true or false (default false)
++//&#9;GATEWAY_OIDC_ISSUER_URL          https URL of the realm, exactly the token &quot;iss&quot;
++//&#9;GATEWAY_OIDC_CLIENT_ID           OIDC client id (the sole audience of ID tokens)
++//&#9;GATEWAY_OIDC_CLIENT_SECRET       optional secret of a confidential client
++//&#9;GATEWAY_PUBLIC_ORIGIN            https origin browsers use, scheme://host[:port]
++//&#9;GATEWAY_ACCOUNT_POLICY           personal, groups or both (no default)
++//&#9;GATEWAY_DATABASE_URL             PostgreSQL DSN (secret)
++//&#9;GATEWAY_SESSION_KEY              standard base64 of at least 32 random bytes (secret)
++//&#9;GATEWAY_MAX_SESSIONS             positive capacity of the shared session store
++//&#9;GATEWAY_MAX_LOGIN_TRANSACTIONS   positive capacity of pending logins
++//&#9;GATEWAY_DB_MAX_CONNS             optional positive pool size (default 10)
++//&#9;GATEWAY_LOGIN_STARTS_PER_PEER    optional positive per-minute budget per socket peer
++//&#9;GATEWAY_LOGIN_STARTS_TOTAL       optional positive per-minute budget per replica
+ package config
+
+ import (
+@@ -27,6 +50,8 @@ const (
+ type Config struct {
+ &#9;ListenAddr string
+ &#9;KagentURL  *url.URL
++&#9;// Auth is the managed browser authentication. Its zero value is disabled.
++&#9;Auth Auth
+ }
+
+ // Load reads and validates the configuration. Error messages name the
+@@ -47,10 +72,13 @@ func Load(getenv func(string) string) (Config, error) {
+ &#9;&#9;errs = append(errs, fmt.Errorf(&quot;%s: %w&quot;, EnvKagentURL, err))
+ &#9;}
+
++&#9;auth, authErrs := loadAuth(getenv)
++&#9;errs = append(errs, authErrs...)
++
+ &#9;if len(errs) &gt; 0 {
+ &#9;&#9;return Config{}, errors.Join(errs...)
+ &#9;}
+-&#9;return Config{ListenAddr: listen, KagentURL: kagent}, nil
++&#9;return Config{ListenAddr: listen, KagentURL: kagent, Auth: auth}, nil
+ }
+
+ func validateListenAddr(addr string) error {</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/config/config_test.go#L16">gateway/internal/config/config_test.go:16</a><details><summary>Source changes · +192 −0</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
+index 6689bf6..c3df85e 100644
+--- a/gateway/internal/config/config_test.go
++++ b/gateway/internal/config/config_test.go
+@@ -1,10 +1,16 @@
+ package config_test
+
+ import (
++&#9;&quot;bytes&quot;
++&#9;&quot;encoding/base64&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;log/slog&quot;
+ &#9;&quot;strings&quot;
+ &#9;&quot;testing&quot;
+
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
+ )
+
+ func env(values map[string]string) func(string) string {
+@@ -66,3 +72,189 @@ func TestLoadRejectsInvalidConfigurationWithoutEchoingValues(t *testing.T) {
+ &#9;&#9;})
+ &#9;}
+ }
++
++// managedEnv is a complete managed-authentication configuration. Tests derive
++// from it and break one variable at a time.
++func managedEnv(override map[string]string) map[string]string {
++&#9;values := map[string]string{
++&#9;&#9;&quot;GATEWAY_KAGENT_URL&quot;:             &quot;http://kagent.internal:8083&quot;,
++&#9;&#9;&quot;GATEWAY_AUTH_ENABLED&quot;:           &quot;true&quot;,
++&#9;&#9;&quot;GATEWAY_OIDC_ISSUER_URL&quot;:        &quot;https://sso.example/realms/openhands&quot;,
++&#9;&#9;&quot;GATEWAY_OIDC_CLIENT_ID&quot;:         &quot;openhands-gateway&quot;,
++&#9;&#9;&quot;GATEWAY_PUBLIC_ORIGIN&quot;:          &quot;https://canvas.example&quot;,
++&#9;&#9;&quot;GATEWAY_ACCOUNT_POLICY&quot;:         &quot;both&quot;,
++&#9;&#9;&quot;GATEWAY_DATABASE_URL&quot;:           &quot;postgres://gateway:db-s3cret@db.internal:5432/gateway&quot;,
++&#9;&#9;&quot;GATEWAY_SESSION_KEY&quot;:            base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
++&#9;&#9;&quot;GATEWAY_MAX_SESSIONS&quot;:           &quot;5000&quot;,
++&#9;&#9;&quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;: &quot;2000&quot;,
++&#9;}
++&#9;for k, v := range override {
++&#9;&#9;if v == &quot;&quot; {
++&#9;&#9;&#9;delete(values, k)
++&#9;&#9;} else {
++&#9;&#9;&#9;values[k] = v
++&#9;&#9;}
++&#9;}
++&#9;return values
++}
++
++func TestManagedAuthenticationIsDisabledUnlessExplicitlyEnabled(t *testing.T) {
++&#9;for name, values := range map[string]map[string]string{
++&#9;&#9;&quot;unset&quot;:           {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal&quot;},
++&#9;&#9;&quot;false&quot;:           {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal&quot;, &quot;GATEWAY_AUTH_ENABLED&quot;: &quot;false&quot;},
++&#9;&#9;&quot;ignores details&quot;: {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal&quot;, &quot;GATEWAY_OIDC_ISSUER_URL&quot;: &quot;http://nope&quot;, &quot;GATEWAY_ACCOUNT_POLICY&quot;: &quot;x&quot;},
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;cfg, err := config.Load(env(values))
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;Load returned error: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if cfg.Auth.Enabled {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;managed authentication is enabled without GATEWAY_AUTH_ENABLED=true&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestLoadReadsACompleteManagedConfiguration(t *testing.T) {
++&#9;cfg, err := config.Load(env(managedEnv(map[string]string{
++&#9;&#9;&quot;GATEWAY_OIDC_CLIENT_SECRET&quot;:    &quot;client-s3cret&quot;,
++&#9;&#9;&quot;GATEWAY_DB_MAX_CONNS&quot;:          &quot;25&quot;,
++&#9;&#9;&quot;GATEWAY_LOGIN_STARTS_PER_PEER&quot;: &quot;10&quot;,
++&#9;&#9;&quot;GATEWAY_LOGIN_STARTS_TOTAL&quot;:    &quot;100&quot;,
++&#9;&#9;&quot;GATEWAY_PUBLIC_ORIGIN&quot;:         &quot;https://Canvas.Example:443&quot;,
++&#9;})))
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;Load returned error: %v&quot;, err)
++&#9;}
++&#9;a := cfg.Auth
++&#9;if !a.Enabled || a.IssuerURL != &quot;https://sso.example/realms/openhands&quot; || a.ClientID != &quot;openhands-gateway&quot; {
++&#9;&#9;t.Errorf(&quot;unexpected OIDC settings: %+v&quot;, a)
++&#9;}
++&#9;if a.PublicOrigin != &quot;https://canvas.example&quot; || a.RedirectURL != &quot;https://canvas.example/auth/callback&quot; {
++&#9;&#9;t.Errorf(&quot;origin %q redirect %q&quot;, a.PublicOrigin, a.RedirectURL)
++&#9;}
++&#9;if a.Policy != provision.PolicyBoth {
++&#9;&#9;t.Errorf(&quot;policy = %q&quot;, a.Policy)
++&#9;}
++&#9;if len(a.SessionKey.Reveal()) != 32 || a.DatabaseURL.Reveal() == &quot;&quot; || a.ClientSecret.Reveal() != &quot;client-s3cret&quot; {
++&#9;&#9;t.Errorf(&quot;secrets were not decoded&quot;)
++&#9;}
++&#9;if a.MaxSessions != 5000 || a.MaxLoginTransactions != 2000 || a.DBMaxConns != 25 ||
++&#9;&#9;a.LoginStartsPerPeer != 10 || a.LoginStartsTotal != 100 {
++&#9;&#9;t.Errorf(&quot;limits: %+v&quot;, a)
++&#9;}
++}
++
++func TestManagedDefaultsAreOnlyForNonSecretTuning(t *testing.T) {
++&#9;cfg, err := config.Load(env(managedEnv(nil)))
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;Load returned error: %v&quot;, err)
++&#9;}
++&#9;if cfg.Auth.DBMaxConns != 10 || cfg.Auth.LoginStartsPerPeer != 60 || cfg.Auth.LoginStartsTotal != 800 {
++&#9;&#9;t.Errorf(&quot;defaults: %+v&quot;, cfg.Auth)
++&#9;}
++}
++
++func TestLoadRejectsIncompleteOrUnsafeManagedConfigurationWithoutEchoingValues(t *testing.T) {
++&#9;cases := map[string]map[string]string{
++&#9;&#9;&quot;invalid switch&quot;:             {&quot;GATEWAY_AUTH_ENABLED&quot;: &quot;yes&quot;},
++&#9;&#9;&quot;missing issuer&quot;:             {&quot;GATEWAY_OIDC_ISSUER_URL&quot;: &quot;&quot;},
++&#9;&#9;&quot;http issuer&quot;:                {&quot;GATEWAY_OIDC_ISSUER_URL&quot;: &quot;http://sso.example/realms/x&quot;},
++&#9;&#9;&quot;loopback http issuer&quot;:       {&quot;GATEWAY_OIDC_ISSUER_URL&quot;: &quot;http://localhost:8080/realms/x&quot;},
++&#9;&#9;&quot;issuer credentials&quot;:         {&quot;GATEWAY_OIDC_ISSUER_URL&quot;: &quot;https://u:s3cret@sso.example/realms/x&quot;},
++&#9;&#9;&quot;issuer query&quot;:               {&quot;GATEWAY_OIDC_ISSUER_URL&quot;: &quot;https://sso.example/realms/x?s3cret=1&quot;},
++&#9;&#9;&quot;missing client id&quot;:          {&quot;GATEWAY_OIDC_CLIENT_ID&quot;: &quot;&quot;},
++&#9;&#9;&quot;missing origin&quot;:             {&quot;GATEWAY_PUBLIC_ORIGIN&quot;: &quot;&quot;},
++&#9;&#9;&quot;http origin&quot;:                {&quot;GATEWAY_PUBLIC_ORIGIN&quot;: &quot;http://canvas.example&quot;},
++&#9;&#9;&quot;loopback http origin&quot;:       {&quot;GATEWAY_PUBLIC_ORIGIN&quot;: &quot;http://localhost:3000&quot;},
++&#9;&#9;&quot;origin with path&quot;:           {&quot;GATEWAY_PUBLIC_ORIGIN&quot;: &quot;https://canvas.example/app&quot;},
++&#9;&#9;&quot;origin with trailing slash&quot;: {&quot;GATEWAY_PUBLIC_ORIGIN&quot;: &quot;https://canvas.example/&quot;},
++&#9;&#9;&quot;wildcard origin&quot;:            {&quot;GATEWAY_PUBLIC_ORIGIN&quot;: &quot;https://*.example&quot;},
++&#9;&#9;&quot;missing policy&quot;:             {&quot;GATEWAY_ACCOUNT_POLICY&quot;: &quot;&quot;},
++&#9;&#9;&quot;unknown policy&quot;:             {&quot;GATEWAY_ACCOUNT_POLICY&quot;: &quot;everyone&quot;},
++&#9;&#9;&quot;policy case&quot;:                {&quot;GATEWAY_ACCOUNT_POLICY&quot;: &quot;Both&quot;},
++&#9;&#9;&quot;missing database&quot;:           {&quot;GATEWAY_DATABASE_URL&quot;: &quot;&quot;},
++&#9;&#9;&quot;missing session key&quot;:        {&quot;GATEWAY_SESSION_KEY&quot;: &quot;&quot;},
++&#9;&#9;&quot;session key not base64&quot;:     {&quot;GATEWAY_SESSION_KEY&quot;: &quot;not base64 s3cret!&quot;},
++&#9;&#9;&quot;short session key&quot;:          {&quot;GATEWAY_SESSION_KEY&quot;: base64.StdEncoding.EncodeToString([]byte(&quot;s3cret-short&quot;))},
++&#9;&#9;&quot;missing session limit&quot;:      {&quot;GATEWAY_MAX_SESSIONS&quot;: &quot;&quot;},
++&#9;&#9;&quot;zero session limit&quot;:         {&quot;GATEWAY_MAX_SESSIONS&quot;: &quot;0&quot;},
++&#9;&#9;&quot;negative session limit&quot;:     {&quot;GATEWAY_MAX_SESSIONS&quot;: &quot;-1&quot;},
++&#9;&#9;&quot;text session limit&quot;:         {&quot;GATEWAY_MAX_SESSIONS&quot;: &quot;many&quot;},
++&#9;&#9;&quot;missing login limit&quot;:        {&quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;: &quot;&quot;},
++&#9;&#9;&quot;zero login limit&quot;:           {&quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;: &quot;0&quot;},
++&#9;&#9;&quot;zero pool&quot;:                  {&quot;GATEWAY_DB_MAX_CONNS&quot;: &quot;0&quot;},
++&#9;&#9;&quot;zero per peer&quot;:              {&quot;GATEWAY_LOGIN_STARTS_PER_PEER&quot;: &quot;0&quot;},
++&#9;&#9;&quot;negative total&quot;:             {&quot;GATEWAY_LOGIN_STARTS_TOTAL&quot;: &quot;-5&quot;},
++&#9;&#9;&quot;per peer above total&quot;:       {&quot;GATEWAY_LOGIN_STARTS_PER_PEER&quot;: &quot;50&quot;, &quot;GATEWAY_LOGIN_STARTS_TOTAL&quot;: &quot;10&quot;},
++&#9;}
++&#9;for name, override := range cases {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;_, err := config.Load(env(managedEnv(override)))
++&#9;&#9;&#9;if err == nil {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;Load succeeded, want error&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;for _, secret := range []string{&quot;s3cret&quot;, &quot;db-s3cret&quot;, &quot;client-s3cret&quot;} {
++&#9;&#9;&#9;&#9;if strings.Contains(err.Error(), secret) {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;error leaks a configured value: %v&quot;, err)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestLoadReportsEveryMissingManagedVariableAtOnce(t *testing.T) {
++&#9;_, err := config.Load(env(map[string]string{
++&#9;&#9;&quot;GATEWAY_KAGENT_URL&quot;:   &quot;https://kagent.internal&quot;,
++&#9;&#9;&quot;GATEWAY_AUTH_ENABLED&quot;: &quot;true&quot;,
++&#9;}))
++&#9;if err == nil {
++&#9;&#9;t.Fatal(&quot;Load succeeded without any managed variable&quot;)
++&#9;}
++&#9;for _, name := range []string{
++&#9;&#9;&quot;GATEWAY_OIDC_ISSUER_URL&quot;, &quot;GATEWAY_OIDC_CLIENT_ID&quot;, &quot;GATEWAY_PUBLIC_ORIGIN&quot;, &quot;GATEWAY_ACCOUNT_POLICY&quot;,
++&#9;&#9;&quot;GATEWAY_DATABASE_URL&quot;, &quot;GATEWAY_SESSION_KEY&quot;, &quot;GATEWAY_MAX_SESSIONS&quot;, &quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;,
++&#9;} {
++&#9;&#9;if !strings.Contains(err.Error(), name) {
++&#9;&#9;&#9;t.Errorf(&quot;error does not name %s: %v&quot;, name, err)
++&#9;&#9;}
++&#9;}
++}
++
++func TestSecretsNeverRenderInFormattedOutput(t *testing.T) {
++&#9;cfg, err := config.Load(env(managedEnv(map[string]string{&quot;GATEWAY_OIDC_CLIENT_SECRET&quot;: &quot;client-s3cret&quot;})))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;var logs bytes.Buffer
++&#9;slog.New(slog.NewJSONHandler(&amp;logs, nil)).Info(&quot;config&quot;, &quot;auth&quot;, cfg.Auth, &quot;secret&quot;, cfg.Auth.ClientSecret)
++&#9;rendered := fmt.Sprintf(&quot;%v|%+v|%#v|%s|%s&quot;, cfg, cfg.Auth, cfg.Auth, cfg.Auth.DatabaseURL, logs.String())
++&#9;j, _ := json.Marshal(cfg.Auth)
++&#9;rendered += string(j)
++&#9;for _, secret := range []string{&quot;s3cret&quot;, &quot;client-s3cret&quot;, &quot;db-s3cret&quot;} {
++&#9;&#9;if strings.Contains(rendered, secret) {
++&#9;&#9;&#9;t.Errorf(&quot;a secret is rendered: %s&quot;, rendered)
++&#9;&#9;}
++&#9;}
++&#9;keyB64 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
++&#9;if strings.Contains(rendered, keyB64) || strings.Contains(rendered, string(bytes.Repeat([]byte{7}, 32))) {
++&#9;&#9;t.Error(&quot;the session key is rendered&quot;)
++&#9;}
++}
++
++func TestBrowserOriginPorts(t *testing.T) {
++&#9;for port, suffix := range map[string]string{&quot;0443&quot;: &quot;&quot;, &quot;008080&quot;: &quot;:8080&quot;, &quot;65536&quot;: &quot;invalid&quot;, &quot;0&quot;: &quot;invalid&quot;} {
++&#9;&#9;cfg, err := config.Load(env(managedEnv(map[string]string{&quot;GATEWAY_PUBLIC_ORIGIN&quot;: &quot;https://canvas.example:&quot; + port})))
++&#9;&#9;if suffix == &quot;invalid&quot; {
++&#9;&#9;&#9;if err == nil {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;accepted port %s&quot;, port)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;want := &quot;https://canvas.example&quot; + suffix
++&#9;&#9;if err != nil || cfg.Auth.PublicOrigin != want || cfg.Auth.RedirectURL != want+&quot;/auth/callback&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;port %s: origin %q, err %v&quot;, port, cfg.Auth.PublicOrigin, err)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/oidc/authenticator.go#L45">gateway/internal/oidc/authenticator.go:45</a><details><summary>Source changes · +12 −3</summary><pre>diff --git a/gateway/internal/oidc/authenticator.go b/gateway/internal/oidc/authenticator.go
+index bf0c81f..4a98531 100644
+--- a/gateway/internal/oidc/authenticator.go
++++ b/gateway/internal/oidc/authenticator.go
+@@ -150,8 +150,12 @@ func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
+ &#9;&#9;ExpiresAt:    a.cfg.Now().Add(a.cfg.TransactionTTL),
+ &#9;}
+ &#9;if err := a.cfg.Store.Save(r.Context(), storeKey(state), tx); err != nil {
+-&#9;&#9;a.cfg.Logger.Error(&quot;oidc: cannot save login transaction&quot;)
+-&#9;&#9;http.Error(w, &quot;too many pending logins&quot;, http.StatusServiceUnavailable)
++&#9;&#9;message := &quot;login storage unavailable&quot;
++&#9;&#9;if errors.Is(err, ErrStoreFull) {
++&#9;&#9;&#9;message = &quot;too many pending logins&quot;
++&#9;&#9;}
++&#9;&#9;a.cfg.Logger.Error(&quot;oidc: &quot; + message)
++&#9;&#9;http.Error(w, message, http.StatusServiceUnavailable)
+ &#9;&#9;return
+ &#9;}
+
+@@ -272,10 +276,15 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
+ &#9;&#9;login.Tokens.Scope = scope
+ &#9;}
+ &#9;if err := a.cfg.Sessions.CreateSession(r.Context(), w, r, login); err != nil {
+-&#9;&#9;a.cfg.Logger.Error(&quot;oidc: session creation failed&quot;)
+ &#9;&#9;// Drop anything the session layer may have put on the response.
+ &#9;&#9;w.Header().Del(&quot;Set-Cookie&quot;)
+ &#9;&#9;http.SetCookie(w, a.cookie(state, &quot;&quot;, -1))
++&#9;&#9;if errors.Is(err, ErrSessionCapacity) {
++&#9;&#9;&#9;a.cfg.Logger.Error(&quot;oidc: session capacity reached&quot;)
++&#9;&#9;&#9;http.Error(w, &quot;session capacity reached&quot;, http.StatusServiceUnavailable)
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;a.cfg.Logger.Error(&quot;oidc: session creation failed&quot;)
+ &#9;&#9;http.Error(w, &quot;internal error&quot;, http.StatusInternalServerError)
+ &#9;&#9;return
+ &#9;}</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/oidc/config.go#L65">gateway/internal/oidc/config.go:65</a><details><summary>Source changes · +8 −2</summary><pre>diff --git a/gateway/internal/oidc/config.go b/gateway/internal/oidc/config.go
+index 1cd5172..42759de 100644
+--- a/gateway/internal/oidc/config.go
++++ b/gateway/internal/oidc/config.go
+@@ -11,6 +11,12 @@ import (
+ &#9;&quot;time&quot;
+ )
+
++// Default login budgets per one-minute window on a single replica.
++const (
++&#9;DefaultLoginStartsPerPeer = 60
++&#9;DefaultLoginStartsTotal   = 800
++)
++
+ // Config configures an Authenticator.
+ type Config struct {
+ &#9;// Issuer is the Keycloak realm URL, e.g. https://sso.example/realms/openhands.
+@@ -73,10 +79,10 @@ func (c *Config) applyDefaults() {
+ &#9;&#9;c.TransactionTTL = 10 * time.Minute
+ &#9;}
+ &#9;if c.LoginStartsPerPeer == 0 {
+-&#9;&#9;c.LoginStartsPerPeer = 60
++&#9;&#9;c.LoginStartsPerPeer = DefaultLoginStartsPerPeer
+ &#9;}
+ &#9;if c.LoginStartsTotal == 0 {
+-&#9;&#9;c.LoginStartsTotal = 800
++&#9;&#9;c.LoginStartsTotal = DefaultLoginStartsTotal
+ &#9;}
+ &#9;if c.HTTPClient == nil {
+ &#9;&#9;c.HTTPClient = &amp;http.Client{Timeout: 10 * time.Second}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/oidc/store.go#L53">gateway/internal/oidc/store.go:53</a><details><summary>Source changes · +2 −0</summary><pre>diff --git a/gateway/internal/oidc/store.go b/gateway/internal/oidc/store.go
+index 3d8e6b7..32afbe1 100644
+--- a/gateway/internal/oidc/store.go
++++ b/gateway/internal/oidc/store.go
+@@ -11,6 +11,8 @@ var (
+ &#9;// ErrTransactionNotFound is returned by Take for an unknown, expired or
+ &#9;// already consumed state.
+ &#9;ErrTransactionNotFound = errors.New(&quot;oidc: transaction not found&quot;)
++&#9;// ErrSessionCapacity signals that the session creator reached its quota.
++&#9;ErrSessionCapacity = errors.New(&quot;oidc: session capacity reached&quot;)
+ &#9;// ErrStoreFull is returned by Save when the store refuses new logins.
+ &#9;ErrStoreFull = errors.New(&quot;oidc: transaction store is full&quot;)
+ )</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/oidc/types.go#L70">gateway/internal/oidc/types.go:70</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/internal/oidc/types.go b/gateway/internal/oidc/types.go
+index b8a6f32..f8bc4b1 100644
+--- a/gateway/internal/oidc/types.go
++++ b/gateway/internal/oidc/types.go
+@@ -58,7 +58,7 @@ type Login struct {
+ // Implementations create the server side session, attach an opaque session id
+ // cookie to w (headers only: do not write the body or the status line, the
+ // callback redirects afterwards) and return nil. Any error aborts the login:
+-// the user gets a 500 and no redirect.
++// the user gets a 503 for ErrSessionCapacity or a 500 otherwise, without redirect.
+ type SessionCreator interface {
+ &#9;CreateSession(ctx context.Context, w http.ResponseWriter, r *http.Request, login Login) error
+ }</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/session/manager.go#L40">gateway/internal/session/manager.go:40</a><details><summary>Source changes · +6 −2</summary><pre>diff --git a/gateway/internal/session/manager.go b/gateway/internal/session/manager.go
+index f250ead..d9116c3 100644
+--- a/gateway/internal/session/manager.go
++++ b/gateway/internal/session/manager.go
+@@ -107,8 +107,12 @@ func (m *Manager) CreateSession(ctx context.Context, w http.ResponseWriter, r *h
+ &#9;err = m.cfg.Store.Create(ctx, rec)
+ &#9;if errors.Is(err, ErrFull) {
+ &#9;&#9;// Dead sessions may be what fills the store: recycle them once.
+-&#9;&#9;if perr := m.Purge(ctx); perr == nil {
+-&#9;&#9;&#9;err = m.cfg.Store.Create(ctx, rec)
++&#9;&#9;if perr := m.Purge(ctx); perr != nil {
++&#9;&#9;&#9;return fmt.Errorf(&quot;session: purge failed: %w&quot;, perr)
++&#9;&#9;}
++&#9;&#9;err = m.cfg.Store.Create(ctx, rec)
++&#9;&#9;if errors.Is(err, ErrFull) {
++&#9;&#9;&#9;return errors.Join(oidc.ErrSessionCapacity, err)
+ &#9;&#9;}
+ &#9;}
+ &#9;if err != nil {</pre></details></section>
+</main>
