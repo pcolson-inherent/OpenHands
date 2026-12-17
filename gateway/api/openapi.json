@@ -221,6 +221,111 @@
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
+    },
+    "/v1/groups": {
+      "get": {
+        "operationId": "listGroups",
+        "summary": "List the group tenants the caller belongs to",
+        "description": "Returns only group tenants the verified session identity is a member of, including archived groups; personal tenants are never returned. The role is the effective role: when group synchronisation is configured it is the highest of the manual and the synchronised role. The groups and both policies expose this route; the personal policy does not mount it and answers 404. Evaluation order: authentication (401), group listing (200/403/503).",
+        "security": [{ "webSession": [] }],
+        "responses": {
+          "200": {
+            "description": "Group tenants the caller belongs to, sorted by creation time then UUID.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GroupList" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "post": {
+        "operationId": "createGroup",
+        "summary": "Create a group tenant with the caller as initial owner",
+        "description": "Creates a group with a server-generated stable UUID and grants the verified caller the initial owner role atomically. Creation is permitted only by the configured explicit creation authorizer; any denial answers 403. The two policies that expose groups are groups and both; personal does not mount this route and answers 404. Mutations require a valid session-bound Origin and X-CSRF-Token; a session refusal answers 403 with origin_not_allowed or invalid_csrf_token. Evaluation order: authentication (401), body decoding and name validation (400), creation authorization and atomic creation (201/403/503).",
+        "security": [{ "webSession": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/CSRFToken" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GroupNameRequest" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Group created with the verified caller as owner. The UUID is stable across renames and resource links.",
+            "headers": {
+              "Location": {
+                "required": true,
+                "description": "Path of the created group.",
+                "schema": { "type": "string", "format": "uri-reference", "pattern": "^/v1/groups/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+              }
+            },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Group" } } }
+          },
+          "400": {
+            "description": "The body is not one application/json object of at most 4 KiB with only the name field (invalid_request), or the name is invalid (invalid_name).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/v1/groups/{group_id}": {
+      "patch": {
+        "operationId": "renameGroup",
+        "summary": "Rename a group tenant while preserving its UUID",
+        "description": "Renames an active group. Owners and administrators may rename; members, readers and non-members are refused, and an archived group refuses the rename with 409. Unknown groups, personal tenants and groups the caller does not belong to are all indistinguishable (404). Mutations require a valid session-bound Origin and X-CSRF-Token. Evaluation order: method match, authentication (401), path syntax (400), body decoding and name validation (400), membership/role/lifecycle rules (200/403/404/409/503). A session refusal on the mutation Origin or X-CSRF-Token answers 403 with origin_not_allowed or invalid_csrf_token.",
+        "security": [{ "webSession": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/GroupId" },
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/CSRFToken" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GroupNameRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Group renamed; the UUID is unchanged.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Group" } } }
+          },
+          "400": {
+            "description": "The path identifier is not a nonzero canonical lowercase UUID (invalid_tenant), the body is not one application/json object of at most 4 KiB with only the name field (invalid_request), or the name is invalid (invalid_name).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Archived" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "archiveGroup",
+        "summary": "Archive a group tenant",
+        "description": "Archives a group so it refuses new activity. Only the owner may archive; administrators, members and readers are refused with 403. Archiving by the owner is idempotent and returns the archived group. Unknown groups, personal tenants and groups the caller does not belong to are all indistinguishable (404). Mutations require a valid session-bound Origin and X-CSRF-Token. Evaluation order: method match, authentication (401), path syntax (400), owner/membership rules (200/403/404/503). A session refusal on the mutation Origin or X-CSRF-Token answers 403 with origin_not_allowed or invalid_csrf_token.",
+        "security": [{ "webSession": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/GroupId" },
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/CSRFToken" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The group is archived (already archived for an idempotent owner request).",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Group" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidTenant" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
     }
   },
   "components": {
@@ -239,6 +344,27 @@
         "required": true,
         "description": "Explicit tenant selection. Nonzero canonical lowercase UUID, never inferred or defaulted by the gateway.",
         "schema": { "type": "string", "format": "uuid", "not": { "const": "00000000-0000-0000-0000-000000000000" }, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+      },
+      "GroupId": {
+        "name": "group_id",
+        "in": "path",
+        "required": true,
+        "description": "Group tenant identifier. Nonzero canonical lowercase UUID, never inferred or defaulted by the gateway.",
+        "schema": { "type": "string", "format": "uuid", "not": { "const": "00000000-0000-0000-0000-000000000000" }, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+      },
+      "Origin": {
+        "name": "Origin",
+        "in": "header",
+        "required": true,
+        "description": "Public gateway origin allowed for a session-bound mutation. Configured from GATEWAY_PUBLIC_ORIGIN; requests without it are refused unless the browser attests a same-origin request.",
+        "schema": { "type": "string" }
+      },
+      "CSRFToken": {
+        "name": "X-CSRF-Token",
+        "in": "header",
+        "required": true,
+        "description": "Session-bound CSRF token returned by GET /auth/session. Required on group mutations made with a web session.",
+        "schema": { "type": "string" }
       }
     },
     "responses": {
@@ -258,11 +384,19 @@
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "Forbidden": {
-        "description": "The verified identity may not act in this tenant.",
+        "description": "The verified identity may not act in this tenant, create groups, or exercise the required group role. A group mutation refused by the session Origin or CSRF checks also answers 403.",
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "Unavailable": {
         "description": "A dependency reached while processing this request is unavailable. The gateway fails closed and never falls back to another backend.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "NotFound": {
+        "description": "The group does not exist, the tenant is personal, or the verified identity is not a member. These cases are indistinguishable.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "Archived": {
+        "description": "The group is archived and refuses new activity.",
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       }
     },
@@ -370,13 +504,56 @@
           }
         }
       },
+      "GroupNameRequest": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Group display name: valid UTF-8 without control characters, outer whitespace trimmed, 1 to 100 runes after trimming. The name is not unique; the UUID is the stable identity." }
+        }
+      },
+      "Group": {
+        "type": "object",
+        "required": ["id", "name", "archived", "archived_at", "created_at", "updated_at"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "archived": { "type": "boolean" },
+          "archived_at": { "type": ["string", "null"], "format": "date-time" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "GroupListItem": {
+        "type": "object",
+        "required": ["id", "name", "role", "archived", "archived_at", "created_at", "updated_at"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "role": { "type": "string", "enum": ["owner", "admin", "member", "reader"], "description": "Effective role of the caller in the group." },
+          "archived": { "type": "boolean" },
+          "archived_at": { "type": ["string", "null"], "format": "date-time" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "GroupList": {
+        "type": "object",
+        "required": ["groups"],
+        "additionalProperties": false,
+        "properties": {
+          "groups": { "type": "array", "items": { "$ref": "#/components/schemas/GroupListItem" } }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "RFC 9457 problem details. Never contains tokens, identity, or upstream error text.",
         "required": ["code", "title", "status", "request_id"],
         "additionalProperties": false,
         "properties": {
-          "code": { "type": "string", "enum": ["invalid_tenant", "unauthenticated", "forbidden", "unavailable", "not_found", "method_not_allowed"] },
+          "code": { "type": "string", "enum": ["invalid_tenant", "unauthenticated", "forbidden", "unavailable", "not_found", "method_not_allowed", "invalid_request", "invalid_name", "archived", "origin_not_allowed", "invalid_csrf_token"] },
           "title": { "type": "string" },
           "status": { "type": "integer" },
           "request_id": { "type": "string", "description": "Generated by the gateway for every request; inbound values are ignored." }

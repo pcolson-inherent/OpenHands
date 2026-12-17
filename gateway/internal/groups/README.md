@@ -80,7 +80,7 @@ upstream error text:
 | `400` | `invalid_tenant` | path is not a canonical lowercase UUID (nil UUID rejected) |
 | `400` | `invalid_name` | invalid group name |
 | `400` | `invalid_request` | wrong content type, malformed/oversized/unknown-field JSON |
-| `401` | `unauthenticated` | no verified identity, or authenticator returned `ErrUnauthenticated` |
+| `401` | `unauthenticated` | no verified identity, or authenticator returned `ErrUnauthenticated`; carries `WWW-Authenticate: Session realm="canvas"` |
 | `403` | `forbidden` | creation policy denied, or member without the required role (admin cannot archive) |
 | `404` | `not_found` | unknown group, non-member, personal tenant, unknown route |
 | `405` | `method_not_allowed` | wrong method, with `Allow` header |
@@ -144,27 +144,18 @@ takes locks in reverse order and PostgreSQL aborts a rename or archive with
 40P01, the gateway retries the complete operation at most twice. Each attempt
 checks the current role and archive state again.
 
-### Router and OpenAPI (issue #3)
+### Managed routes
 
-- Import `github.com/pcolson-inherent/openhands/gateway/internal/groups` from
-  the gateway module. Mount `groups.Handler` on `/v1/groups` and
-  `/v1/groups/` (for example with `(*Handler).Register(mux)` on an outer mux,
-  or directly in the gateway router before its 404 fallback).
-- Adapt the existing server-side `httpapi.Authenticator` to
-  `groups.Authenticator`: map `httpapi.Identity` to `groups.Identity{Issuer,
-  Subject}`, `httpapi.ErrUnauthenticated` to `groups.ErrUnauthenticated`, and
-  any other error to `groups.ErrUnavailable`. Never synthesize identity from
-  headers or query parameters.
-- Extend the versioned OpenAPI document with the four paths, request/response
-  schemas, `Location` header, and the group problem codes
-  `invalid_request`, `invalid_name`, `archived`, `not_found`,
-  `method_not_allowed` (plus the existing `invalid_tenant`, `unauthenticated`,
-  `forbidden`, `unavailable`). Every non-public operation must keep declaring
-  `401`, `403` and `503` as required by the issue #3 contract test; add the new
-  documented responses to that contract test's scenarios.
-- Wire the group service's storage/authorizer into gateway startup without a
-  permissive default. Readiness can include a storage check; fail closed when
-  storage or identity is unavailable.
+The gateway mounts the collection and item routes under `/v1/groups` for
+`groups` and `both`. The session middleware checks Origin and CSRF on
+mutations. The handler gets the issuer and subject from the server session.
+The `personal` policy leaves these routes unregistered.
+
+With `GATEWAY_GROUP_MAPPINGS` configured, the store requires migration 0011
+and reads effective roles for listing and renaming. An expired synchronized
+grant stops authorizing requests even while the browser session remains valid.
+A separate manual grant survives. Only a manual owner can archive a group.
+See [PostgreSQL role resolution](pgstore/README.md).
 
 ### Kagent and local mode
 

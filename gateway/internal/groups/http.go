@@ -20,6 +20,10 @@ import (
 
 const maxJSONBodyBytes = 4 << 10
 
+// sessionChallenge is the private WWW-Authenticate challenge of session-bound
+// gateway routes.
+const sessionChallenge = `Session realm="canvas"`
+
 // Authenticator establishes the caller identity from server-verified material
 // (for example a server-side session). It returns ErrUnauthenticated when
 // there is none; any other error is treated as a dependency outage.
@@ -359,6 +363,11 @@ func writeProblem(w http.ResponseWriter, reqID string, status int, code string) 
 		RequestID: reqID,
 	})
 	w.Header().Set("Content-Type", "application/problem+json")
+	if status == http.StatusUnauthorized {
+		// Same private challenge as the other gateway 401s (see the
+		// Unauthenticated response of the OpenAPI contract).
+		w.Header().Set("WWW-Authenticate", sessionChallenge)
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(append(body, '\n'))
 }

@@ -68,6 +68,12 @@ type Config struct {
 	DB *sql.DB
 	// Policy is provision.ParsePolicy of the deployment setting.
 	Policy provision.Policy
+	// GroupSync, when true and Policy exposes groups (groups or both), reads
+	// the effective_memberships view of migration 0011 instead of memberships.
+	// The role is then the strongest active manual or synchronized role, and
+	// the cache version includes both row versions. The personal policy keeps
+	// the manual statement of migration 0001.
+	GroupSync bool
 	// Archive is the archive source of issue #8.
 	Archive ArchiveCheck
 	// CursorKey signs pagination cursors, at least 32 random bytes.
@@ -81,6 +87,7 @@ type Scoper struct {
 	policy  provision.Policy
 	archive ArchiveCheck
 	key     []byte
+	facts   string
 }
 
 // New validates cfg. An incomplete configuration is an error: nothing falls
@@ -98,7 +105,11 @@ func New(cfg Config) (*Scoper, error) {
 	if len(cfg.CursorKey) < minKeyLen {
 		return nil, fmt.Errorf("tenantscope: cursor key must be at least %d bytes", minKeyLen)
 	}
-	return &Scoper{db: cfg.DB, policy: cfg.Policy, archive: cfg.Archive, key: append([]byte(nil), cfg.CursorKey...)}, nil
+	facts := loadFacts
+	if cfg.GroupSync && (cfg.Policy == provision.PolicyGroups || cfg.Policy == provision.PolicyBoth) {
+		facts = loadFactsEffective
+	}
+	return &Scoper{db: cfg.DB, policy: cfg.Policy, archive: cfg.Archive, key: append([]byte(nil), cfg.CursorKey...), facts: facts}, nil
 }
 
 // Request describes one operation on one tenant. Every field comes from the
@@ -143,6 +154,27 @@ SELECT r.user_id::text, t.kind, COALESCE(t.personal_owner_user_id::text, ''), CO
 FROM external_references r
 JOIN tenants t ON t.id = $3::uuid
 LEFT JOIN memberships m ON m.tenant_id = t.id AND m.user_id = r.user_id
+WHERE r.issuer = $1 AND r.subject = $2`
+
+// loadFactsEffective is loadFacts for a deployment that enables group
+// synchronization. The effective role comes from effective_memberships
+// (migration 0011), which combines manual memberships with active synchronized
+// grants of group tenants, keeps the strongest role and ignores expired or
+// malformed synchronized rows. The last column is the cache version: it carries
+// the manual row version and the synchronized row version, including its expiry,
+// in addition to the effective role kept separately by admitted.epoch. A change
+// of either right therefore produces a different epoch, and expiration drops or
+// lowers the effective role without serving a value built under the old one.
+const loadFactsEffective = `
+SELECT r.user_id::text, t.kind, COALESCE(t.personal_owner_user_id::text, ''), COALESCE(e.role, ''),
+       COALESCE(m.xmin::text, '') || '/' || COALESCE(m.role, '') || '/' || COALESCE(m.created_at::text, '') || '|' ||
+       COALESCE(s.xmin::text, '') || '/' || COALESCE(s.role, '') || '/' || COALESCE(s.created_at::text, '') || '/' || COALESCE(s.expires_at::text, '') || '|' ||
+       COALESCE(e.role, '')
+FROM external_references r
+JOIN tenants t ON t.id = $3::uuid
+LEFT JOIN effective_memberships e ON e.tenant_id = t.id AND e.user_id = r.user_id
+LEFT JOIN memberships m ON m.tenant_id = t.id AND m.user_id = r.user_id
+LEFT JOIN synced_memberships s ON s.tenant_id = t.id AND s.user_id = r.user_id
 WHERE r.issuer = $1 AND r.subject = $2`
 
 // Run executes fn in the scope of req. fn is not called unless the request is
@@ -210,7 +242,8 @@ type admitted struct {
 	actor access.UserID
 	role  access.Role
 	// epoch identifies the rights the account holds in the tenant: its
-	// membership row and the archived state of the group, as read now.
+	// membership row (manual only, or manual and synchronized with
+	// GroupSync) and the archived state of the group, as read now.
 	epoch string
 }
 
@@ -221,7 +254,7 @@ type admitted struct {
 // consulted for it.
 func (s *Scoper) admit(ctx context.Context, q Querier, req Request) (admitted, error) {
 	var user, kind, owner, role, row string
-	err := q.QueryRowContext(ctx, loadFacts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).
+	err := q.QueryRowContext(ctx, s.facts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).
 		Scan(&user, &kind, &owner, &role, &row)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -254,7 +287,7 @@ func (s *Scoper) admit(ctx context.Context, q Querier, req Request) (admitted, e
 		// for the tenant lock. READ COMMITTED gives this query a fresh snapshot.
 		// Membership writers must update tenants.lock_version before commit.
 		var currentUser string
-		err = q.QueryRowContext(ctx, loadFacts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).Scan(&currentUser, &kind, &owner, &role, &row)
+		err = q.QueryRowContext(ctx, s.facts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).Scan(&currentUser, &kind, &owner, &role, &row)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return admitted{}, &unavailable{err}
 		}

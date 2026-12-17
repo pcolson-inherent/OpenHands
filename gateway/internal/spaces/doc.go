@@ -36,10 +36,18 @@
 //     excluded by the statement, so the name of an archived group never leaves
 //     the database. Without 0002 the answer is a 503, never a list without names.
 //
+// With Config.GroupSync true and a policy that exposes groups, the statement
+// reads the effective_memberships view of migration 0011 instead of memberships.
+// The view keeps one row per account and tenant with the strongest active role
+// from manual memberships and non-expired synchronized memberships, and ignores
+// expired synchronized rows. Config.GroupSync false keeps the manual SQL of
+// migration 0001; the personal policy keeps it too because synchronized rights
+// never target a personal tenant.
+//
 // The name of a personal tenant or of a hidden kind is never read. In every
 // case only the tenants that access.Decide allows the account to view
-// (tenant.view) are kept, with the membership and the tenant exactly as stored.
-// A refusal drops the entry silently.
+// (tenant.view) are kept, with the effective membership and the tenant exactly
+// as stored. A refusal drops the entry silently.
 //
 // A removed member has no membership row, so the group, its id and its name are
 // absent from the answer. Nothing is cached or kept between two requests.

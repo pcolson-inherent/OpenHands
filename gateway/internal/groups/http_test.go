@@ -454,6 +454,52 @@ func TestHTTPAuthenticationFailuresAndSpoofedHeadersAreUntrusted(t *testing.T) {
 	})
 }
 
+func TestHTTPUnauthorizedResponsesCarryTheSessionChallenge(t *testing.T) {
+	const challenge = `Session realm="canvas"`
+	routes := []struct {
+		method string
+		target string
+		body   string
+	}{
+		{http.MethodGet, "/v1/groups", ""},
+		{http.MethodPost, "/v1/groups", `{"name":"Platform"}`},
+		{http.MethodPatch, "/v1/groups/" + groupID, `{"name":"Renamed"}`},
+		{http.MethodDelete, "/v1/groups/" + groupID, ""},
+	}
+	t.Run("missing session", func(t *testing.T) {
+		f := newHTTPFixture(t)
+		for _, tc := range routes {
+			res := doRequest(t, f.handler, tc.method, tc.target, tc.body, nil)
+			assertProblem(t, res, http.StatusUnauthorized, "unauthenticated")
+			if got := res.header.Get("WWW-Authenticate"); got != challenge {
+				t.Errorf("%s %s WWW-Authenticate = %q, want %q", tc.method, tc.target, got, challenge)
+			}
+		}
+	})
+	t.Run("invalid verified identity", func(t *testing.T) {
+		f := newHTTPFixture(t)
+		f.auth.sessions["broken"] = groups.Identity{Issuer: "https://idp.example", Subject: "   "}
+		res := doRequest(t, f.handler, http.MethodGet, "/v1/groups", "", sessionHeader("broken"))
+		assertProblem(t, res, http.StatusUnauthorized, "unauthenticated")
+		if got := res.header.Get("WWW-Authenticate"); got != challenge {
+			t.Errorf("WWW-Authenticate = %q, want %q", got, challenge)
+		}
+	})
+	t.Run("only a 401 is challenged", func(t *testing.T) {
+		f := newHTTPFixture(t)
+		ok := doRequest(t, f.handler, http.MethodGet, "/v1/groups", "", sessionHeader("alice"))
+		if ok.status != http.StatusOK || ok.header.Get("WWW-Authenticate") != "" {
+			t.Fatalf("authenticated list = %d with challenge %q", ok.status, ok.header.Get("WWW-Authenticate"))
+		}
+		f.auth.err = errors.New("session store down")
+		down := doRequest(t, f.handler, http.MethodGet, "/v1/groups", "", sessionHeader("alice"))
+		assertProblem(t, down, http.StatusServiceUnavailable, "unavailable")
+		if got := down.header.Get("WWW-Authenticate"); got != "" {
+			t.Errorf("503 carries WWW-Authenticate %q", got)
+		}
+	})
+}
+
 func TestHTTPAuthenticatedRequestsUseVerifiedIdentityAndPathOnly(t *testing.T) {
 	store := newFakeStorage()
 	store.seed(groups.Group{

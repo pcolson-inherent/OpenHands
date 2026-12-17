@@ -488,12 +488,19 @@ func waitForLockWaiters(t *testing.T, db *sql.DB, want int, timeout time.Duratio
 }
 
 func TestStoreRenameWaitsForMembershipRoleLock(t *testing.T) {
-	t.Run("gateway lock order", func(t *testing.T) { renameDuringDemotion(t, true) })
-	t.Run("membership first", func(t *testing.T) { renameDuringDemotion(t, false) })
+	t.Run("gateway lock order", func(t *testing.T) { renameDuringDemotion(t, true, false) })
+	t.Run("membership first", func(t *testing.T) { renameDuringDemotion(t, false, false) })
+	t.Run("effective memberships gateway lock order", func(t *testing.T) { renameDuringDemotion(t, true, true) })
+	t.Run("effective memberships membership first", func(t *testing.T) { renameDuringDemotion(t, false, true) })
 }
 
-func renameDuringDemotion(t *testing.T, tenantFirst bool) {
+func renameDuringDemotion(t *testing.T, tenantFirst, effective bool) {
 	db := openDB(t)
+	var opts []pgstore.Option
+	if effective {
+		applyMigration(t, db, migration0011Up)
+		opts = append(opts, pgstore.WithEffectiveMemberships())
+	}
 	seedAccount(t, db, aliceUserID, "alice")
 	seedAccount(t, db, bobUserID, "bob")
 	groupA := mustTenantID(t, groupAID)
@@ -501,7 +508,7 @@ func renameDuringDemotion(t *testing.T, tenantFirst bool) {
 		aliceUserID: "owner",
 		bobUserID:   "admin",
 	})
-	store, err := pgstore.New(db)
+	store, err := pgstore.New(db, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

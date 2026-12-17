@@ -34,7 +34,12 @@ type Config struct {
 	// external references, tenants and memberships. The caller owns its lifetime.
 	DB *sql.DB
 	// Policy is provision.ParsePolicy of the deployment setting.
-	Policy        provision.Policy
+	Policy provision.Policy
+	// GroupSync, when true and Policy exposes groups (groups or both), reads
+	// the effective_memberships view of migration 0011 (manual and active
+	// synchronized grants) instead of memberships alone. The personal policy
+	// keeps the manual statement of migration 0001.
+	GroupSync     bool
 	GroupCreators groups.CreationAuthorizer
 }
 
@@ -71,6 +76,9 @@ func New(cfg Config) (*Handler, error) {
 		h.creators = cfg.GroupCreators
 		personal := cfg.Policy == provision.PolicyBoth
 		h.query = listSpaces
+		if cfg.GroupSync {
+			h.query = listSpacesEffective
+		}
 		h.args = func(id httpapi.Identity) []any { return []any{id.Issuer, id.Subject, personal} }
 	}
 	return h, nil
@@ -97,6 +105,21 @@ SELECT r.user_id::text, t.id::text, t.kind, COALESCE(t.personal_owner_user_id::t
        CASE WHEN t.kind = 'group' THEN t.name END, m.role
 FROM external_references r
 JOIN memberships m ON m.user_id = r.user_id
+JOIN tenants t ON t.id = m.tenant_id
+WHERE r.issuer = $1 AND r.subject = $2
+  AND t.archived_at IS NULL
+  AND (t.kind = 'group' OR (t.kind = 'personal' AND $3::boolean))`
+
+// listSpacesEffective is listSpaces for a deployment that enables group
+// synchronization. The effective_memberships view of migration 0011 combines
+// manual memberships with active synchronized grants, keeps the strongest role
+// and ignores expired rows. It exposes only (tenant_id, user_id, role), so the
+// archived and name rules remain those of tenants.
+const listSpacesEffective = `
+SELECT r.user_id::text, t.id::text, t.kind, COALESCE(t.personal_owner_user_id::text, ''),
+       CASE WHEN t.kind = 'group' THEN t.name END, m.role
+FROM external_references r
+JOIN effective_memberships m ON m.user_id = r.user_id
 JOIN tenants t ON t.id = m.tenant_id
 WHERE r.issuer = $1 AND r.subject = $2
   AND t.archived_at IS NULL
