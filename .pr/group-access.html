@@ -1,0 +1,3252 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Effective group roles</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Effective group roles</b><a href="#f0">api/openapi.json · +179 −2</a><a href="#f1">gateway/groups_test.go · +621 −0</a><a href="#f2">gateway/groupsync_test.go · +55 −0</a><a href="#f3">gateway/managed.go · +36 −2</a><a href="#f4">groups/README.md · +13 −22</a><a href="#f5">groups/http.go · +9 −0</a><a href="#f6">groups/http_test.go · +46 −0</a><a href="#f7">pgstore/README.md · +90 −0</a><a href="#f8">pgstore/fixtures_test.go · +11 −0</a><a href="#f9">pgstore/postgres_test.go · +10 −0</a><a href="#f10">pgstore/store.go · +107 −16</a><a href="#f11">pgstore/store_test.go · +11 −4</a><a href="#f12">pgstore/sync_test.go · +480 −0</a><a href="#f13">httpapi/contract_test.go · +316 −11</a><a href="#f14">spaces/doc.go · +10 −2</a><a href="#f15">spaces/groupsync_test.go · +217 −0</a><a href="#f16">spaces/spaces.go · +24 −1</a><a href="#f17">tenantscope/cache.go · +3 −2</a><a href="#f18">tenantscope/groupsync_test.go · +367 −0</a><a href="#f19">tenantscope/pg_test.go · +6 −3</a><a href="#f20">tenantscope/scope.go · +37 −4</a></nav><main><h1>One group across three access checks</h1><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/cmd/gateway/managed.go#L159">managed gateway</a> enables synchronized grants only when mapping is configured. A creator still needs explicit permission. The archive action requires a manual owner.</p><svg viewBox="0 0 760 186" role="img" aria-label="The grant view feeds the selector, group operations and scoped catalog."><path d="M296 91 H355 V30 H425 M355 91 H425 M355 91 V152 H425" fill="none" stroke="currentColor" stroke-width="2"/><g fill="#25587c"><rect x="10" y="61" width="286" height="60"/><rect x="425" y="6" width="320" height="48"/><rect x="425" y="67" width="320" height="48"/><rect x="425" y="128" width="320" height="48"/></g><g fill="white" text-anchor="middle" font-size="16"><text x="153" y="97">Strongest active grant</text><text x="585" y="36">Visible spaces</text><text x="585" y="97">Group list and rename</text><text x="585" y="158">Catalog admission</text></g></svg><p><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/cmd/gateway/managed.go#L301">Group routes</a> run under the session middleware. Expiry removes the synchronized contribution on the next access check. The catalog still requires an independent kagent grant.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +179 −2</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+index a9e680b..5ba2b37 100644
+--- a/gateway/api/openapi.json
++++ b/gateway/api/openapi.json
+@@ -221,6 +221,111 @@
+           &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
+         }
+       }
++    },
++    &quot;/v1/groups&quot;: {
++      &quot;get&quot;: {
++        &quot;operationId&quot;: &quot;listGroups&quot;,
++        &quot;summary&quot;: &quot;List the group tenants the caller belongs to&quot;,
++        &quot;description&quot;: &quot;Returns only group tenants the verified session identity is a member of, including archived groups; personal tenants are never returned. The role is the effective role: when group synchronisation is configured it is the highest of the manual and the synchronised role. The groups and both policies expose this route; the personal policy does not mount it and answers 404. Evaluation order: authentication (401), group listing (200/403/503).&quot;,
++        &quot;security&quot;: [{ &quot;webSession&quot;: [] }],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;Group tenants the caller belongs to, sorted by creation time then UUID.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/GroupList&quot; } } }
++          },
++          &quot;401&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot; },
++          &quot;403&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Forbidden&quot; },
++          &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
++        }
++      },
++      &quot;post&quot;: {
++        &quot;operationId&quot;: &quot;createGroup&quot;,
++        &quot;summary&quot;: &quot;Create a group tenant with the caller as initial owner&quot;,
++        &quot;description&quot;: &quot;Creates a group with a server-generated stable UUID and grants the verified caller the initial owner role atomically. Creation is permitted only by the configured explicit creation authorizer; any denial answers 403. The two policies that expose groups are groups and both; personal does not mount this route and answers 404. Mutations require a valid session-bound Origin and X-CSRF-Token; a session refusal answers 403 with origin_not_allowed or invalid_csrf_token. Evaluation order: authentication (401), body decoding and name validation (400), creation authorization and atomic creation (201/403/503).&quot;,
++        &quot;security&quot;: [{ &quot;webSession&quot;: [] }],
++        &quot;parameters&quot;: [
++          { &quot;$ref&quot;: &quot;#/components/parameters/Origin&quot; },
++          { &quot;$ref&quot;: &quot;#/components/parameters/CSRFToken&quot; }
++        ],
++        &quot;requestBody&quot;: {
++          &quot;required&quot;: true,
++          &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/GroupNameRequest&quot; } } }
++        },
++        &quot;responses&quot;: {
++          &quot;201&quot;: {
++            &quot;description&quot;: &quot;Group created with the verified caller as owner. The UUID is stable across renames and resource links.&quot;,
++            &quot;headers&quot;: {
++              &quot;Location&quot;: {
++                &quot;required&quot;: true,
++                &quot;description&quot;: &quot;Path of the created group.&quot;,
++                &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uri-reference&quot;, &quot;pattern&quot;: &quot;^/v1/groups/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot; }
++              }
++            },
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Group&quot; } } }
++          },
++          &quot;400&quot;: {
++            &quot;description&quot;: &quot;The body is not one application/json object of at most 4 KiB with only the name field (invalid_request), or the name is invalid (invalid_name).&quot;,
++            &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
++          },
++          &quot;401&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot; },
++          &quot;403&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Forbidden&quot; },
++          &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
++        }
++      }
++    },
++    &quot;/v1/groups/{group_id}&quot;: {
++      &quot;patch&quot;: {
++        &quot;operationId&quot;: &quot;renameGroup&quot;,
++        &quot;summary&quot;: &quot;Rename a group tenant while preserving its UUID&quot;,
++        &quot;description&quot;: &quot;Renames an active group. Owners and administrators may rename; members, readers and non-members are refused, and an archived group refuses the rename with 409. Unknown groups, personal tenants and groups the caller does not belong to are all indistinguishable (404). Mutations require a valid session-bound Origin and X-CSRF-Token. Evaluation order: method match, authentication (401), path syntax (400), body decoding and name validation (400), membership/role/lifecycle rules (200/403/404/409/503). A session refusal on the mutation Origin or X-CSRF-Token answers 403 with origin_not_allowed or invalid_csrf_token.&quot;,
++        &quot;security&quot;: [{ &quot;webSession&quot;: [] }],
++        &quot;parameters&quot;: [
++          { &quot;$ref&quot;: &quot;#/components/parameters/GroupId&quot; },
++          { &quot;$ref&quot;: &quot;#/components/parameters/Origin&quot; },
++          { &quot;$ref&quot;: &quot;#/components/parameters/CSRFToken&quot; }
++        ],
++        &quot;requestBody&quot;: {
++          &quot;required&quot;: true,
++          &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/GroupNameRequest&quot; } } }
++        },
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;Group renamed; the UUID is unchanged.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Group&quot; } } }
++          },
++          &quot;400&quot;: {
++            &quot;description&quot;: &quot;The path identifier is not a nonzero canonical lowercase UUID (invalid_tenant), the body is not one application/json object of at most 4 KiB with only the name field (invalid_request), or the name is invalid (invalid_name).&quot;,
++            &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
++          },
++          &quot;401&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot; },
++          &quot;403&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Forbidden&quot; },
++          &quot;404&quot;: { &quot;$ref&quot;: &quot;#/components/responses/NotFound&quot; },
++          &quot;409&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Archived&quot; },
++          &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
++        }
++      },
++      &quot;delete&quot;: {
++        &quot;operationId&quot;: &quot;archiveGroup&quot;,
++        &quot;summary&quot;: &quot;Archive a group tenant&quot;,
++        &quot;description&quot;: &quot;Archives a group so it refuses new activity. Only the owner may archive; administrators, members and readers are refused with 403. Archiving by the owner is idempotent and returns the archived group. Unknown groups, personal tenants and groups the caller does not belong to are all indistinguishable (404). Mutations require a valid session-bound Origin and X-CSRF-Token. Evaluation order: method match, authentication (401), path syntax (400), owner/membership rules (200/403/404/503). A session refusal on the mutation Origin or X-CSRF-Token answers 403 with origin_not_allowed or invalid_csrf_token.&quot;,
++        &quot;security&quot;: [{ &quot;webSession&quot;: [] }],
++        &quot;parameters&quot;: [
++          { &quot;$ref&quot;: &quot;#/components/parameters/GroupId&quot; },
++          { &quot;$ref&quot;: &quot;#/components/parameters/Origin&quot; },
++          { &quot;$ref&quot;: &quot;#/components/parameters/CSRFToken&quot; }
++        ],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;The group is archived (already archived for an idempotent owner request).&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Group&quot; } } }
++          },
++          &quot;400&quot;: { &quot;$ref&quot;: &quot;#/components/responses/InvalidTenant&quot; },
++          &quot;401&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot; },
++          &quot;403&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Forbidden&quot; },
++          &quot;404&quot;: { &quot;$ref&quot;: &quot;#/components/responses/NotFound&quot; },
++          &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
++        }
++      }
+     }
+   },
+   &quot;components&quot;: {
+@@ -239,6 +344,27 @@
+         &quot;required&quot;: true,
+         &quot;description&quot;: &quot;Explicit tenant selection. Nonzero canonical lowercase UUID, never inferred or defaulted by the gateway.&quot;,
+         &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: { &quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot; }, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot; }
++      },
++      &quot;GroupId&quot;: {
++        &quot;name&quot;: &quot;group_id&quot;,
++        &quot;in&quot;: &quot;path&quot;,
++        &quot;required&quot;: true,
++        &quot;description&quot;: &quot;Group tenant identifier. Nonzero canonical lowercase UUID, never inferred or defaulted by the gateway.&quot;,
++        &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: { &quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot; }, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot; }
++      },
++      &quot;Origin&quot;: {
++        &quot;name&quot;: &quot;Origin&quot;,
++        &quot;in&quot;: &quot;header&quot;,
++        &quot;required&quot;: true,
++        &quot;description&quot;: &quot;Public gateway origin allowed for a session-bound mutation. Configured from GATEWAY_PUBLIC_ORIGIN; requests without it are refused unless the browser attests a same-origin request.&quot;,
++        &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot; }
++      },
++      &quot;CSRFToken&quot;: {
++        &quot;name&quot;: &quot;X-CSRF-Token&quot;,
++        &quot;in&quot;: &quot;header&quot;,
++        &quot;required&quot;: true,
++        &quot;description&quot;: &quot;Session-bound CSRF token returned by GET /auth/session. Required on group mutations made with a web session.&quot;,
++        &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot; }
+       }
+     },
+     &quot;responses&quot;: {
+@@ -258,12 +384,20 @@
+         &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
+       },
+       &quot;Forbidden&quot;: {
+-        &quot;description&quot;: &quot;The verified identity may not act in this tenant.&quot;,
++        &quot;description&quot;: &quot;The verified identity may not act in this tenant, create groups, or exercise the required group role. A group mutation refused by the session Origin or CSRF checks also answers 403.&quot;,
+         &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
+       },
+       &quot;Unavailable&quot;: {
+         &quot;description&quot;: &quot;A dependency reached while processing this request is unavailable. The gateway fails closed and never falls back to another backend.&quot;,
+         &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
++      },
++      &quot;NotFound&quot;: {
++        &quot;description&quot;: &quot;The group does not exist, the tenant is personal, or the verified identity is not a member. These cases are indistinguishable.&quot;,
++        &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
++      },
++      &quot;Archived&quot;: {
++        &quot;description&quot;: &quot;The group is archived and refuses new activity.&quot;,
++        &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
+       }
+     },
+     &quot;schemas&quot;: {
+@@ -369,13 +503,56 @@
+           }
+         }
+       },
++      &quot;GroupNameRequest&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;name&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: {
++          &quot;name&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;minLength&quot;: 1, &quot;maxLength&quot;: 100, &quot;description&quot;: &quot;Group display name: valid UTF-8 without control characters, outer whitespace trimmed, 1 to 100 runes after trimming. The name is not unique; the UUID is the stable identity.&quot; }
++        }
++      },
++      &quot;Group&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;id&quot;, &quot;name&quot;, &quot;archived&quot;, &quot;archived_at&quot;, &quot;created_at&quot;, &quot;updated_at&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: {
++          &quot;id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
++          &quot;name&quot;: { &quot;type&quot;: &quot;string&quot; },
++          &quot;archived&quot;: { &quot;type&quot;: &quot;boolean&quot; },
++          &quot;archived_at&quot;: { &quot;type&quot;: [&quot;string&quot;, &quot;null&quot;], &quot;format&quot;: &quot;date-time&quot; },
++          &quot;created_at&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date-time&quot; },
++          &quot;updated_at&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date-time&quot; }
++        }
++      },
++      &quot;GroupListItem&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;id&quot;, &quot;name&quot;, &quot;role&quot;, &quot;archived&quot;, &quot;archived_at&quot;, &quot;created_at&quot;, &quot;updated_at&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: {
++          &quot;id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
++          &quot;name&quot;: { &quot;type&quot;: &quot;string&quot; },
++          &quot;role&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;owner&quot;, &quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;], &quot;description&quot;: &quot;Effective role of the caller in the group.&quot; },
++          &quot;archived&quot;: { &quot;type&quot;: &quot;boolean&quot; },
++          &quot;archived_at&quot;: { &quot;type&quot;: [&quot;string&quot;, &quot;null&quot;], &quot;format&quot;: &quot;date-time&quot; },
++          &quot;created_at&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date-time&quot; },
++          &quot;updated_at&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date-time&quot; }
++        }
++      },
++      &quot;GroupList&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;groups&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: {
++          &quot;groups&quot;: { &quot;type&quot;: &quot;array&quot;, &quot;items&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/GroupListItem&quot; } }
++        }
++      },
+       &quot;Problem&quot;: {
+         &quot;type&quot;: &quot;object&quot;,
+         &quot;description&quot;: &quot;RFC 9457 problem details. Never contains tokens, identity, or upstream error text.&quot;,
+         &quot;required&quot;: [&quot;code&quot;, &quot;title&quot;, &quot;status&quot;, &quot;request_id&quot;],
+         &quot;additionalProperties&quot;: false,
+         &quot;properties&quot;: {
+-          &quot;code&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;unauthenticated&quot;, &quot;forbidden&quot;, &quot;unavailable&quot;, &quot;not_found&quot;, &quot;method_not_allowed&quot;] },
++          &quot;code&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;unauthenticated&quot;, &quot;forbidden&quot;, &quot;unavailable&quot;, &quot;not_found&quot;, &quot;method_not_allowed&quot;, &quot;invalid_request&quot;, &quot;invalid_name&quot;, &quot;archived&quot;, &quot;origin_not_allowed&quot;, &quot;invalid_csrf_token&quot;] },
+           &quot;title&quot;: { &quot;type&quot;: &quot;string&quot; },
+           &quot;status&quot;: { &quot;type&quot;: &quot;integer&quot; },
+           &quot;request_id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;description&quot;: &quot;Generated by the gateway for every request; inbound values are ignored.&quot; }</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/cmd/gateway/groups_test.go#L53">gateway/cmd/gateway/groups_test.go:53</a><details><summary>Source changes · +621 −0</summary><pre>diff --git a/gateway/cmd/gateway/groups_test.go b/gateway/cmd/gateway/groups_test.go
+new file mode 100644
+index 0000000..b352db0
+--- /dev/null
++++ b/gateway/cmd/gateway/groups_test.go
+@@ -0,0 +1,621 @@
++package main
++
++import (
++&#9;&quot;encoding/json&quot;
++&#9;&quot;io&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/session&quot;
++)
++
++type groupTestResponse struct {
++&#9;ID         string  `json:&quot;id&quot;`
++&#9;Name       string  `json:&quot;name&quot;`
++&#9;Archived   bool    `json:&quot;archived&quot;`
++&#9;ArchivedAt *string `json:&quot;archived_at&quot;`
++&#9;CreatedAt  string  `json:&quot;created_at&quot;`
++&#9;UpdatedAt  string  `json:&quot;updated_at&quot;`
++}
++
++type groupTestListItem struct {
++&#9;groupTestResponse
++&#9;Role string `json:&quot;role&quot;`
++}
++
++type groupTestList struct {
++&#9;Groups []groupTestListItem `json:&quot;groups&quot;`
++}
++
++type groupTestProblem struct {
++&#9;Code      string `json:&quot;code&quot;`
++&#9;Title     string `json:&quot;title&quot;`
++&#9;Status    int    `json:&quot;status&quot;`
++&#9;RequestID string `json:&quot;request_id&quot;`
++}
++
++// groupsGatewayOptions configures the real gateway process started by
++// startGroupsGateway. Group routes are mounted by wireManaged, so the tests run
++// the production composition and its environment parameters.
++type groupsGatewayOptions struct {
++&#9;policy          string
++&#9;allowedCreators []string
++&#9;// prepare seeds the database before the gateway starts.
++&#9;prepare   func(db testDatabase, provider *fakeProvider)
++&#9;configure func(env map[string]string, provider *fakeProvider)
++}
++
++// startGroupsGateway starts the gateway through runWith, behind the TLS front
++// of startGateway, with the account policy and group creators given as
++// GATEWAY_ACCOUNT_POLICY and GATEWAY_GROUP_CREATORS. Without creators the
++// default stays closed: nobody may create a group.
++func startGroupsGateway(t *testing.T, opts groupsGatewayOptions) (*testGateway, testDatabase, *fakeProvider) {
++&#9;t.Helper()
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;if opts.prepare != nil {
++&#9;&#9;opts.prepare(db, provider)
++&#9;}
++&#9;if opts.policy == &quot;&quot; {
++&#9;&#9;opts.policy = &quot;both&quot;
++&#9;}
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db, configure: func(env map[string]string) {
++&#9;&#9;env[&quot;GATEWAY_ACCOUNT_POLICY&quot;] = opts.policy
++&#9;&#9;if len(opts.allowedCreators) &gt; 0 {
++&#9;&#9;&#9;pairs := make([][2]string, 0, len(opts.allowedCreators))
++&#9;&#9;&#9;for _, subject := range opts.allowedCreators {
++&#9;&#9;&#9;&#9;pairs = append(pairs, [2]string{provider.issuer(), subject})
++&#9;&#9;&#9;}
++&#9;&#9;&#9;raw, err := json.Marshal(pairs)
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;env[&quot;GATEWAY_GROUP_CREATORS&quot;] = string(raw)
++&#9;&#9;}
++&#9;&#9;if opts.configure != nil {
++&#9;&#9;&#9;opts.configure(env, provider)
++&#9;&#9;}
++&#9;}})
++&#9;return g, db, provider
++}
++
++func (g *testGateway) doGroupJSON(c *http.Client, method, path, body string, headers map[string]string) (*http.Response, []byte) {
++&#9;g.t.Helper()
++&#9;var reader io.Reader
++&#9;if body != &quot;&quot; {
++&#9;&#9;reader = strings.NewReader(body)
++&#9;}
++&#9;req, err := http.NewRequest(method, g.origin+path, reader)
++&#9;if err != nil {
++&#9;&#9;g.t.Fatal(err)
++&#9;}
++&#9;for k, v := range headers {
++&#9;&#9;req.Header.Set(k, v)
++&#9;}
++&#9;resp, err := c.Do(req)
++&#9;if err != nil {
++&#9;&#9;g.t.Fatalf(&quot;%s %s: %v&quot;, method, path, err)
++&#9;}
++&#9;defer resp.Body.Close()
++&#9;b, err := io.ReadAll(resp.Body)
++&#9;if err != nil {
++&#9;&#9;g.t.Fatal(err)
++&#9;}
++&#9;return resp, b
++}
++
++func groupMutationHeaders(origin, csrf string) map[string]string {
++&#9;h := map[string]string{
++&#9;&#9;&quot;Content-Type&quot;: &quot;application/json&quot;,
++&#9;&#9;&quot;Origin&quot;:       origin,
++&#9;}
++&#9;if csrf != &quot;&quot; {
++&#9;&#9;h[session.CSRFHeader] = csrf
++&#9;}
++&#9;return h
++}
++
++func groupNameRequestBody(t *testing.T, name string) string {
++&#9;t.Helper()
++&#9;b, err := json.Marshal(struct {
++&#9;&#9;Name string `json:&quot;name&quot;`
++&#9;}{Name: name})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return string(b)
++}
++
++func decodeGroupProblem(t *testing.T, body []byte) groupTestProblem {
++&#9;t.Helper()
++&#9;var p groupTestProblem
++&#9;if err := json.Unmarshal(body, &amp;p); err != nil {
++&#9;&#9;t.Fatalf(&quot;invalid problem body %q: %v&quot;, body, err)
++&#9;}
++&#9;return p
++}
++
++func requireGroupProblem(t *testing.T, resp *http.Response, body []byte, status int, code string) groupTestProblem {
++&#9;t.Helper()
++&#9;p := decodeGroupProblem(t, body)
++&#9;if resp.StatusCode != status || p.Code != code || p.Status != status || p.RequestID == &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;response = %d %+v (body %s), want %d %s with request_id&quot;, resp.StatusCode, p, body, status, code)
++&#9;}
++&#9;if resp.Header.Get(&quot;X-Request-Id&quot;) != p.RequestID {
++&#9;&#9;t.Errorf(&quot;X-Request-Id = %q, problem request_id = %q&quot;, resp.Header.Get(&quot;X-Request-Id&quot;), p.RequestID)
++&#9;}
++&#9;return p
++}
++
++func requireSessionProblem(t *testing.T, resp *http.Response, body []byte, status int, code string) {
++&#9;t.Helper()
++&#9;var p struct {
++&#9;&#9;Code   string `json:&quot;code&quot;`
++&#9;&#9;Status int    `json:&quot;status&quot;`
++&#9;}
++&#9;if err := json.Unmarshal(body, &amp;p); err != nil || resp.StatusCode != status || p.Code != code || p.Status != status {
++&#9;&#9;t.Fatalf(&quot;response = %d %q (body %s), want %d %s&quot;, resp.StatusCode, p.Code, body, status, code)
++&#9;}
++}
++
++func createGroupThroughAPI(t *testing.T, g *testGateway, c *http.Client, csrf, name string) groupTestResponse {
++&#9;t.Helper()
++&#9;h := groupMutationHeaders(g.origin, csrf)
++&#9;resp, body := g.doGroupJSON(c, http.MethodPost, &quot;/v1/groups&quot;, groupNameRequestBody(t, name), h)
++&#9;if resp.StatusCode != http.StatusCreated {
++&#9;&#9;t.Fatalf(&quot;POST /v1/groups = %d %s, want 201&quot;, resp.StatusCode, body)
++&#9;}
++&#9;var got groupTestResponse
++&#9;if err := json.Unmarshal(body, &amp;got); err != nil {
++&#9;&#9;t.Fatalf(&quot;create group response: %v (body %s)&quot;, err, body)
++&#9;}
++&#9;location := resp.Header.Get(&quot;Location&quot;)
++&#9;if got.ID == &quot;&quot; || location != &quot;/v1/groups/&quot;+got.ID {
++&#9;&#9;t.Fatalf(&quot;created group id %q Location %q, want matching /v1/groups/{id}&quot;, got.ID, location)
++&#9;}
++&#9;if got.Name != name || got.Archived || got.ArchivedAt != nil {
++&#9;&#9;t.Fatalf(&quot;created group = %+v, want active group named %q&quot;, got, name)
++&#9;}
++&#9;return got
++}
++
++func listGroupsThroughAPI(t *testing.T, g *testGateway, c *http.Client) groupTestList {
++&#9;t.Helper()
++&#9;resp, body := g.doGroupJSON(c, http.MethodGet, &quot;/v1/groups&quot;, &quot;&quot;, nil)
++&#9;if resp.StatusCode != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;GET /v1/groups = %d %s, want 200&quot;, resp.StatusCode, body)
++&#9;}
++&#9;var got groupTestList
++&#9;if err := json.Unmarshal(body, &amp;got); err != nil {
++&#9;&#9;t.Fatalf(&quot;list groups response: %v (body %s)&quot;, err, body)
++&#9;}
++&#9;return got
++}
++
++func loginGroupSubject(t *testing.T, g *testGateway, provider *fakeProvider, subject string) (*http.Client, string) {
++&#9;t.Helper()
++&#9;provider.loginAs(subject)
++&#9;c := g.browser()
++&#9;if end := g.login(c); end.Request.URL.Path != &quot;/app&quot; {
++&#9;&#9;t.Fatalf(&quot;login of %s ended at %s (status %d)&quot;, subject, end.Request.URL, end.StatusCode)
++&#9;}
++&#9;return c, g.csrf(c)
++}
++
++func groupUserID(t *testing.T, db testDatabase, issuer, subject string) string {
++&#9;t.Helper()
++&#9;var id string
++&#9;if err := db.DB.QueryRow(`SELECT user_id::text FROM external_references WHERE issuer = $1 AND subject = $2`, issuer, subject).Scan(&amp;id); err != nil {
++&#9;&#9;t.Fatalf(&quot;resolve user %q: %v&quot;, subject, err)
++&#9;}
++&#9;return id
++}
++
++func addGroupMembership(t *testing.T, db testDatabase, groupID, userID, role string) {
++&#9;t.Helper()
++&#9;if _, err := db.DB.Exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, $3)`, groupID, userID, role); err != nil {
++&#9;&#9;t.Fatalf(&quot;insert membership %s for %s: %v&quot;, role, userID, err)
++&#9;}
++}
++
++func TestManagedGroupPolicyMatrix(t *testing.T) {
++&#9;cases := []struct {
++&#9;&#9;policy         string
++&#9;&#9;groupsExposed  bool
++&#9;&#9;personalTenant bool
++&#9;}{
++&#9;&#9;{policy: &quot;personal&quot;, groupsExposed: false, personalTenant: true},
++&#9;&#9;{policy: &quot;groups&quot;, groupsExposed: true, personalTenant: false},
++&#9;&#9;{policy: &quot;both&quot;, groupsExposed: true, personalTenant: true},
++&#9;}
++&#9;for _, tc := range cases {
++&#9;&#9;t.Run(tc.policy, func(t *testing.T) {
++&#9;&#9;&#9;g, db, provider := startGroupsGateway(t, groupsGatewayOptions{policy: tc.policy, allowedCreators: []string{&quot;user-1&quot;}})
++
++&#9;&#9;&#9;// Anonymous access follows the policy without exposing group data.
++&#9;&#9;&#9;anonResp, anonBody := g.doGroupJSON(g.browser(), http.MethodGet, &quot;/v1/groups&quot;, &quot;&quot;, nil)
++&#9;&#9;&#9;if tc.groupsExposed {
++&#9;&#9;&#9;&#9;requireGroupProblem(t, anonResp, anonBody, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;&#9;&#9;&#9;if got := anonResp.Header.Get(&quot;WWW-Authenticate&quot;); got != `Session realm=&quot;canvas&quot;` {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;WWW-Authenticate = %q, want Session challenge&quot;, got)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;} else {
++&#9;&#9;&#9;&#9;requireGroupProblem(t, anonResp, anonBody, http.StatusNotFound, &quot;not_found&quot;)
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;owner, token := loginGroupSubject(t, g, provider, &quot;user-1&quot;)
++&#9;&#9;&#9;personalCount := db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;personal&#x27;`)
++&#9;&#9;&#9;if tc.personalTenant != (personalCount &gt; 0) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;personal tenants = %d, want policy %s to create one=%v&quot;, personalCount, tc.policy, tc.personalTenant)
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;// Spoofed identity headers cannot change the session-derived identity.
++&#9;&#9;&#9;spoofed := map[string]string{
++&#9;&#9;&#9;&#9;&quot;X-User&quot;:           &quot;user-2&quot;,
++&#9;&#9;&#9;&#9;&quot;X-Forwarded-User&quot;: &quot;user-2&quot;,
++&#9;&#9;&#9;&#9;&quot;X-Tenant-Id&quot;:      &quot;00000000-0000-0000-0000-000000000001&quot;,
++&#9;&#9;&#9;&#9;&quot;X-Request-Id&quot;:     &quot;attacker-chosen&quot;,
++&#9;&#9;&#9;}
++&#9;&#9;&#9;resp, body := g.doGroupJSON(owner, http.MethodGet, &quot;/v1/groups&quot;, &quot;&quot;, spoofed)
++&#9;&#9;&#9;if tc.groupsExposed {
++&#9;&#9;&#9;&#9;if resp.StatusCode != http.StatusOK {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;GET /v1/groups = %d %s, want 200&quot;, resp.StatusCode, body)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;var list groupTestList
++&#9;&#9;&#9;&#9;if err := json.Unmarshal(body, &amp;list); err != nil || len(list.Groups) != 0 {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;initial groups = %s, want empty list&quot;, body)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;} else {
++&#9;&#9;&#9;&#9;requireGroupProblem(t, resp, body, http.StatusNotFound, &quot;not_found&quot;)
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;resp, body = g.doGroupJSON(owner, http.MethodPost, &quot;/v1/groups&quot;, groupNameRequestBody(t, &quot;Platform&quot;), groupMutationHeaders(g.origin, token))
++&#9;&#9;&#9;if !tc.groupsExposed {
++&#9;&#9;&#9;&#9;requireGroupProblem(t, resp, body, http.StatusNotFound, &quot;not_found&quot;)
++&#9;&#9;&#9;&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;group&#x27;`); n != 0 {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;personal policy created %d group tenants&quot;, n)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if resp.StatusCode != http.StatusCreated {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;POST /v1/groups = %d %s, want 201&quot;, resp.StatusCode, body)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;var created groupTestResponse
++&#9;&#9;&#9;if err := json.Unmarshal(body, &amp;created); err != nil || created.ID == &quot;&quot; {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;create group = %d %s&quot;, resp.StatusCode, body)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;location := resp.Header.Get(&quot;Location&quot;)
++&#9;&#9;&#9;if location != &quot;/v1/groups/&quot;+created.ID {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;Location = %q, want /v1/groups/%s&quot;, location, created.ID)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;group&#x27;`); n != 1 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;group tenants = %d, want 1&quot;, n)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;ownerID := groupUserID(t, db, provider.issuer(), &quot;user-1&quot;)
++&#9;&#9;&#9;if n := db.count(t, `SELECT count(*) FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid AND role = &#x27;owner&#x27;`, created.ID, ownerID); n != 1 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;owner membership missing for created group: %d&quot;, n)
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;// The list contains the group, never the personal tenant.
++&#9;&#9;&#9;list := listGroupsThroughAPI(t, g, owner)
++&#9;&#9;&#9;if len(list.Groups) != 1 || list.Groups[0].ID != created.ID || list.Groups[0].Role != &quot;owner&quot; || list.Groups[0].Name != &quot;Platform&quot; {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;groups list = %+v, want only created group with owner role&quot;, list)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if tc.personalTenant {
++&#9;&#9;&#9;&#9;personalID := &quot;&quot;
++&#9;&#9;&#9;&#9;if err := db.DB.QueryRow(`SELECT t.id::text FROM tenants t JOIN memberships m ON m.tenant_id = t.id WHERE t.kind = &#x27;personal&#x27; AND m.user_id = $1::uuid`, ownerID).Scan(&amp;personalID); err != nil {
++&#9;&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if personalID == created.ID || personalID == &quot;&quot; {
++&#9;&#9;&#9;&#9;&#9;t.Fatal(&quot;personal tenant id was not distinct from group id&quot;)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;for _, item := range list.Groups {
++&#9;&#9;&#9;&#9;&#9;if item.ID == personalID {
++&#9;&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;personal tenant leaked into group list: %+v&quot;, list.Groups)
++&#9;&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;// A different session cannot create or list the owner&#x27;s group, even
++&#9;&#9;&#9;// when it spoofs the owner&#x27;s identity headers.
++&#9;&#9;&#9;other, otherToken := loginGroupSubject(t, g, provider, &quot;user-2&quot;)
++&#9;&#9;&#9;otherList := listGroupsThroughAPI(t, g, other)
++&#9;&#9;&#9;if len(otherList.Groups) != 0 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;other user sees %+v, want no groups&quot;, otherList.Groups)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;spoofedMutation := groupMutationHeaders(g.origin, otherToken)
++&#9;&#9;&#9;spoofedMutation[&quot;X-User&quot;] = &quot;user-1&quot;
++&#9;&#9;&#9;spoofedMutation[&quot;X-Forwarded-User&quot;] = &quot;user-1&quot;
++&#9;&#9;&#9;resp, body = g.doGroupJSON(other, http.MethodPost, &quot;/v1/groups&quot;, groupNameRequestBody(t, &quot;Injected&quot;), spoofedMutation)
++&#9;&#9;&#9;requireGroupProblem(t, resp, body, http.StatusForbidden, &quot;forbidden&quot;)
++&#9;&#9;&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;group&#x27;`); n != 1 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;denied creation changed group count to %d&quot;, n)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;g.assertNoSecretInLogs()
++&#9;&#9;})
++&#9;}
++}
++
++func TestManagedGroupLifecycleRolesAndArchivedRefusal(t *testing.T) {
++&#9;g, db, provider := startGroupsGateway(t, groupsGatewayOptions{policy: &quot;both&quot;, allowedCreators: []string{&quot;user-1&quot;}})
++
++&#9;owner, ownerToken := loginGroupSubject(t, g, provider, &quot;user-1&quot;)
++&#9;group := createGroupThroughAPI(t, g, owner, ownerToken, &quot;Platform&quot;)
++&#9;issuer := provider.issuer()
++&#9;ownerID := groupUserID(t, db, issuer, &quot;user-1&quot;)
++
++&#9;admin, adminToken := loginGroupSubject(t, g, provider, &quot;user-2&quot;)
++&#9;reader, readerToken := loginGroupSubject(t, g, provider, &quot;user-3&quot;)
++&#9;outsider, outsiderToken := loginGroupSubject(t, g, provider, &quot;user-4&quot;)
++&#9;addGroupMembership(t, db, group.ID, groupUserID(t, db, issuer, &quot;user-2&quot;), &quot;admin&quot;)
++&#9;addGroupMembership(t, db, group.ID, groupUserID(t, db, issuer, &quot;user-3&quot;), &quot;reader&quot;)
++
++&#9;// Listing reflects each caller&#x27;s own role and never discloses other groups.
++&#9;for _, tc := range []struct {
++&#9;&#9;name string
++&#9;&#9;c    *http.Client
++&#9;&#9;role string
++&#9;}{
++&#9;&#9;{&quot;owner&quot;, owner, &quot;owner&quot;},
++&#9;&#9;{&quot;admin&quot;, admin, &quot;admin&quot;},
++&#9;&#9;{&quot;reader&quot;, reader, &quot;reader&quot;},
++&#9;} {
++&#9;&#9;list := listGroupsThroughAPI(t, g, tc.c)
++&#9;&#9;if len(list.Groups) != 1 || list.Groups[0].ID != group.ID || list.Groups[0].Role != tc.role {
++&#9;&#9;&#9;t.Fatalf(&quot;%s list = %+v, want group with role %s&quot;, tc.name, list.Groups, tc.role)
++&#9;&#9;}
++&#9;}
++&#9;if list := listGroupsThroughAPI(t, g, outsider); len(list.Groups) != 0 {
++&#9;&#9;t.Fatalf(&quot;outsider sees groups: %+v&quot;, list.Groups)
++&#9;}
++
++&#9;// Rename: owner and admin may rename; reader is refused; outsiders and
++&#9;// personal tenants are indistinguishable from unknown groups.
++&#9;for _, tc := range []struct {
++&#9;&#9;name   string
++&#9;&#9;c      *http.Client
++&#9;&#9;token  string
++&#9;&#9;path   string
++&#9;&#9;status int
++&#9;&#9;code   string
++&#9;&#9;body   string
++&#9;}{
++&#9;&#9;{&quot;owner renames&quot;, owner, ownerToken, group.ID, http.StatusOK, &quot;&quot;, &quot;Owner Rename&quot;},
++&#9;&#9;{&quot;admin renames&quot;, admin, adminToken, group.ID, http.StatusOK, &quot;&quot;, &quot;Admin Rename&quot;},
++&#9;&#9;{&quot;reader cannot rename&quot;, reader, readerToken, group.ID, http.StatusForbidden, &quot;forbidden&quot;, &quot;Reader Rename&quot;},
++&#9;&#9;{&quot;outsider rename is hidden&quot;, outsider, outsiderToken, group.ID, http.StatusNotFound, &quot;not_found&quot;, &quot;Outsider Rename&quot;},
++&#9;&#9;{&quot;unknown group is hidden&quot;, outsider, outsiderToken, &quot;11111111-2222-4333-8444-555555555555&quot;, http.StatusNotFound, &quot;not_found&quot;, &quot;Unknown Rename&quot;},
++&#9;} {
++&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;resp, body := g.doGroupJSON(tc.c, http.MethodPatch, &quot;/v1/groups/&quot;+tc.path, groupNameRequestBody(t, tc.body), groupMutationHeaders(g.origin, tc.token))
++&#9;&#9;&#9;if tc.status == http.StatusOK {
++&#9;&#9;&#9;&#9;var renamed groupTestResponse
++&#9;&#9;&#9;&#9;if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &amp;renamed) != nil {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;PATCH = %d %s, want 200&quot;, resp.StatusCode, body)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if renamed.ID != group.ID || renamed.Name != tc.body {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;renamed group = %+v, want stable id %s and name %q&quot;, renamed, group.ID, tc.body)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;requireGroupProblem(t, resp, body, tc.status, tc.code)
++&#9;&#9;})
++&#9;}
++
++&#9;// Personal tenant is not a group and must be hidden like an unknown group.
++&#9;var personalID string
++&#9;if err := db.DB.QueryRow(`SELECT t.id::text FROM tenants t JOIN memberships m ON m.tenant_id = t.id WHERE t.kind = &#x27;personal&#x27; AND m.user_id = $1::uuid`, ownerID).Scan(&amp;personalID); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;resp, body := g.doGroupJSON(owner, http.MethodPatch, &quot;/v1/groups/&quot;+personalID, groupNameRequestBody(t, &quot;Not A Group&quot;), groupMutationHeaders(g.origin, ownerToken))
++&#9;requireGroupProblem(t, resp, body, http.StatusNotFound, &quot;not_found&quot;)
++
++&#9;// Archive: only the owner may archive; admins, readers and outsiders are
++&#9;// refused. The owner may re-archive idempotently.
++&#9;for _, tc := range []struct {
++&#9;&#9;name   string
++&#9;&#9;c      *http.Client
++&#9;&#9;token  string
++&#9;&#9;path   string
++&#9;&#9;status int
++&#9;&#9;code   string
++&#9;}{
++&#9;&#9;{&quot;admin cannot archive&quot;, admin, adminToken, group.ID, http.StatusForbidden, &quot;forbidden&quot;},
++&#9;&#9;{&quot;reader cannot archive&quot;, reader, readerToken, group.ID, http.StatusForbidden, &quot;forbidden&quot;},
++&#9;&#9;{&quot;outsider archive is hidden&quot;, outsider, outsiderToken, group.ID, http.StatusNotFound, &quot;not_found&quot;},
++&#9;&#9;{&quot;unknown group archive is hidden&quot;, outsider, outsiderToken, &quot;22222222-3333-4444-8555-666666666666&quot;, http.StatusNotFound, &quot;not_found&quot;},
++&#9;} {
++&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;resp, body := g.doGroupJSON(tc.c, http.MethodDelete, &quot;/v1/groups/&quot;+tc.path, &quot;&quot;, groupMutationHeaders(g.origin, tc.token))
++&#9;&#9;&#9;requireGroupProblem(t, resp, body, tc.status, tc.code)
++&#9;&#9;})
++&#9;}
++&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE id = $1::uuid AND archived_at IS NULL`, group.ID); n != 1 {
++&#9;&#9;t.Fatal(&quot;a refused archive changed the group lifecycle&quot;)
++&#9;}
++
++&#9;resp, body = g.doGroupJSON(owner, http.MethodDelete, &quot;/v1/groups/&quot;+group.ID, &quot;&quot;, groupMutationHeaders(g.origin, ownerToken))
++&#9;if resp.StatusCode != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;owner archive = %d %s, want 200&quot;, resp.StatusCode, body)
++&#9;}
++&#9;var archived groupTestResponse
++&#9;if err := json.Unmarshal(body, &amp;archived); err != nil || !archived.Archived || archived.ArchivedAt == nil || archived.ID != group.ID {
++&#9;&#9;t.Fatalf(&quot;archived group = %s&quot;, body)
++&#9;}
++&#9;firstArchivedAt := *archived.ArchivedAt
++&#9;resp, body = g.doGroupJSON(owner, http.MethodDelete, &quot;/v1/groups/&quot;+group.ID, &quot;&quot;, groupMutationHeaders(g.origin, ownerToken))
++&#9;if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &amp;archived) != nil || !archived.Archived || archived.ArchivedAt == nil || *archived.ArchivedAt != firstArchivedAt {
++&#9;&#9;t.Fatalf(&quot;idempotent archive = %d %s, want same archived_at %s&quot;, resp.StatusCode, body, firstArchivedAt)
++&#9;}
++
++&#9;// Archived groups refuse rename, remain visible in lists with archived=true,
++&#9;// and cannot be created by an unauthorized role.
++&#9;resp, body = g.doGroupJSON(owner, http.MethodPatch, &quot;/v1/groups/&quot;+group.ID, groupNameRequestBody(t, &quot;After Archive&quot;), groupMutationHeaders(g.origin, ownerToken))
++&#9;requireGroupProblem(t, resp, body, http.StatusConflict, &quot;archived&quot;)
++&#9;list := listGroupsThroughAPI(t, g, owner)
++&#9;if len(list.Groups) != 1 || !list.Groups[0].Archived || list.Groups[0].ArchivedAt == nil || list.Groups[0].Name != &quot;Admin Rename&quot; {
++&#9;&#9;t.Fatalf(&quot;list after archive = %+v, want archived group with unchanged name&quot;, list.Groups)
++&#9;}
++&#9;resp, body = g.doGroupJSON(admin, http.MethodPost, &quot;/v1/groups&quot;, groupNameRequestBody(t, &quot;Unauthorized&quot;), groupMutationHeaders(g.origin, adminToken))
++&#9;requireGroupProblem(t, resp, body, http.StatusForbidden, &quot;forbidden&quot;)
++&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;group&#x27;`); n != 1 {
++&#9;&#9;t.Fatalf(&quot;group tenants = %d, want 1 after denied creation&quot;, n)
++&#9;}
++&#9;g.assertNoSecretInLogs()
++}
++
++func TestManagedGroupMutationsRequireSessionOriginAndCSRF(t *testing.T) {
++&#9;g, db, provider := startGroupsGateway(t, groupsGatewayOptions{policy: &quot;both&quot;, allowedCreators: []string{&quot;user-1&quot;}})
++&#9;owner, token := loginGroupSubject(t, g, provider, &quot;user-1&quot;)
++&#9;createBody := groupNameRequestBody(t, &quot;Platform&quot;)
++
++&#9;t.Run(&quot;anonymous mutation is unauthenticated before CSRF&quot;, func(t *testing.T) {
++&#9;&#9;resp, body := g.doGroupJSON(g.browser(), http.MethodPost, &quot;/v1/groups&quot;, createBody, groupMutationHeaders(g.origin, &quot;not-a-session-token&quot;))
++&#9;&#9;requireGroupProblem(t, resp, body, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;&#9;if got := resp.Header.Get(&quot;WWW-Authenticate&quot;); got != `Session realm=&quot;canvas&quot;` {
++&#9;&#9;&#9;t.Fatalf(&quot;WWW-Authenticate = %q, want Session challenge&quot;, got)
++&#9;&#9;}
++&#9;&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;group&#x27;`); n != 0 {
++&#9;&#9;&#9;t.Fatalf(&quot;anonymous mutation wrote %d group tenants&quot;, n)
++&#9;&#9;}
++&#9;})
++
++&#9;for _, tc := range []struct {
++&#9;&#9;name    string
++&#9;&#9;headers map[string]string
++&#9;&#9;code    string
++&#9;}{
++&#9;&#9;{
++&#9;&#9;&#9;name:    &quot;missing CSRF token&quot;,
++&#9;&#9;&#9;headers: map[string]string{&quot;Content-Type&quot;: &quot;application/json&quot;, &quot;Origin&quot;: g.origin},
++&#9;&#9;&#9;code:    &quot;invalid_csrf_token&quot;,
++&#9;&#9;},
++&#9;&#9;{
++&#9;&#9;&#9;name: &quot;wrong CSRF token&quot;,
++&#9;&#9;&#9;headers: map[string]string{
++&#9;&#9;&#9;&#9;&quot;Content-Type&quot;: &quot;application/json&quot;, &quot;Origin&quot;: g.origin, session.CSRFHeader: &quot;wrong-&quot; + token,
++&#9;&#9;&#9;},
++&#9;&#9;&#9;code: &quot;invalid_csrf_token&quot;,
++&#9;&#9;},
++&#9;&#9;{
++&#9;&#9;&#9;name:    &quot;disallowed origin&quot;,
++&#9;&#9;&#9;headers: map[string]string{&quot;Content-Type&quot;: &quot;application/json&quot;, &quot;Origin&quot;: &quot;https://evil.example&quot;, session.CSRFHeader: token},
++&#9;&#9;&#9;code:    &quot;origin_not_allowed&quot;,
++&#9;&#9;},
++&#9;&#9;{
++&#9;&#9;&#9;name:    &quot;missing origin&quot;,
++&#9;&#9;&#9;headers: map[string]string{&quot;Content-Type&quot;: &quot;application/json&quot;, session.CSRFHeader: token},
++&#9;&#9;&#9;code:    &quot;origin_not_allowed&quot;,
++&#9;&#9;},
++&#9;} {
++&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;resp, body := g.doGroupJSON(owner, http.MethodPost, &quot;/v1/groups&quot;, createBody, tc.headers)
++&#9;&#9;&#9;requireSessionProblem(t, resp, body, http.StatusForbidden, tc.code)
++&#9;&#9;&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE kind = &#x27;group&#x27;`); n != 0 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;refused creation wrote %d group tenants&quot;, n)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;// Correct session-bound CSRF and allowed Origin permit the mutation.
++&#9;group := createGroupThroughAPI(t, g, owner, token, &quot;Platform&quot;)
++
++&#9;for _, tc := range []struct {
++&#9;&#9;name    string
++&#9;&#9;method  string
++&#9;&#9;path    string
++&#9;&#9;body    string
++&#9;&#9;headers map[string]string
++&#9;&#9;code    string
++&#9;}{
++&#9;&#9;{
++&#9;&#9;&#9;name:    &quot;rename without CSRF&quot;,
++&#9;&#9;&#9;method:  http.MethodPatch,
++&#9;&#9;&#9;path:    &quot;/v1/groups/&quot; + group.ID,
++&#9;&#9;&#9;body:    groupNameRequestBody(t, &quot;Renamed&quot;),
++&#9;&#9;&#9;headers: map[string]string{&quot;Content-Type&quot;: &quot;application/json&quot;, &quot;Origin&quot;: g.origin},
++&#9;&#9;&#9;code:    &quot;invalid_csrf_token&quot;,
++&#9;&#9;},
++&#9;&#9;{
++&#9;&#9;&#9;name:    &quot;archive without CSRF&quot;,
++&#9;&#9;&#9;method:  http.MethodDelete,
++&#9;&#9;&#9;path:    &quot;/v1/groups/&quot; + group.ID,
++&#9;&#9;&#9;headers: map[string]string{&quot;Origin&quot;: g.origin},
++&#9;&#9;&#9;code:    &quot;invalid_csrf_token&quot;,
++&#9;&#9;},
++&#9;&#9;{
++&#9;&#9;&#9;name:    &quot;archive from disallowed origin&quot;,
++&#9;&#9;&#9;method:  http.MethodDelete,
++&#9;&#9;&#9;path:    &quot;/v1/groups/&quot; + group.ID,
++&#9;&#9;&#9;headers: map[string]string{&quot;Origin&quot;: &quot;https://evil.example&quot;, session.CSRFHeader: token},
++&#9;&#9;&#9;code:    &quot;origin_not_allowed&quot;,
++&#9;&#9;},
++&#9;} {
++&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;resp, body := g.doGroupJSON(owner, tc.method, tc.path, tc.body, tc.headers)
++&#9;&#9;&#9;requireSessionProblem(t, resp, body, http.StatusForbidden, tc.code)
++&#9;&#9;})
++&#9;}
++&#9;if n := db.count(t, `SELECT count(*) FROM tenants WHERE id = $1::uuid AND name = &#x27;Platform&#x27; AND archived_at IS NULL`, group.ID); n != 1 {
++&#9;&#9;t.Fatal(&quot;refused mutations changed the group&quot;)
++&#9;}
++
++&#9;renameResp, renameBody := g.doGroupJSON(owner, http.MethodPatch, &quot;/v1/groups/&quot;+group.ID, groupNameRequestBody(t, &quot;Renamed&quot;), groupMutationHeaders(g.origin, token))
++&#9;if renameResp.StatusCode != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;valid rename = %d %s, want 200&quot;, renameResp.StatusCode, renameBody)
++&#9;}
++&#9;archiveResp, archiveBody := g.doGroupJSON(owner, http.MethodDelete, &quot;/v1/groups/&quot;+group.ID, &quot;&quot;, groupMutationHeaders(g.origin, token))
++&#9;if archiveResp.StatusCode != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;valid archive = %d %s, want 200&quot;, archiveResp.StatusCode, archiveBody)
++&#9;}
++&#9;g.assertNoSecretInLogs()
++}
++
++func TestManagedGroupListAndRenameUseEffectiveSyncedRoles(t *testing.T) {
++&#9;var team string
++&#9;g, db, provider := startGroupsGateway(t, groupsGatewayOptions{
++&#9;&#9;policy: &quot;both&quot;,
++&#9;&#9;prepare: func(db testDatabase, p *fakeProvider) {
++&#9;&#9;&#9;if _, err := db.DB.Exec(readMigration(t, &quot;0011_group_sync.up.sql&quot;)); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if err := db.DB.QueryRow(`WITH account AS (INSERT INTO users DEFAULT VALUES RETURNING id),
++ ref AS (INSERT INTO external_references(user_id,issuer,subject) SELECT id,$1,&#x27;owner&#x27; FROM account RETURNING user_id),
++ team AS (INSERT INTO tenants(kind,name) VALUES (&#x27;group&#x27;,&#x27;Synced&#x27;) RETURNING id)
++ INSERT INTO memberships(tenant_id,user_id,role) SELECT team.id,ref.user_id,&#x27;owner&#x27; FROM team,ref RETURNING tenant_id::text`, p.issuer()).Scan(&amp;team); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;},
++&#9;&#9;configure: func(env map[string]string, p *fakeProvider) {
++&#9;&#9;&#9;env[&quot;GATEWAY_GROUP_MAPPINGS&quot;] = `[[&quot;` + p.issuer() + `&quot;,&quot;/team-a&quot;,&quot;` + team + `&quot;,&quot;admin&quot;]]`
++&#9;&#9;},
++&#9;})
++
++&#9;// Without the mapped IdP group the account has no effective membership.
++&#9;provider.loginAs(&quot;user-1&quot;)
++&#9;plain := g.browser()
++&#9;g.login(plain)
++&#9;if list := listGroupsThroughAPI(t, g, plain); len(list.Groups) != 0 {
++&#9;&#9;t.Fatalf(&quot;unmapped account sees %+v, want no groups&quot;, list.Groups)
++&#9;}
++
++&#9;// The synchronised grant is the only source of the admin role: no manual
++&#9;// membership row exists, yet the group is listed and may be renamed.
++&#9;provider.loginAs(&quot;user-2&quot;, &quot;/team-a&quot;)
++&#9;synced := g.browser()
++&#9;g.login(synced)
++&#9;list := listGroupsThroughAPI(t, g, synced)
++&#9;if len(list.Groups) != 1 || list.Groups[0].ID != team || list.Groups[0].Role != &quot;admin&quot; {
++&#9;&#9;t.Fatalf(&quot;synced list = %+v, want group %s with effective role admin&quot;, list.Groups, team)
++&#9;}
++&#9;if n := db.count(t, `SELECT count(*) FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, team, groupUserID(t, db, provider.issuer(), &quot;user-2&quot;)); n != 0 {
++&#9;&#9;t.Fatalf(&quot;manual memberships of the synced account = %d, want the role to come from the sync only&quot;, n)
++&#9;}
++&#9;resp, body := g.doGroupJSON(synced, http.MethodPatch, &quot;/v1/groups/&quot;+team, groupNameRequestBody(t, &quot;Renamed&quot;), groupMutationHeaders(g.origin, g.csrf(synced)))
++&#9;if resp.StatusCode != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;rename by synced admin = %d %s, want 200&quot;, resp.StatusCode, body)
++&#9;}
++&#9;resp, body = g.doGroupJSON(synced, http.MethodDelete, &quot;/v1/groups/&quot;+team, &quot;&quot;, groupMutationHeaders(g.origin, g.csrf(synced)))
++&#9;requireGroupProblem(t, resp, body, http.StatusForbidden, &quot;forbidden&quot;)
++&#9;g.assertNoSecretInLogs()
++}</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/cmd/gateway/groupsync_test.go#L11">gateway/cmd/gateway/groupsync_test.go:11</a><details><summary>Source changes · +55 −0</summary><pre>diff --git a/gateway/cmd/gateway/groupsync_test.go b/gateway/cmd/gateway/groupsync_test.go
+index d46be35..aaa11cc 100644
+--- a/gateway/cmd/gateway/groupsync_test.go
++++ b/gateway/cmd/gateway/groupsync_test.go
+@@ -2,6 +2,8 @@ package main
+
+ import (
+ &#9;&quot;encoding/json&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;strings&quot;
+ &#9;&quot;testing&quot;
+ &#9;&quot;time&quot;
+ )
+@@ -51,6 +53,58 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
+ &#9;if !current.Current || current.Role != &quot;admin&quot; || current.SyncedRole != &quot;admin&quot; || current.ManualRole != nil {
+ &#9;&#9;t.Fatal(&quot;incorrect membership provenance&quot;)
+ &#9;}
++&#9;rename := func(token, name string, want int) {
++&#9;&#9;t.Helper()
++&#9;&#9;req, err := http.NewRequest(http.MethodPatch, g.origin+&quot;/v1/groups/&quot;+team, strings.NewReader(`{&quot;name&quot;:&quot;`+name+`&quot;}`))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;req.Header.Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++&#9;&#9;req.Header.Set(&quot;Origin&quot;, g.origin)
++&#9;&#9;req.Header.Set(&quot;X-CSRF-Token&quot;, token)
++&#9;&#9;res, err := c.Do(req)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;defer res.Body.Close()
++&#9;&#9;if res.StatusCode != want {
++&#9;&#9;&#9;t.Fatalf(&quot;group rename = %d, want %d&quot;, res.StatusCode, want)
++&#9;&#9;}
++&#9;}
++&#9;checkAccess := func(wantRole string, wantCatalog int) {
++&#9;&#9;t.Helper()
++&#9;&#9;res, raw := g.do(c, &quot;GET&quot;, &quot;/v1/tenants&quot;, nil)
++&#9;&#9;var payload struct{ Tenants []struct{ ID, Role string } }
++&#9;&#9;if res.StatusCode != 200 || json.Unmarshal([]byte(raw), &amp;payload) != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;space list status %d&quot;, res.StatusCode)
++&#9;&#9;}
++&#9;&#9;role := &quot;&quot;
++&#9;&#9;for _, space := range payload.Tenants {
++&#9;&#9;&#9;if space.ID == team {
++&#9;&#9;&#9;&#9;role = space.Role
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if role != wantRole {
++&#9;&#9;&#9;t.Errorf(&quot;group role %q, want %q&quot;, role, wantRole)
++&#9;&#9;}
++&#9;&#9;res, _ = g.do(c, &quot;GET&quot;, &quot;/v1/tenants/&quot;+team+&quot;/agents&quot;, nil)
++&#9;&#9;if res.StatusCode != wantCatalog {
++&#9;&#9;&#9;t.Errorf(&quot;catalog status %d, want %d&quot;, res.StatusCode, wantCatalog)
++&#9;&#9;}
++&#9;}
++&#9;// Authorized users reach the unavailable kagent adapter. Others stop at the tenant check.
++&#9;checkAccess(&quot;admin&quot;, 503)
++&#9;rename(&quot;&quot;, &quot;No CSRF&quot;, 403)
++&#9;rename(g.csrf(c), &quot;Renamed&quot;, 200)
++&#9;if _, err := db.DB.Exec(&quot;UPDATE synced_memberships SET expires_at=now() WHERE tenant_id=$1&quot;, team); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;rename(g.csrf(c), &quot;Expired&quot;, 404)
++&#9;checkAccess(&quot;&quot;, 403)
++&#9;if db.count(t, &quot;SELECT count(*) FROM tenants WHERE id=$1 AND name=&#x27;Renamed&#x27;&quot;, team) != 1 {
++&#9;&#9;t.Fatal(&quot;expired grant changed group&quot;)
++&#9;}
++&#9;g.login(c)
+ &#9;if _, err := db.DB.Exec(`INSERT INTO memberships(tenant_id,user_id,role) SELECT $1,user_id,&#x27;reader&#x27; FROM synced_memberships WHERE tenant_id=$1`, team); err != nil {
+ &#9;&#9;t.Fatal(err)
+ &#9;}
+@@ -60,6 +114,7 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
+ &#9;if resp, _ := g.do(c, &quot;GET&quot;, path, nil); resp.StatusCode != 403 {
+ &#9;&#9;t.Fatalf(&quot;list after losing admin = %d&quot;, resp.StatusCode)
+ &#9;}
++&#9;checkAccess(&quot;reader&quot;, 503)
+ &#9;if db.count(t, &quot;SELECT count(*) FROM synced_memberships&quot;) != 0 || db.count(t, &quot;SELECT count(*) FROM memberships WHERE tenant_id=$1 AND role=&#x27;reader&#x27;&quot;, team) != 1 {
+ &#9;&#9;t.Fatal(&quot;renewal must revoke only synced grants&quot;)
+ &#9;}</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/cmd/gateway/managed.go#L85">gateway/cmd/gateway/managed.go:85</a><details><summary>Source changes · +36 −2</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index 6adc06a..3905de8 100644
+--- a/gateway/cmd/gateway/managed.go
++++ b/gateway/cmd/gateway/managed.go
+@@ -19,6 +19,8 @@ import (
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/httpaudit&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups&quot;
++&#9;grouppg &quot;github.com/pcolson-inherent/openhands/gateway/internal/groups/pgstore&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/memberships&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
+@@ -63,6 +65,7 @@ type managedStack struct {
+ &#9;pool    *pgxpool.Pool
+ &#9;db      *sql.DB
+
++&#9;groups       *groups.Handler
+ &#9;auditLog     http.Handler
+ &#9;spaces       http.Handler
+ &#9;members      http.Handler
+@@ -115,7 +118,7 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;key := []byte(cfg.SessionKey.Reveal())
+ &#9;cursorMAC := hmac.New(sha256.New, key)
+ &#9;cursorMAC.Write([]byte(&quot;gateway/tenant-cursor/v1&quot;))
+-&#9;m.tenants, err = tenantscope.New(tenantscope.Config{DB: m.db, Policy: cfg.Policy, Archive: tenantscope.GroupArchive, CursorKey: cursorMAC.Sum(nil)})
++&#9;m.tenants, err = tenantscope.New(tenantscope.Config{GroupSync: cfg.GroupMappings != nil, DB: m.db, Policy: cfg.Policy, Archive: tenantscope.GroupArchive, CursorKey: cursorMAC.Sum(nil)})
+ &#9;if err != nil {
+ &#9;&#9;return nil, err
+ &#9;}
+@@ -150,7 +153,35 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;&#9;return nil, err
+ &#9;}
+
+-&#9;m.spaces, err = spaces.New(spaces.Config{Authenticator: m.sessions, DB: m.db, Policy: cfg.Policy, GroupCreators: cfg.GroupCreators})
++&#9;if cfg.Policy != provision.PolicyPersonal {
++&#9;&#9;var opts []grouppg.Option
++&#9;&#9;if cfg.GroupMappings != nil {
++&#9;&#9;&#9;opts = append(opts, grouppg.WithEffectiveMemberships())
++&#9;&#9;}
++&#9;&#9;store, err := grouppg.New(m.db, opts...)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;&#9;service, err := groups.NewService(store, cfg.GroupCreators, groups.Options{})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;&#9;auth := groups.AuthenticatorFunc(func(r *http.Request) (groups.Identity, error) {
++&#9;&#9;&#9;id, err := m.sessions.Authenticate(r)
++&#9;&#9;&#9;if errors.Is(err, httpapi.ErrUnauthenticated) {
++&#9;&#9;&#9;&#9;return groups.Identity{}, groups.ErrUnauthenticated
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;return groups.Identity{}, groups.ErrUnavailable
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return groups.Identity{Issuer: id.Issuer, Subject: id.Subject}, nil
++&#9;&#9;})
++&#9;&#9;m.groups, err = groups.NewHandler(groups.HandlerDeps{Service: service, Authenticator: auth, Logger: logger})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;}
++&#9;m.spaces, err = spaces.New(spaces.Config{GroupSync: cfg.GroupMappings != nil, Authenticator: m.sessions, DB: m.db, Policy: cfg.Policy, GroupCreators: cfg.GroupCreators})
+ &#9;if err != nil {
+ &#9;&#9;return nil, err
+ &#9;}
+@@ -266,6 +297,9 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
+ // /auth/logout) and the session middleware around the gateway handler.
+ func (m *managedStack) mount(gateway http.Handler) http.Handler {
+ &#9;mux := http.NewServeMux()
++&#9;if m.groups != nil {
++&#9;&#9;m.groups.Register(mux)
++&#9;}
+ &#9;mux.Handle(spaces.Pattern, m.spaces)
+ &#9;mux.Handle(httpaudit.Pattern, m.auditLog)
+ &#9;for _, pattern := range memberships.Patterns() {</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/README.md#L1">gateway/internal/groups/README.md:1</a><details><summary>Source changes · +13 −22</summary><pre>diff --git a/gateway/internal/groups/README.md b/gateway/internal/groups/README.md
+index 6aee242..8e4733a 100644
+--- a/gateway/internal/groups/README.md
++++ b/gateway/internal/groups/README.md
+@@ -80,7 +80,7 @@ upstream error text:
+ | `400` | `invalid_tenant` | path is not a canonical lowercase UUID (nil UUID rejected) |
+ | `400` | `invalid_name` | invalid group name |
+ | `400` | `invalid_request` | wrong content type, malformed/oversized/unknown-field JSON |
+-| `401` | `unauthenticated` | no verified identity, or authenticator returned `ErrUnauthenticated` |
++| `401` | `unauthenticated` | no verified identity, or authenticator returned `ErrUnauthenticated`; carries `WWW-Authenticate: Session realm=&quot;canvas&quot;` |
+ | `403` | `forbidden` | creation policy denied, or member without the required role (admin cannot archive) |
+ | `404` | `not_found` | unknown group, non-member, personal tenant, unknown route |
+ | `405` | `method_not_allowed` | wrong method, with `Allow` header |
+@@ -144,27 +144,18 @@ takes locks in reverse order and PostgreSQL aborts a rename or archive with
+ 40P01, the gateway retries the complete operation at most twice. Each attempt
+ checks the current role and archive state again.
+
+-### Router and OpenAPI (issue #3)
+-
+-- Import `github.com/pcolson-inherent/openhands/gateway/internal/groups` from
+-  the gateway module. Mount `groups.Handler` on `/v1/groups` and
+-  `/v1/groups/` (for example with `(*Handler).Register(mux)` on an outer mux,
+-  or directly in the gateway router before its 404 fallback).
+-- Adapt the existing server-side `httpapi.Authenticator` to
+-  `groups.Authenticator`: map `httpapi.Identity` to `groups.Identity{Issuer,
+-  Subject}`, `httpapi.ErrUnauthenticated` to `groups.ErrUnauthenticated`, and
+-  any other error to `groups.ErrUnavailable`. Never synthesize identity from
+-  headers or query parameters.
+-- Extend the versioned OpenAPI document with the four paths, request/response
+-  schemas, `Location` header, and the group problem codes
+-  `invalid_request`, `invalid_name`, `archived`, `not_found`,
+-  `method_not_allowed` (plus the existing `invalid_tenant`, `unauthenticated`,
+-  `forbidden`, `unavailable`). Every non-public operation must keep declaring
+-  `401`, `403` and `503` as required by the issue #3 contract test; add the new
+-  documented responses to that contract test&#x27;s scenarios.
+-- Wire the group service&#x27;s storage/authorizer into gateway startup without a
+-  permissive default. Readiness can include a storage check; fail closed when
+-  storage or identity is unavailable.
++### Managed routes
++
++The gateway mounts the collection and item routes under `/v1/groups` for
++`groups` and `both`. The session middleware checks Origin and CSRF on
++mutations. The handler gets the issuer and subject from the server session.
++The `personal` policy leaves these routes unregistered.
++
++With `GATEWAY_GROUP_MAPPINGS` configured, the store requires migration 0011
++and reads effective roles for listing and renaming. An expired synchronized
++grant stops authorizing requests even while the browser session remains valid.
++A separate manual grant survives. Only a manual owner can archive a group.
++See [PostgreSQL role resolution](pgstore/README.md).
+
+ ### Kagent and local mode</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/http.go#L38">gateway/internal/groups/http.go:38</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/internal/groups/http.go b/gateway/internal/groups/http.go
+index 056f701..506a48d 100644
+--- a/gateway/internal/groups/http.go
++++ b/gateway/internal/groups/http.go
+@@ -20,6 +20,10 @@ import (
+
+ const maxJSONBodyBytes = 4 &lt;&lt; 10
+
++// sessionChallenge is the private WWW-Authenticate challenge of session-bound
++// gateway routes.
++const sessionChallenge = `Session realm=&quot;canvas&quot;`
++
+ // Authenticator establishes the caller identity from server-verified material
+ // (for example a server-side session). It returns ErrUnauthenticated when
+ // there is none; any other error is treated as a dependency outage.
+@@ -359,6 +363,11 @@ func writeProblem(w http.ResponseWriter, reqID string, status int, code string)
+ &#9;&#9;RequestID: reqID,
+ &#9;})
+ &#9;w.Header().Set(&quot;Content-Type&quot;, &quot;application/problem+json&quot;)
++&#9;if status == http.StatusUnauthorized {
++&#9;&#9;// Same private challenge as the other gateway 401s (see the
++&#9;&#9;// Unauthenticated response of the OpenAPI contract).
++&#9;&#9;w.Header().Set(&quot;WWW-Authenticate&quot;, sessionChallenge)
++&#9;}
+ &#9;w.WriteHeader(status)
+ &#9;_, _ = w.Write(append(body, &#x27;\n&#x27;))
+ }</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/http_test.go#L21">gateway/internal/groups/http_test.go:21</a><details><summary>Source changes · +46 −0</summary><pre>diff --git a/gateway/internal/groups/http_test.go b/gateway/internal/groups/http_test.go
+index c4732e7..f914332 100644
+--- a/gateway/internal/groups/http_test.go
++++ b/gateway/internal/groups/http_test.go
+@@ -454,6 +454,52 @@ func TestHTTPAuthenticationFailuresAndSpoofedHeadersAreUntrusted(t *testing.T) {
+ &#9;})
+ }
+
++func TestHTTPUnauthorizedResponsesCarryTheSessionChallenge(t *testing.T) {
++&#9;const challenge = `Session realm=&quot;canvas&quot;`
++&#9;routes := []struct {
++&#9;&#9;method string
++&#9;&#9;target string
++&#9;&#9;body   string
++&#9;}{
++&#9;&#9;{http.MethodGet, &quot;/v1/groups&quot;, &quot;&quot;},
++&#9;&#9;{http.MethodPost, &quot;/v1/groups&quot;, `{&quot;name&quot;:&quot;Platform&quot;}`},
++&#9;&#9;{http.MethodPatch, &quot;/v1/groups/&quot; + groupID, `{&quot;name&quot;:&quot;Renamed&quot;}`},
++&#9;&#9;{http.MethodDelete, &quot;/v1/groups/&quot; + groupID, &quot;&quot;},
++&#9;}
++&#9;t.Run(&quot;missing session&quot;, func(t *testing.T) {
++&#9;&#9;f := newHTTPFixture(t)
++&#9;&#9;for _, tc := range routes {
++&#9;&#9;&#9;res := doRequest(t, f.handler, tc.method, tc.target, tc.body, nil)
++&#9;&#9;&#9;assertProblem(t, res, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;&#9;&#9;if got := res.header.Get(&quot;WWW-Authenticate&quot;); got != challenge {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s %s WWW-Authenticate = %q, want %q&quot;, tc.method, tc.target, got, challenge)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;invalid verified identity&quot;, func(t *testing.T) {
++&#9;&#9;f := newHTTPFixture(t)
++&#9;&#9;f.auth.sessions[&quot;broken&quot;] = groups.Identity{Issuer: &quot;https://idp.example&quot;, Subject: &quot;   &quot;}
++&#9;&#9;res := doRequest(t, f.handler, http.MethodGet, &quot;/v1/groups&quot;, &quot;&quot;, sessionHeader(&quot;broken&quot;))
++&#9;&#9;assertProblem(t, res, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;&#9;if got := res.header.Get(&quot;WWW-Authenticate&quot;); got != challenge {
++&#9;&#9;&#9;t.Errorf(&quot;WWW-Authenticate = %q, want %q&quot;, got, challenge)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;only a 401 is challenged&quot;, func(t *testing.T) {
++&#9;&#9;f := newHTTPFixture(t)
++&#9;&#9;ok := doRequest(t, f.handler, http.MethodGet, &quot;/v1/groups&quot;, &quot;&quot;, sessionHeader(&quot;alice&quot;))
++&#9;&#9;if ok.status != http.StatusOK || ok.header.Get(&quot;WWW-Authenticate&quot;) != &quot;&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;authenticated list = %d with challenge %q&quot;, ok.status, ok.header.Get(&quot;WWW-Authenticate&quot;))
++&#9;&#9;}
++&#9;&#9;f.auth.err = errors.New(&quot;session store down&quot;)
++&#9;&#9;down := doRequest(t, f.handler, http.MethodGet, &quot;/v1/groups&quot;, &quot;&quot;, sessionHeader(&quot;alice&quot;))
++&#9;&#9;assertProblem(t, down, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;if got := down.header.Get(&quot;WWW-Authenticate&quot;); got != &quot;&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;503 carries WWW-Authenticate %q&quot;, got)
++&#9;&#9;}
++&#9;})
++}
++
+ func TestHTTPAuthenticatedRequestsUseVerifiedIdentityAndPathOnly(t *testing.T) {
+ &#9;store := newFakeStorage()
+ &#9;store.seed(groups.Group{</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/pgstore/README.md#L1">gateway/internal/groups/pgstore/README.md:1</a><details><summary>Source changes · +90 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/README.md b/gateway/internal/groups/pgstore/README.md
+new file mode 100644
+index 0000000..a9aa9f8
+--- /dev/null
++++ b/gateway/internal/groups/pgstore/README.md
+@@ -0,0 +1,90 @@
++# groups/pgstore: effective memberships (issue #11 / T05)
++
++`pgstore.Store` implements `groups.Storage` on PostgreSQL. This note covers the
++opt-in use of the `effective_memberships` view from migration
++`0011_group_sync`. The lifecycle rules, HTTP contract and the other adapter
++rules are in `../README.md`.
++
++## Mounting
++
++```go
++// Manual memberships only (unchanged behavior). Migration 0011 not required.
++store, err := pgstore.New(db)
++
++// Manual + synchronized memberships. Requires migrations 0001, 0002 and 0011.
++store, err := pgstore.New(db, pgstore.WithEffectiveMemberships())
++```
++
++Signature: `func New(db *sql.DB, opts ...Option) (*Store, error)` and
++`func WithEffectiveMemberships() Option`. Existing `pgstore.New(db)` calls
++compile and behave as before. A nil option is rejected.
++
++Without the option the store never reads `synced_memberships` or the view, so a
++synchronized row grants nothing, and `0011` may be absent or present.
++
++## Behavior with `WithEffectiveMemberships`
++
++| Operation | Source of the role |
++|---|---|
++| `ListGroupsForMember`, `GetGroupForMember` | `effective_memberships` (one row per tenant and user, strongest active role) |
++| `UpdateGroupName` | effective role must be `owner` or `admin` |
++| `ArchiveGroup` | the **manual** membership must be `owner` |
++
++- The view already ignores expired synchronized rows (`expires_at` must be
++  strictly after the statement timestamp), personal tenants and synchronized
++  owners. A revoked (deleted) or expired synchronized row therefore stops
++  granting access on the next statement. A manual row in the same tenant keeps
++  working and is never erased by synchronization.
++- A user with a manual `reader` and a synchronized `admin` is an `admin`; with a
++  manual `admin` and a synchronized `reader` also `admin` (strongest wins).
++- Archiving is manual-owner only. A synchronized role, or an `admin`/`member`
++  obtained through synchronization, gets `ErrForbidden`; a caller with no
++  effective membership gets `ErrNotFound`, as for any non-member. Archiving
++  the group does not depend on synchronized state.
++- Unknown groups, personal tenants, other tenants, unprovisioned accounts and
++  expired or revoked synchronized access are all `ErrNotFound`: no tenant is
++  disclosed across the boundary. Archived groups remain listed; rename on an
++  archived group is `ErrArchived` for an effective owner or admin.
++- `CreateGroupWithOwner` is unchanged: it writes a manual owner membership.
++
++## Locking
++
++Rename and archive keep the existing order: group tenant row `FOR UPDATE`, then
++the actor&#x27;s manual membership row `FOR UPDATE` (if any), then the decision and
++the write in the same transaction. In effective mode the role is then read from
++the view in a fresh statement.
++
++Synchronized rows are deliberately not row-locked. Migration 0011&#x27;s trigger
++takes the tenant row `FOR NO KEY UPDATE` on every write to
++`synced_memberships`, which conflicts with the tenant lock held by rename and
++archive. A synchronized demotion, revocation or expiry update either committed
++before the transaction obtained the tenant lock (and the view read sees it) or
++waits until the rename or archive ends. This keeps the TOCTOU guarantees and
++avoids reversing the writer&#x27;s synced-row-then-tenant lock order. Deadlock
++victims (`40P01`) are retried at most twice, as before. Listing and
++consultation are single statements, so tenant, role and expiry come from one
++snapshot.
++
++## Failure mode
++
++With the option but without migration 0011 the view is missing: every operation
++returns a PostgreSQL error (not a domain sentinel), which the service collapses
++to `ErrUnavailable` (503). Nothing is granted and nothing is written.
++
++## Tests
++
++`sync_test.go` plus the effective variants of the rename lock test run against
++the ephemeral PostgreSQL container described in `../README.md`:
++
++```sh
++cd gateway
++PATH=/tmp/opencode/gotool/go/bin:$PATH go vet ./...
++GROUPS_PG_REQUIRED=1 go test -race -count=1 ./internal/groups/...
++```
++
++They cover default behavior ignoring synchronized rows and not needing 0011,
++strongest-role merging, expiry, revocation and renewal, manual rows surviving
++synchronized expiry, archive limited to the manual owner, cross-tenant and
++personal-tenant non-disclosure, fail-closed behavior without 0011, rename
++waiting for a synchronized writer (demotion, revocation, expiry), a synchronized
++writer waiting for an in-flight rename, and the service over a real database.</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/pgstore/fixtures_test.go#L47">gateway/internal/groups/pgstore/fixtures_test.go:47</a><details><summary>Source changes · +11 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/fixtures_test.go b/gateway/internal/groups/pgstore/fixtures_test.go
+index 91a038b..ecc6a0d 100644
+--- a/gateway/internal/groups/pgstore/fixtures_test.go
++++ b/gateway/internal/groups/pgstore/fixtures_test.go
+@@ -156,3 +156,14 @@ func countWhere(t *testing.T, db *sql.DB, query string, args ...any) int {
+ &#9;}
+ &#9;return n
+ }
++
++// seedSynced inserts a synchronized membership expiring at expiresAt.
++func seedSynced(t *testing.T, db *sql.DB, groupID tenant.ID, userID, role string, expiresAt time.Time) {
++&#9;t.Helper()
++&#9;if _, err := db.Exec(`
++&#9;&#9;INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, $3, $4)`,
++&#9;&#9;groupID.String(), userID, role, expiresAt.UTC()); err != nil {
++&#9;&#9;t.Fatalf(&quot;seed synced membership %s/%s: %v&quot;, groupID, userID, err)
++&#9;}
++}</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/pgstore/postgres_test.go#L43">gateway/internal/groups/pgstore/postgres_test.go:43</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/postgres_test.go b/gateway/internal/groups/pgstore/postgres_test.go
+index bc68477..d76d803 100644
+--- a/gateway/internal/groups/pgstore/postgres_test.go
++++ b/gateway/internal/groups/pgstore/postgres_test.go
+@@ -31,6 +31,7 @@ const (
+ &#9;migration0001Up   = &quot;0001_identity_tenancy.up.sql&quot;
+ &#9;migration0002Up   = &quot;0002_groups.up.sql&quot;
+ &#9;migration0002Down = &quot;0002_groups.down.sql&quot;
++&#9;migration0011Up   = &quot;0011_group_sync.up.sql&quot;
+ )
+
+ var (
+@@ -181,6 +182,15 @@ func openDB(t *testing.T) *sql.DB {
+ &#9;return db
+ }
+
++// openSyncDB creates a database with migrations 0001, 0002 and 0011 applied,
++// the schema required by pgstore.WithEffectiveMemberships.
++func openSyncDB(t *testing.T) *sql.DB {
++&#9;t.Helper()
++&#9;db := openDB(t)
++&#9;applyMigration(t, db, migration0011Up)
++&#9;return db
++}
++
+ // openDBAt0001 creates a database with only the #4 foundation migration.
+ func openDBAt0001(t *testing.T) *sql.DB {
+ &#9;t.Helper()</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/pgstore/store.go#L56">gateway/internal/groups/pgstore/store.go:56</a><details><summary>Source changes · +107 −16</summary><pre>diff --git a/gateway/internal/groups/pgstore/store.go b/gateway/internal/groups/pgstore/store.go
+index 2ad3c3a..eaa7cba 100644
+--- a/gateway/internal/groups/pgstore/store.go
++++ b/gateway/internal/groups/pgstore/store.go
+@@ -11,6 +11,15 @@
+ // check and the write. Expected domain outcomes are returned as the package
+ // sentinels; unknown/outage errors are left for the service to collapse into
+ // groups.ErrUnavailable, so PostgreSQL details never reach clients.
++//
++// # Membership sources
++//
++// By default the store honors manual memberships only (the memberships table)
++// and does not need migration 0011. WithEffectiveMemberships switches every
++// read and authorization decision to the effective_memberships view of
++// migration 0011 (issue #11): manual rows plus non-expired synchronized rows,
++// strongest role wins, never a synchronized owner. Archiving stays reserved to
++// the manual owner membership. See README.md in this directory.
+ package pgstore
+
+ import (
+@@ -26,18 +35,52 @@ import (
+
+ // Store is a groups.Storage backed by PostgreSQL.
+ type Store struct {
+-&#9;db *sql.DB
++&#9;db        *sql.DB
++&#9;effective bool
+ }
+
+ var _ groups.Storage = (*Store)(nil)
+
++// Option configures a Store.
++type Option func(*Store)
++
++// WithEffectiveMemberships makes the store resolve roles through the
++// effective_memberships view of migration 0011, so that listing, consultation
++// and rename honor synchronized (OIDC group) roles, revocations and expiry.
++// Migration 0011 must be applied; without it every operation fails with an
++// outage error (never a permissive result). Archiving still requires a manual
++// owner membership.
++//
++// Without this option the store reads manual memberships only and ignores
++// synchronized rows, whether or not 0011 is installed.
++func WithEffectiveMemberships() Option {
++&#9;return func(s *Store) { s.effective = true }
++}
++
+ // New returns a Store using db. Migrations 0001 and 0002 must already be
+-// applied.
+-func New(db *sql.DB) (*Store, error) {
++// applied, plus 0011 when WithEffectiveMemberships is given.
++func New(db *sql.DB, opts ...Option) (*Store, error) {
+ &#9;if db == nil {
+ &#9;&#9;return nil, errors.New(&quot;pgstore: nil database&quot;)
+ &#9;}
+-&#9;return &amp;Store{db: db}, nil
++&#9;s := &amp;Store{db: db}
++&#9;for _, opt := range opts {
++&#9;&#9;if opt == nil {
++&#9;&#9;&#9;return nil, errors.New(&quot;pgstore: nil option&quot;)
++&#9;&#9;}
++&#9;&#9;opt(s)
++&#9;}
++&#9;return s, nil
++}
++
++// membershipSource names the relation that answers &quot;what role does this user
++// hold in this tenant&quot;. Both relations expose (tenant_id, user_id, role). The
++// value is a compile-time constant, never caller input.
++func (s *Store) membershipSource() string {
++&#9;if s.effective {
++&#9;&#9;return &quot;effective_memberships&quot;
++&#9;}
++&#9;return &quot;memberships&quot;
+ }
+
+ // CreateGroupWithOwner implements groups.Storage. The group tenant and its
+@@ -105,10 +148,11 @@ func (s *Store) GetGroupForMember(ctx context.Context, groupID tenant.ID, member
+ &#9;if err := validateGroupID(groupID); err != nil {
+ &#9;&#9;return groups.Group{}, &quot;&quot;, err
+ &#9;}
++&#9;// One statement, so tenant, role and expiry come from a single snapshot.
+ &#9;group, role, err := scanGroupAndRole(s.db.QueryRowContext(ctx, `
+ &#9;&#9;SELECT t.id::text, t.kind, t.name, t.created_at, t.updated_at, t.archived_at, m.role
+ &#9;&#9;FROM tenants t
+-&#9;&#9;JOIN memberships m ON m.tenant_id = t.id
++&#9;&#9;JOIN `+s.membershipSource()+` m ON m.tenant_id = t.id
+ &#9;&#9;JOIN external_references r ON r.user_id = m.user_id
+ &#9;&#9;WHERE t.id = $1::uuid
+ &#9;&#9;  AND t.kind = &#x27;group&#x27;
+@@ -170,11 +214,11 @@ func (s *Store) updateGroupName(ctx context.Context, groupID tenant.ID, actor gr
+ &#9;if err != nil {
+ &#9;&#9;return groups.Group{}, err
+ &#9;}
+-&#9;role, err := lockMembershipRole(ctx, tx, groupID, userID)
++&#9;roles, err := s.lockActorRoles(ctx, tx, groupID, userID)
+ &#9;if err != nil {
+ &#9;&#9;return groups.Group{}, err
+ &#9;}
+-&#9;if !role.CanRenameGroup() {
++&#9;if !roles.effective.CanRenameGroup() {
+ &#9;&#9;return groups.Group{}, groups.ErrForbidden
+ &#9;}
+ &#9;if group.Archived() {
+@@ -234,11 +278,13 @@ func (s *Store) archiveGroup(ctx context.Context, groupID tenant.ID, actor group
+ &#9;if err != nil {
+ &#9;&#9;return groups.Group{}, err
+ &#9;}
+-&#9;role, err := lockMembershipRole(ctx, tx, groupID, userID)
++&#9;roles, err := s.lockActorRoles(ctx, tx, groupID, userID)
+ &#9;if err != nil {
+ &#9;&#9;return groups.Group{}, err
+ &#9;}
+-&#9;if !role.CanArchiveGroup() {
++&#9;// Archiving is reserved to the manual owner: a synchronized role, however
++&#9;// strong, never archives.
++&#9;if !roles.manual.CanArchiveGroup() {
+ &#9;&#9;return groups.Group{}, groups.ErrForbidden
+ &#9;}
+ &#9;if group.Archived() {
+@@ -271,7 +317,7 @@ func (s *Store) archiveGroup(ctx context.Context, groupID tenant.ID, actor group
+ func (s *Store) ListGroupsForMember(ctx context.Context, member groups.Identity) ([]groups.GroupMembership, error) {
+ &#9;rows, err := s.db.QueryContext(ctx, `
+ &#9;&#9;SELECT t.id::text, t.kind, t.name, t.created_at, t.updated_at, t.archived_at, m.role
+-&#9;&#9;FROM memberships m
++&#9;&#9;FROM `+s.membershipSource()+` m
+ &#9;&#9;JOIN tenants t ON t.id = m.tenant_id
+ &#9;&#9;JOIN external_references r ON r.user_id = m.user_id
+ &#9;&#9;WHERE r.issuer = $1
+@@ -331,21 +377,66 @@ func lockGroup(ctx context.Context, tx *sql.Tx, groupID tenant.ID) (groups.Group
+ &#9;return group, err
+ }
+
+-func lockMembershipRole(ctx context.Context, tx *sql.Tx, groupID tenant.ID, userID string) (groups.Role, error) {
+-&#9;var raw string
++// actorRoles are the roles an actor holds in a group tenant. manual is the
++// role of the manual membership row (&quot;&quot; when none); effective is the role
++// access decisions use. Without WithEffectiveMemberships they are equal.
++type actorRoles struct {
++&#9;manual    groups.Role
++&#9;effective groups.Role
++}
++
++// lockActorRoles resolves the actor&#x27;s roles while the caller already holds the
++// group tenant row FOR UPDATE.
++//
++// The manual membership row is locked FOR UPDATE exactly as before, so a
++// concurrent manual role change still serializes with the decision. Synchronized
++// rows are not row-locked: every write to synced_memberships first takes the
++// tenant row FOR NO KEY UPDATE (migration 0011 trigger), which conflicts with
++// the tenant lock held here. A synchronized change therefore either committed
++// before this transaction got the tenant lock (and is visible to the effective
++// read below, which runs as a fresh statement) or waits until this transaction
++// ends. Not locking those rows also avoids inverting the writer&#x27;s
++// synced-row-then-tenant order. Expiry is evaluated by the view with
++// statement_timestamp().
++func (s *Store) lockActorRoles(ctx context.Context, tx *sql.Tx, groupID tenant.ID, userID string) (actorRoles, error) {
++&#9;var roles actorRoles
++
++&#9;var manual string
+ &#9;err := tx.QueryRowContext(ctx, `
+ &#9;&#9;SELECT role
+ &#9;&#9;FROM memberships
+ &#9;&#9;WHERE tenant_id = $1::uuid AND user_id = $2::uuid
+ &#9;&#9;FOR UPDATE`,
+-&#9;&#9;groupID.String(), userID).Scan(&amp;raw)
++&#9;&#9;groupID.String(), userID).Scan(&amp;manual)
++&#9;switch {
++&#9;case err == nil:
++&#9;&#9;roles.manual = groups.Role(manual)
++&#9;case !errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return actorRoles{}, err
++&#9;}
++
++&#9;if !s.effective {
++&#9;&#9;if roles.manual == &quot;&quot; {
++&#9;&#9;&#9;return actorRoles{}, groups.ErrNotFound
++&#9;&#9;}
++&#9;&#9;roles.effective = roles.manual
++&#9;&#9;return roles, nil
++&#9;}
++
++&#9;var effective string
++&#9;err = tx.QueryRowContext(ctx, `
++&#9;&#9;SELECT role
++&#9;&#9;FROM effective_memberships
++&#9;&#9;WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;groupID.String(), userID).Scan(&amp;effective)
+ &#9;if errors.Is(err, sql.ErrNoRows) {
+-&#9;&#9;return &quot;&quot;, groups.ErrNotFound
++&#9;&#9;return actorRoles{}, groups.ErrNotFound
+ &#9;}
+ &#9;if err != nil {
+-&#9;&#9;return &quot;&quot;, err
++&#9;&#9;return actorRoles{}, err
+ &#9;}
+-&#9;return groups.Role(raw), nil
++&#9;roles.effective = groups.Role(effective)
++&#9;return roles, nil
+ }
+
+ type scanner interface {</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/pgstore/store_test.go#L15">gateway/internal/groups/pgstore/store_test.go:15</a><details><summary>Source changes · +11 −4</summary><pre>diff --git a/gateway/internal/groups/pgstore/store_test.go b/gateway/internal/groups/pgstore/store_test.go
+index 3fbd5a8..4f1e258 100644
+--- a/gateway/internal/groups/pgstore/store_test.go
++++ b/gateway/internal/groups/pgstore/store_test.go
+@@ -488,12 +488,19 @@ func waitForLockWaiters(t *testing.T, db *sql.DB, want int, timeout time.Duratio
+ }
+
+ func TestStoreRenameWaitsForMembershipRoleLock(t *testing.T) {
+-&#9;t.Run(&quot;gateway lock order&quot;, func(t *testing.T) { renameDuringDemotion(t, true) })
+-&#9;t.Run(&quot;membership first&quot;, func(t *testing.T) { renameDuringDemotion(t, false) })
++&#9;t.Run(&quot;gateway lock order&quot;, func(t *testing.T) { renameDuringDemotion(t, true, false) })
++&#9;t.Run(&quot;membership first&quot;, func(t *testing.T) { renameDuringDemotion(t, false, false) })
++&#9;t.Run(&quot;effective memberships gateway lock order&quot;, func(t *testing.T) { renameDuringDemotion(t, true, true) })
++&#9;t.Run(&quot;effective memberships membership first&quot;, func(t *testing.T) { renameDuringDemotion(t, false, true) })
+ }
+
+-func renameDuringDemotion(t *testing.T, tenantFirst bool) {
++func renameDuringDemotion(t *testing.T, tenantFirst, effective bool) {
+ &#9;db := openDB(t)
++&#9;var opts []pgstore.Option
++&#9;if effective {
++&#9;&#9;applyMigration(t, db, migration0011Up)
++&#9;&#9;opts = append(opts, pgstore.WithEffectiveMemberships())
++&#9;}
+ &#9;seedAccount(t, db, aliceUserID, &quot;alice&quot;)
+ &#9;seedAccount(t, db, bobUserID, &quot;bob&quot;)
+ &#9;groupA := mustTenantID(t, groupAID)
+@@ -501,7 +508,7 @@ func renameDuringDemotion(t *testing.T, tenantFirst bool) {
+ &#9;&#9;aliceUserID: &quot;owner&quot;,
+ &#9;&#9;bobUserID:   &quot;admin&quot;,
+ &#9;})
+-&#9;store, err := pgstore.New(db)
++&#9;store, err := pgstore.New(db, opts...)
+ &#9;if err != nil {
+ &#9;&#9;t.Fatal(err)
+ &#9;}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/groups/pgstore/sync_test.go#L38">gateway/internal/groups/pgstore/sync_test.go:38</a><details><summary>Source changes · +480 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/sync_test.go b/gateway/internal/groups/pgstore/sync_test.go
+new file mode 100644
+index 0000000..8f20aea
+--- /dev/null
++++ b/gateway/internal/groups/pgstore/sync_test.go
+@@ -0,0 +1,480 @@
++package pgstore_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Synchronized (OIDC group) memberships are only honored when the store is
++// built with WithEffectiveMemberships. All fixtures use far-away expiries so
++// the tests never depend on wall-clock timing; expiry is simulated by moving
++// expires_at into the past.
++var (
++&#9;activeExpiry = time.Now().UTC().Add(24 * time.Hour)
++&#9;pastExpiry   = time.Now().UTC().Add(-time.Hour)
++)
++
++type syncWorld struct {
++&#9;db      *sql.DB
++&#9;store   *pgstore.Store
++&#9;groupA  tenant.ID
++&#9;groupB  tenant.ID
++&#9;groupC  tenant.ID // archived
++&#9;persona tenant.ID
++}
++
++// newSyncWorld seeds three group tenants and one personal tenant:
++//
++//&#9;groupA  alice owner (manual)      created baseTime
++//&#9;groupB  alice owner (manual)      created +1m
++//&#9;groupC  alice owner, archived     created +2m
++func newSyncWorld(t *testing.T) *syncWorld {
++&#9;t.Helper()
++&#9;db := openSyncDB(t)
++&#9;for userID, subject := range map[string]string{
++&#9;&#9;aliceUserID: &quot;alice&quot;, bobUserID: &quot;bob&quot;, carolUserID: &quot;carol&quot;, daveUserID: &quot;dave&quot;, eveUserID: &quot;eve&quot;,
++&#9;} {
++&#9;&#9;seedAccount(t, db, userID, subject)
++&#9;}
++&#9;w := &amp;syncWorld{
++&#9;&#9;db:      db,
++&#9;&#9;groupA:  mustTenantID(t, groupAID),
++&#9;&#9;groupB:  mustTenantID(t, groupBID),
++&#9;&#9;groupC:  mustTenantID(t, groupCID),
++&#9;&#9;persona: mustTenantID(t, personalAID),
++&#9;}
++&#9;archived := baseTime.Add(3 * time.Minute)
++&#9;seedGroup(t, db, w.groupA, &quot;Platform&quot;, baseTime, baseTime, nil, map[string]string{aliceUserID: &quot;owner&quot;})
++&#9;seedGroup(t, db, w.groupB, &quot;Other&quot;, baseTime.Add(time.Minute), baseTime, nil, map[string]string{aliceUserID: &quot;owner&quot;})
++&#9;seedGroup(t, db, w.groupC, &quot;Legacy&quot;, baseTime.Add(2*time.Minute), baseTime, &amp;archived, map[string]string{aliceUserID: &quot;owner&quot;})
++&#9;seedPersonal(t, db, w.persona, aliceUserID)
++
++&#9;store, err := pgstore.New(db, pgstore.WithEffectiveMemberships())
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;w.store = store
++&#9;return w
++}
++
++func (w *syncWorld) expireSynced(t *testing.T, group tenant.ID, userID string) {
++&#9;t.Helper()
++&#9;if _, err := w.db.Exec(`
++&#9;&#9;UPDATE synced_memberships SET expires_at = now() - interval &#x27;1 second&#x27;
++&#9;&#9;WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, group.String(), userID); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func listIDs(t *testing.T, store *pgstore.Store, who groups.Identity) []groups.GroupMembership {
++&#9;t.Helper()
++&#9;items, err := store.ListGroupsForMember(context.Background(), who)
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;ListGroupsForMember(%s): %v&quot;, who.Subject, err)
++&#9;}
++&#9;return items
++}
++
++func TestStoreIgnoresSynchronizedMembershipsWithoutOption(t *testing.T) {
++&#9;w := newSyncWorld(t)
++&#9;seedSynced(t, w.db, w.groupA, bobUserID, &quot;admin&quot;, activeExpiry)
++&#9;manualOnly, err := pgstore.New(w.db)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx := context.Background()
++
++&#9;if items, err := manualOnly.ListGroupsForMember(ctx, bobIdentity); err != nil || len(items) != 0 {
++&#9;&#9;t.Fatalf(&quot;manual-only list = %+v, %v; want empty&quot;, items, err)
++&#9;}
++&#9;if _, _, err := manualOnly.GetGroupForMember(ctx, w.groupA, bobIdentity); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;manual-only get error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;if _, err := manualOnly.UpdateGroupName(ctx, w.groupA, bobIdentity, &quot;Nope&quot;, laterTime); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;manual-only rename error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;assertGroupRow(t, w.db, w.groupA, &quot;Platform&quot;, baseTime, false)
++}
++
++func TestManualOnlyStoreDoesNotRequireMigration0011(t *testing.T) {
++&#9;db := openDB(t) // 0001 + 0002 only
++&#9;seedAccount(t, db, aliceUserID, &quot;alice&quot;)
++&#9;groupA := mustTenantID(t, groupAID)
++&#9;seedGroup(t, db, groupA, &quot;Platform&quot;, baseTime, baseTime, nil, map[string]string{aliceUserID: &quot;owner&quot;})
++&#9;store, err := pgstore.New(db)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx := context.Background()
++
++&#9;if items, err := store.ListGroupsForMember(ctx, aliceIdentity); err != nil || len(items) != 1 || items[0].Role != groups.RoleOwner {
++&#9;&#9;t.Fatalf(&quot;list = %+v, %v&quot;, items, err)
++&#9;}
++&#9;if _, role, err := store.GetGroupForMember(ctx, groupA, aliceIdentity); err != nil || role != groups.RoleOwner {
++&#9;&#9;t.Fatalf(&quot;get role = %q, %v&quot;, role, err)
++&#9;}
++&#9;if _, err := store.UpdateGroupName(ctx, groupA, aliceIdentity, &quot;Renamed&quot;, laterTime); err != nil {
++&#9;&#9;t.Fatalf(&quot;rename: %v&quot;, err)
++&#9;}
++}
++
++func TestNewRejectsNilOption(t *testing.T) {
++&#9;db := newDatabase(t, 1)
++&#9;if _, err := pgstore.New(db, nil); err == nil {
++&#9;&#9;t.Fatal(&quot;New accepted a nil option&quot;)
++&#9;}
++}
++
++func TestEffectiveMembershipsFailClosedWithoutMigration0011(t *testing.T) {
++&#9;db := openDB(t) // 0011 deliberately absent
++&#9;seedAccount(t, db, aliceUserID, &quot;alice&quot;)
++&#9;groupA := mustTenantID(t, groupAID)
++&#9;seedGroup(t, db, groupA, &quot;Platform&quot;, baseTime, baseTime, nil, map[string]string{aliceUserID: &quot;owner&quot;})
++&#9;store, err := pgstore.New(db, pgstore.WithEffectiveMemberships())
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx := context.Background()
++
++&#9;assertOutage := func(name string, err error) {
++&#9;&#9;t.Helper()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;t.Fatalf(&quot;%s succeeded without effective_memberships&quot;, name)
++&#9;&#9;}
++&#9;&#9;for _, domain := range []error{groups.ErrNotFound, groups.ErrForbidden, groups.ErrArchived} {
++&#9;&#9;&#9;if errors.Is(err, domain) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;%s returned domain error %v, want an outage error&quot;, name, err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;}
++&#9;_, err = store.ListGroupsForMember(ctx, aliceIdentity)
++&#9;assertOutage(&quot;list&quot;, err)
++&#9;_, _, err = store.GetGroupForMember(ctx, groupA, aliceIdentity)
++&#9;assertOutage(&quot;get&quot;, err)
++&#9;_, err = store.UpdateGroupName(ctx, groupA, aliceIdentity, &quot;Renamed&quot;, laterTime)
++&#9;assertOutage(&quot;rename&quot;, err)
++&#9;_, err = store.ArchiveGroup(ctx, groupA, aliceIdentity, laterTime)
++&#9;assertOutage(&quot;archive&quot;, err)
++&#9;assertGroupRow(t, db, groupA, &quot;Platform&quot;, baseTime, false)
++}
++
++func TestEffectiveListAndGetUseStrongestActiveRole(t *testing.T) {
++&#9;w := newSyncWorld(t)
++&#9;addMembership(t, w.db, w.groupA, carolUserID, &quot;reader&quot;)
++&#9;addMembership(t, w.db, w.groupA, daveUserID, &quot;admin&quot;)
++&#9;seedSynced(t, w.db, w.groupA, bobUserID, &quot;admin&quot;, activeExpiry)
++&#9;seedSynced(t, w.db, w.groupA, carolUserID, &quot;admin&quot;, activeExpiry)
++&#9;seedSynced(t, w.db, w.groupA, daveUserID, &quot;reader&quot;, activeExpiry)
++&#9;seedSynced(t, w.db, w.groupA, eveUserID, &quot;member&quot;, pastExpiry)
++&#9;seedSynced(t, w.db, w.groupC, bobUserID, &quot;reader&quot;, activeExpiry)
++&#9;ctx := context.Background()
++
++&#9;for _, tc := range []struct {
++&#9;&#9;who  groups.Identity
++&#9;&#9;want groups.Role
++&#9;}{
++&#9;&#9;{bobIdentity, groups.RoleAdmin},   // synced only
++&#9;&#9;{carolIdentity, groups.RoleAdmin}, // manual reader + synced admin
++&#9;&#9;{daveIdentity, groups.RoleAdmin},  // manual admin + synced reader
++&#9;&#9;{aliceIdentity, groups.RoleOwner}, // manual owner
++&#9;} {
++&#9;&#9;_, role, err := w.store.GetGroupForMember(ctx, w.groupA, tc.who)
++&#9;&#9;if err != nil || role != tc.want {
++&#9;&#9;&#9;t.Fatalf(&quot;get %s = %q, %v; want %q&quot;, tc.who.Subject, role, err, tc.want)
++&#9;&#9;}
++&#9;}
++
++&#9;// One row per group, archived groups included, personal tenant never.
++&#9;items := listIDs(t, w.store, bobIdentity)
++&#9;if len(items) != 2 || items[0].Group.ID != w.groupA || items[0].Role != groups.RoleAdmin ||
++&#9;&#9;items[1].Group.ID != w.groupC || items[1].Role != groups.RoleReader || !items[1].Group.Archived() {
++&#9;&#9;t.Fatalf(&quot;bob list = %+v, want groupA admin then archived groupC reader&quot;, items)
++&#9;}
++&#9;items = listIDs(t, w.store, carolIdentity)
++&#9;if len(items) != 1 || items[0].Group.ID != w.groupA || items[0].Role != groups.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;carol list = %+v, want one admin row&quot;, items)
++&#9;}
++&#9;items = listIDs(t, w.store, aliceIdentity)
++&#9;if len(items) != 3 {
++&#9;&#9;t.Fatalf(&quot;alice list = %+v, want the three group tenants&quot;, items)
++&#9;}
++&#9;for _, item := range items {
++&#9;&#9;if item.Group.ID == w.persona || item.Group.Kind != groups.KindGroup || item.Role != groups.RoleOwner {
++&#9;&#9;&#9;t.Fatalf(&quot;alice list leaked or mis-roled %+v&quot;, item)
++&#9;&#9;}
++&#9;}
++
++&#9;// Expired synchronized membership grants nothing; no cross-tenant access.
++&#9;if items := listIDs(t, w.store, eveIdentity); len(items) != 0 {
++&#9;&#9;t.Fatalf(&quot;expired synced list = %+v, want empty&quot;, items)
++&#9;}
++&#9;if _, _, err := w.store.GetGroupForMember(ctx, w.groupA, eveIdentity); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;expired synced get error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;if _, _, err := w.store.GetGroupForMember(ctx, w.groupB, bobIdentity); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;cross-tenant get error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;if _, _, err := w.store.GetGroupForMember(ctx, w.persona, aliceIdentity); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;personal tenant get error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;if _, _, err := w.store.GetGroupForMember(ctx, w.groupA, ghostIdentity); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;unprovisioned get error = %v, want ErrNotFound&quot;, err)
++&#9;}
++}
++
++func TestEffectiveRolesFollowExpiryAndRevocation(t *testing.T) {
++&#9;w := newSyncWorld(t)
++&#9;addMembership(t, w.db, w.groupA, carolUserID, &quot;member&quot;)
++&#9;seedSynced(t, w.db, w.groupA, bobUserID, &quot;admin&quot;, activeExpiry)
++&#9;seedSynced(t, w.db, w.groupA, carolUserID, &quot;admin&quot;, activeExpiry)
++&#9;ctx := context.Background()
++
++&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupA, bobIdentity, &quot;By synced admin&quot;, laterTime); err != nil {
++&#9;&#9;t.Fatalf(&quot;synced admin rename: %v&quot;, err)
++&#9;}
++
++&#9;// Expiry removes a synced-only user entirely...
++&#9;w.expireSynced(t, w.groupA, bobUserID)
++&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupA, bobIdentity, &quot;After expiry&quot;, lastTime); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;rename after expiry error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;if _, _, err := w.store.GetGroupForMember(ctx, w.groupA, bobIdentity); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;get after expiry error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;if items := listIDs(t, w.store, bobIdentity); len(items) != 0 {
++&#9;&#9;t.Fatalf(&quot;list after expiry = %+v, want empty&quot;, items)
++&#9;}
++
++&#9;// ...but never erases a distinct manual membership.
++&#9;w.expireSynced(t, w.groupA, carolUserID)
++&#9;if _, role, err := w.store.GetGroupForMember(ctx, w.groupA, carolIdentity); err != nil || role != groups.RoleMember {
++&#9;&#9;t.Fatalf(&quot;manual role after synced expiry = %q, %v; want member&quot;, role, err)
++&#9;}
++&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupA, carolIdentity, &quot;Denied&quot;, lastTime); !errors.Is(err, groups.ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;rename after synced expiry error = %v, want ErrForbidden&quot;, err)
++&#9;}
++
++&#9;// Revocation by deletion behaves the same, and a renewal restores access.
++&#9;if _, err := w.db.Exec(`DELETE FROM synced_memberships`); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, _, err := w.store.GetGroupForMember(ctx, w.groupA, bobIdentity); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;get after revocation error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;seedSynced(t, w.db, w.groupA, bobUserID, &quot;reader&quot;, activeExpiry)
++&#9;if _, role, err := w.store.GetGroupForMember(ctx, w.groupA, bobIdentity); err != nil || role != groups.RoleReader {
++&#9;&#9;t.Fatalf(&quot;get after renewal = %q, %v; want reader&quot;, role, err)
++&#9;}
++&#9;assertGroupRow(t, w.db, w.groupA, &quot;By synced admin&quot;, laterTime, false)
++}
++
++func TestEffectiveRenameAndArchiveRights(t *testing.T) {
++&#9;w := newSyncWorld(t)
++&#9;addMembership(t, w.db, w.groupA, eveUserID, &quot;member&quot;)
++&#9;seedSynced(t, w.db, w.groupA, bobUserID, &quot;admin&quot;, activeExpiry)
++&#9;seedSynced(t, w.db, w.groupA, carolUserID, &quot;member&quot;, activeExpiry)
++&#9;seedSynced(t, w.db, w.groupA, daveUserID, &quot;reader&quot;, activeExpiry)
++&#9;seedSynced(t, w.db, w.groupA, eveUserID, &quot;admin&quot;, activeExpiry) // manual member + synced admin
++&#9;ctx := context.Background()
++
++&#9;for _, who := range []groups.Identity{carolIdentity, daveIdentity} {
++&#9;&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupA, who, &quot;Denied&quot;, laterTime); !errors.Is(err, groups.ErrForbidden) {
++&#9;&#9;&#9;t.Fatalf(&quot;%s rename error = %v, want ErrForbidden&quot;, who.Subject, err)
++&#9;&#9;}
++&#9;}
++&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupA, bobIdentity, &quot;Synced admin&quot;, laterTime); err != nil {
++&#9;&#9;t.Fatalf(&quot;synced admin rename: %v&quot;, err)
++&#9;}
++&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupA, eveIdentity, &quot;Mixed admin&quot;, laterTime); err != nil {
++&#9;&#9;t.Fatalf(&quot;manual member + synced admin rename: %v&quot;, err)
++&#9;}
++
++&#9;// Archive stays manual-owner only: no synchronized or mixed role may do it.
++&#9;for _, who := range []groups.Identity{bobIdentity, carolIdentity, daveIdentity, eveIdentity} {
++&#9;&#9;if _, err := w.store.ArchiveGroup(ctx, w.groupA, who, laterTime); !errors.Is(err, groups.ErrForbidden) {
++&#9;&#9;&#9;t.Fatalf(&quot;%s archive error = %v, want ErrForbidden&quot;, who.Subject, err)
++&#9;&#9;}
++&#9;}
++&#9;assertGroupRow(t, w.db, w.groupA, &quot;Mixed admin&quot;, laterTime, false)
++
++&#9;// A synchronized role cannot touch another tenant.
++&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupB, bobIdentity, &quot;Hacked&quot;, laterTime); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;cross-tenant rename error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;if _, err := w.store.ArchiveGroup(ctx, w.groupB, bobIdentity, laterTime); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;cross-tenant archive error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;assertGroupRow(t, w.db, w.groupB, &quot;Other&quot;, baseTime, false)
++
++&#9;// The manual owner archives; a repeat is idempotent; renames then conflict.
++&#9;archived, err := w.store.ArchiveGroup(ctx, w.groupA, aliceIdentity, lastTime)
++&#9;if err != nil || archived.ArchivedAt == nil || !archived.ArchivedAt.Equal(lastTime) {
++&#9;&#9;t.Fatalf(&quot;owner archive = %+v, %v&quot;, archived, err)
++&#9;}
++&#9;if again, err := w.store.ArchiveGroup(ctx, w.groupA, aliceIdentity, lastTime.Add(time.Hour)); err != nil || !again.ArchivedAt.Equal(lastTime) {
++&#9;&#9;t.Fatalf(&quot;repeat archive = %+v, %v&quot;, again, err)
++&#9;}
++&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupA, bobIdentity, &quot;Late&quot;, laterTime); !errors.Is(err, groups.ErrArchived) {
++&#9;&#9;t.Fatalf(&quot;synced admin rename on archived group error = %v, want ErrArchived&quot;, err)
++&#9;}
++&#9;if _, err := w.store.UpdateGroupName(ctx, w.groupA, daveIdentity, &quot;Late&quot;, laterTime); !errors.Is(err, groups.ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;synced reader rename on archived group error = %v, want ErrForbidden&quot;, err)
++&#9;}
++}
++
++func TestEffectiveArchiveIgnoresExpiredSynchronizedOnlyUser(t *testing.T) {
++&#9;w := newSyncWorld(t)
++&#9;seedSynced(t, w.db, w.groupA, bobUserID, &quot;admin&quot;, pastExpiry)
++&#9;ctx := context.Background()
++
++&#9;if _, err := w.store.ArchiveGroup(ctx, w.groupA, bobIdentity, laterTime); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;t.Fatalf(&quot;expired synced archive error = %v, want ErrNotFound&quot;, err)
++&#9;}
++&#9;assertGroupRow(t, w.db, w.groupA, &quot;Platform&quot;, baseTime, false)
++}
++
++func TestEffectiveRenameWaitsForSynchronizedWriter(t *testing.T) {
++&#9;for _, tc := range []struct {
++&#9;&#9;name    string
++&#9;&#9;change  string
++&#9;&#9;wantErr error
++&#9;}{
++&#9;&#9;{&quot;demotion&quot;, `UPDATE synced_memberships SET role = &#x27;reader&#x27; WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, groups.ErrForbidden},
++&#9;&#9;{&quot;revocation&quot;, `DELETE FROM synced_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, groups.ErrNotFound},
++&#9;&#9;{&quot;expiry&quot;, `UPDATE synced_memberships SET expires_at = now() - interval &#x27;1 second&#x27; WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, groups.ErrNotFound},
++&#9;} {
++&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;w := newSyncWorld(t)
++&#9;&#9;&#9;seedSynced(t, w.db, w.groupA, bobUserID, &quot;admin&quot;, activeExpiry)
++&#9;&#9;&#9;ctx := context.Background()
++
++&#9;&#9;&#9;blocker, err := w.db.BeginTx(ctx, nil)
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;defer func() { _ = blocker.Rollback() }()
++&#9;&#9;&#9;// The 0011 trigger takes the tenant row lock, like any writer.
++&#9;&#9;&#9;if _, err := blocker.ExecContext(ctx, tc.change, w.groupA.String(), bobUserID); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;result := make(chan error, 1)
++&#9;&#9;&#9;go func() {
++&#9;&#9;&#9;&#9;callCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++&#9;&#9;&#9;&#9;defer cancel()
++&#9;&#9;&#9;&#9;_, err := w.store.UpdateGroupName(callCtx, w.groupA, bobIdentity, &quot;Hacked&quot;, laterTime)
++&#9;&#9;&#9;&#9;result &lt;- err
++&#9;&#9;&#9;}()
++&#9;&#9;&#9;waitForLockWaiters(t, w.db, 1, 20*time.Second)
++&#9;&#9;&#9;if err := blocker.Commit(); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if err := &lt;-result; !errors.Is(err, tc.wantErr) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;rename after %s error = %v, want %v&quot;, tc.name, err, tc.wantErr)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;assertGroupRow(t, w.db, w.groupA, &quot;Platform&quot;, baseTime, false)
++&#9;&#9;})
++&#9;}
++}
++
++func TestSynchronizedWriterWaitsForInFlightRename(t *testing.T) {
++&#9;w := newSyncWorld(t)
++&#9;addMembership(t, w.db, w.groupA, eveUserID, &quot;member&quot;)
++&#9;seedSynced(t, w.db, w.groupA, eveUserID, &quot;admin&quot;, activeExpiry)
++&#9;ctx := context.Background()
++
++&#9;// Hold eve&#x27;s manual membership so the rename pauses after taking the
++&#9;// tenant lock and before it can decide.
++&#9;blocker, err := w.db.BeginTx(ctx, nil)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer func() { _ = blocker.Rollback() }()
++&#9;var dummy int
++&#9;if err := blocker.QueryRowContext(ctx, `
++&#9;&#9;SELECT 1 FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid FOR UPDATE`,
++&#9;&#9;w.groupA.String(), eveUserID).Scan(&amp;dummy); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;renamed := make(chan error, 1)
++&#9;go func() {
++&#9;&#9;callCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++&#9;&#9;defer cancel()
++&#9;&#9;_, err := w.store.UpdateGroupName(callCtx, w.groupA, eveIdentity, &quot;In flight&quot;, laterTime)
++&#9;&#9;renamed &lt;- err
++&#9;}()
++&#9;waitForLockWaiters(t, w.db, 1, 20*time.Second)
++
++&#9;revoked := make(chan error, 1)
++&#9;go func() {
++&#9;&#9;callCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++&#9;&#9;defer cancel()
++&#9;&#9;_, err := w.db.ExecContext(callCtx, `DELETE FROM synced_memberships WHERE tenant_id = $1::uuid`, w.groupA.String())
++&#9;&#9;revoked &lt;- err
++&#9;}()
++&#9;// The revocation must queue behind the rename&#x27;s tenant lock.
++&#9;waitForLockWaiters(t, w.db, 2, 20*time.Second)
++
++&#9;if err := blocker.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := &lt;-renamed; err != nil {
++&#9;&#9;t.Fatalf(&quot;in-flight rename: %v&quot;, err)
++&#9;}
++&#9;if err := &lt;-revoked; err != nil {
++&#9;&#9;t.Fatalf(&quot;revocation: %v&quot;, err)
++&#9;}
++&#9;assertGroupRow(t, w.db, w.groupA, &quot;In flight&quot;, laterTime, false)
++}
++
++func TestGroupServiceWithEffectiveMembershipsOverRealPostgres(t *testing.T) {
++&#9;w := newSyncWorld(t)
++&#9;seedSynced(t, w.db, w.groupA, bobUserID, &quot;admin&quot;, activeExpiry)
++&#9;seedSynced(t, w.db, w.groupA, carolUserID, &quot;reader&quot;, activeExpiry)
++&#9;now := laterTime
++&#9;svc, err := groups.NewService(w.store, groups.DenyAllCreation{}, groups.Options{
++&#9;&#9;Now: func() time.Time { return now },
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx := context.Background()
++
++&#9;if items, err := svc.ListGroups(ctx, bobIdentity); err != nil || len(items) != 1 || items[0].Role != groups.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;bob list = %+v, %v&quot;, items, err)
++&#9;}
++&#9;if renamed, err := svc.RenameGroup(ctx, bobIdentity, w.groupA, &quot;Via sync&quot;); err != nil || renamed.Name != &quot;Via sync&quot; {
++&#9;&#9;t.Fatalf(&quot;synced admin rename = %+v, %v&quot;, renamed, err)
++&#9;}
++&#9;if _, err := svc.RenameGroup(ctx, carolIdentity, w.groupA, &quot;Denied&quot;); !errors.Is(err, groups.ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;synced reader rename error = %v, want ErrForbidden&quot;, err)
++&#9;}
++&#9;if _, err := svc.ArchiveGroup(ctx, bobIdentity, w.groupA); !errors.Is(err, groups.ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;synced admin archive error = %v, want ErrForbidden&quot;, err)
++&#9;}
++&#9;if err := svc.EnsureActivityAllowed(ctx, carolIdentity, w.groupA); err != nil {
++&#9;&#9;t.Fatalf(&quot;synced reader activity gate: %v&quot;, err)
++&#9;}
++
++&#9;w.expireSynced(t, w.groupA, carolUserID)
++&#9;w.expireSynced(t, w.groupA, bobUserID)
++&#9;for _, who := range []groups.Identity{bobIdentity, carolIdentity} {
++&#9;&#9;if err := svc.EnsureActivityAllowed(ctx, who, w.groupA); !errors.Is(err, groups.ErrNotFound) {
++&#9;&#9;&#9;t.Fatalf(&quot;%s activity gate after expiry = %v, want ErrNotFound&quot;, who.Subject, err)
++&#9;&#9;}
++&#9;&#9;if items, err := svc.ListGroups(ctx, who); err != nil || len(items) != 0 {
++&#9;&#9;&#9;t.Fatalf(&quot;%s list after expiry = %+v, %v&quot;, who.Subject, items, err)
++&#9;&#9;}
++&#9;}
++&#9;if archived, err := svc.ArchiveGroup(ctx, aliceIdentity, w.groupA); err != nil || archived.ArchivedAt == nil {
++&#9;&#9;t.Fatalf(&quot;manual owner archive = %+v, %v&quot;, archived, err)
++&#9;}
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/httpapi/contract_test.go#L81">gateway/internal/httpapi/contract_test.go:81</a><details><summary>Source changes · +316 −11</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
+index d61e2b6..fac68c5 100644
+--- a/gateway/internal/httpapi/contract_test.go
++++ b/gateway/internal/httpapi/contract_test.go
+@@ -1,28 +1,38 @@
+ package httpapi_test
+
+ import (
++&#9;&quot;context&quot;
+ &#9;&quot;encoding/json&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;io&quot;
+ &#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
+ &#9;&quot;regexp&quot;
+ &#9;&quot;strconv&quot;
+ &#9;&quot;strings&quot;
+ &#9;&quot;testing&quot;
++&#9;&quot;time&quot;
+
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/api&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
+ )
+
++const (
++&#9;groupA       = &quot;5f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;
++&#9;groupCreated = &quot;6a3d2e5f-6b7c-4d8e-9f0a-1b2c3d4e5f60&quot;
++&#9;groupUnknown = &quot;7b4e3f60-7c8d-4e9f-a0b1-2c3d4e5f6071&quot;
++)
++
+ // spec is the subset of the OpenAPI document the contract test reads.
+ type spec struct {
+ &#9;Info struct {
+ &#9;&#9;Version string `json:&quot;version&quot;`
+ &#9;} `json:&quot;info&quot;`
+ &#9;Paths map[string]map[string]struct {
+-&#9;&#9;Security  []map[string][]string `json:&quot;security&quot;`
+-&#9;&#9;Responses map[string]struct {
+-&#9;&#9;&#9;Ref string `json:&quot;$ref&quot;`
+-&#9;&#9;} `json:&quot;responses&quot;`
++&#9;&#9;Security  []map[string][]string  `json:&quot;security&quot;`
++&#9;&#9;Responses map[string]responseDoc `json:&quot;responses&quot;`
+ &#9;} `json:&quot;paths&quot;`
+ &#9;Components struct {
+ &#9;&#9;Parameters struct {
+@@ -31,6 +41,11 @@ type spec struct {
+ &#9;&#9;&#9;&#9;&#9;Not struct{ Const string }
+ &#9;&#9;&#9;&#9;}
+ &#9;&#9;&#9;} `json:&quot;TenantId&quot;`
++&#9;&#9;&#9;GroupID struct {
++&#9;&#9;&#9;&#9;Schema struct {
++&#9;&#9;&#9;&#9;&#9;Not struct{ Const string }
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;} `json:&quot;GroupId&quot;`
+ &#9;&#9;}
+ &#9;&#9;Responses struct {
+ &#9;&#9;&#9;Unauthenticated struct {
+@@ -52,6 +67,17 @@ type spec struct {
+ &#9;} `json:&quot;components&quot;`
+ }
+
++type responseDoc struct {
++&#9;Ref     string `json:&quot;$ref&quot;`
++&#9;Headers map[string]struct {
++&#9;&#9;Required bool `json:&quot;required&quot;`
++&#9;&#9;Schema   struct {
++&#9;&#9;&#9;Const   string `json:&quot;const&quot;`
++&#9;&#9;&#9;Pattern string `json:&quot;pattern&quot;`
++&#9;&#9;} `json:&quot;schema&quot;`
++&#9;} `json:&quot;headers&quot;`
++}
++
+ func loadSpec(t *testing.T) spec {
+ &#9;t.Helper()
+ &#9;var s spec
+@@ -101,18 +127,186 @@ func TestEveryNonPublicOperationDeclaresTheFailClosedErrors(t *testing.T) {
+ &#9;}
+ }
+
++// contractGroupStore drives the real groups service and HTTP handler through
++// every documented group outcome without duplicating their domain rules.
++type contractGroupStore struct {
++&#9;group   groups.Group
++&#9;member  groups.Identity
++&#9;role    groups.Role
++&#9;list    []groups.GroupMembership
++&#9;listErr error
++&#9;create  error
++&#9;getErr  error
++&#9;update  error
++&#9;archive error
++}
++
++func newContractGroupStore() *contractGroupStore {
++&#9;id, err := tenant.Parse(groupA)
++&#9;if err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;return &amp;contractGroupStore{
++&#9;&#9;group:  groups.Group{ID: id, Kind: groups.KindGroup, Name: &quot;Platform&quot;, CreatedAt: now, UpdatedAt: now},
++&#9;&#9;member: groups.Identity{Issuer: alice.Issuer, Subject: alice.Subject},
++&#9;&#9;role:   groups.RoleOwner,
++&#9;}
++}
++
++func (s *contractGroupStore) CreateGroupWithOwner(_ context.Context, group groups.Group, owner groups.Identity, ownerRole groups.Role) (groups.Group, error) {
++&#9;if s.create != nil {
++&#9;&#9;return groups.Group{}, s.create
++&#9;}
++&#9;group.Kind = groups.KindGroup
++&#9;s.group = group
++&#9;s.member = owner
++&#9;s.role = ownerRole
++&#9;return s.group, nil
++}
++
++func (s *contractGroupStore) GetGroupForMember(_ context.Context, id tenant.ID, member groups.Identity) (groups.Group, groups.Role, error) {
++&#9;if s.getErr != nil {
++&#9;&#9;return groups.Group{}, &quot;&quot;, s.getErr
++&#9;}
++&#9;if member != s.member || id != s.group.ID {
++&#9;&#9;return groups.Group{}, &quot;&quot;, groups.ErrNotFound
++&#9;}
++&#9;return s.group, s.role, nil
++}
++
++func (s *contractGroupStore) UpdateGroupName(_ context.Context, id tenant.ID, _ groups.Identity, name string, updatedAt time.Time) (groups.Group, error) {
++&#9;if s.update != nil {
++&#9;&#9;return groups.Group{}, s.update
++&#9;}
++&#9;if id != s.group.ID {
++&#9;&#9;return groups.Group{}, groups.ErrNotFound
++&#9;}
++&#9;if s.group.Archived() {
++&#9;&#9;return groups.Group{}, groups.ErrArchived
++&#9;}
++&#9;s.group.Name = name
++&#9;s.group.UpdatedAt = updatedAt
++&#9;return s.group, nil
++}
++
++func (s *contractGroupStore) ArchiveGroup(_ context.Context, id tenant.ID, _ groups.Identity, archivedAt time.Time) (groups.Group, error) {
++&#9;if s.archive != nil {
++&#9;&#9;return groups.Group{}, s.archive
++&#9;}
++&#9;if id != s.group.ID {
++&#9;&#9;return groups.Group{}, groups.ErrNotFound
++&#9;}
++&#9;if !s.group.Archived() {
++&#9;&#9;at := archivedAt
++&#9;&#9;s.group.ArchivedAt = &amp;at
++&#9;&#9;s.group.UpdatedAt = at
++&#9;}
++&#9;return s.group, nil
++}
++
++func (s *contractGroupStore) ListGroupsForMember(_ context.Context, member groups.Identity) ([]groups.GroupMembership, error) {
++&#9;if s.listErr != nil {
++&#9;&#9;return nil, s.listErr
++&#9;}
++&#9;if len(s.list) &gt; 0 {
++&#9;&#9;return s.list, nil
++&#9;}
++&#9;if member != s.member {
++&#9;&#9;return nil, nil
++&#9;}
++&#9;return []groups.GroupMembership{{Group: s.group, Role: s.role}}, nil
++}
++
++type contractGroupEnv struct {
++&#9;store   *contractGroupStore
++&#9;creator groups.CreationAuthorizer
++&#9;now     time.Time
++}
++
++func newContractGroupEnv() *contractGroupEnv {
++&#9;return &amp;contractGroupEnv{
++&#9;&#9;store:   newContractGroupStore(),
++&#9;&#9;creator: groups.NewCreationAllowlist(groups.Identity{Issuer: alice.Issuer, Subject: alice.Subject}),
++&#9;&#9;now:     time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC),
++&#9;}
++}
++
++func (e *contractGroupEnv) handler(t *testing.T, f *fixture) http.Handler {
++&#9;t.Helper()
++&#9;svc, err := groups.NewService(e.store, e.creator, groups.Options{
++&#9;&#9;Now: func() time.Time { return e.now },
++&#9;&#9;NewID: func() (tenant.ID, error) {
++&#9;&#9;&#9;return tenant.Parse(groupCreated)
++&#9;&#9;},
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;groups.NewService: %v&quot;, err)
++&#9;}
++&#9;auth := groups.AuthenticatorFunc(func(r *http.Request) (groups.Identity, error) {
++&#9;&#9;id, err := f.authenticate(r)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;if errors.Is(err, httpapi.ErrUnauthenticated) {
++&#9;&#9;&#9;&#9;return groups.Identity{}, groups.ErrUnauthenticated
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return groups.Identity{}, groups.ErrUnavailable
++&#9;&#9;}
++&#9;&#9;return groups.Identity{Issuer: id.Issuer, Subject: id.Subject}, nil
++&#9;})
++&#9;groupHandler, err := groups.NewHandler(groups.HandlerDeps{Service: svc, Authenticator: auth})
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;groups.NewHandler: %v&quot;, err)
++&#9;}
++&#9;mux := http.NewServeMux()
++&#9;groupHandler.Register(mux)
++&#9;mux.Handle(&quot;/&quot;, f.handler(t))
++&#9;return mux
++}
++
++func groupPath(id string) string { return &quot;/v1/groups/&quot; + id }
++
++var asAliceJSON = map[string]string{&quot;X-Test-Session&quot;: &quot;alice&quot;, &quot;Content-Type&quot;: &quot;application/json&quot;}
++var jsonOnly = map[string]string{&quot;Content-Type&quot;: &quot;application/json&quot;}
++
++func doBody(t *testing.T, h http.Handler, method, target, body string, headers map[string]string) response {
++&#9;t.Helper()
++&#9;var reader io.Reader
++&#9;if body != &quot;&quot; {
++&#9;&#9;reader = strings.NewReader(body)
++&#9;}
++&#9;req := httptest.NewRequest(method, target, reader)
++&#9;for k, v := range headers {
++&#9;&#9;req.Header.Set(k, v)
++&#9;}
++&#9;rec := httptest.NewRecorder()
++&#9;h.ServeHTTP(rec, req)
++&#9;res := rec.Result()
++&#9;out := response{status: res.StatusCode, header: res.Header, body: rec.Body.Bytes()}
++&#9;if strings.HasPrefix(res.Header.Get(&quot;Content-Type&quot;), &quot;application/problem+json&quot;) {
++&#9;&#9;if err := json.Unmarshal(out.body, &amp;out.problem); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;invalid problem body %q: %v&quot;, out.body, err)
++&#9;&#9;}
++&#9;}
++&#9;return out
++}
++
+ // Each scenario drives the real handler for one documented response, so the
+ // document and the implementation cannot drift apart.
+ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T) {
+ &#9;s := loadSpec(t)
+
+ &#9;type scenario struct {
+-&#9;&#9;path    string // documented path template
+-&#9;&#9;target  string // concrete request target
+-&#9;&#9;mutate  func(*fixture)
+-&#9;&#9;headers map[string]string
++&#9;&#9;path        string // documented path template
++&#9;&#9;method      string // defaults to GET
++&#9;&#9;target      string // concrete request target
++&#9;&#9;body        string
++&#9;&#9;mutate      func(*fixture)
++&#9;&#9;mutateGroup func(*contractGroupEnv)
++&#9;&#9;headers     map[string]string
+ &#9;}
+ &#9;agents := &quot;/v1/tenants/{tenant_id}/agents&quot;
++&#9;groupsCollection := &quot;/v1/groups&quot;
++&#9;groupsItem := &quot;/v1/groups/{group_id}&quot;
+ &#9;scenarios := []scenario{
+ &#9;&#9;{path: &quot;/healthz&quot;, target: &quot;/healthz&quot;},
+ &#9;&#9;{path: &quot;/readyz&quot;, target: &quot;/readyz&quot;},
+@@ -127,6 +321,58 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
+ &#9;&#9;&#9;f.catalog = func(httpapi.Identity, tenant.ID) ([]httpapi.Agent, error) { return nil, httpapi.ErrUnavailable }
+ &#9;&#9;}},
+ &#9;&#9;{path: agents, target: agentsPath(&quot;not-a-uuid&quot;), headers: asAlice},
++
++&#9;&#9;// GET /v1/groups
++&#9;&#9;{path: groupsCollection, target: groupsCollection, headers: asAlice},
++&#9;&#9;{path: groupsCollection, target: groupsCollection},
++&#9;&#9;{path: groupsCollection, target: groupsCollection, headers: asAlice, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;e.store.listErr = groups.ErrForbidden
++&#9;&#9;}},
++&#9;&#9;{path: groupsCollection, target: groupsCollection, headers: asAlice, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;e.store.listErr = errors.New(&quot;group store unavailable: secret-token-in-error&quot;)
++&#9;&#9;}},
++
++&#9;&#9;// POST /v1/groups
++&#9;&#9;{path: groupsCollection, method: http.MethodPost, target: groupsCollection, body: `{&quot;name&quot;:&quot;Platform&quot;}`, headers: asAliceJSON},
++&#9;&#9;{path: groupsCollection, method: http.MethodPost, target: groupsCollection, body: `{`, headers: asAliceJSON},
++&#9;&#9;{path: groupsCollection, method: http.MethodPost, target: groupsCollection, body: `{&quot;name&quot;:&quot;   &quot;}`, headers: asAliceJSON},
++&#9;&#9;{path: groupsCollection, method: http.MethodPost, target: groupsCollection, body: `{&quot;name&quot;:&quot;Platform&quot;}`, headers: jsonOnly},
++&#9;&#9;{path: groupsCollection, method: http.MethodPost, target: groupsCollection, body: `{&quot;name&quot;:&quot;Platform&quot;}`, headers: asAliceJSON, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;e.creator = groups.DenyAllCreation{}
++&#9;&#9;}},
++&#9;&#9;{path: groupsCollection, method: http.MethodPost, target: groupsCollection, body: `{&quot;name&quot;:&quot;Platform&quot;}`, headers: asAliceJSON, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;e.store.create = errors.New(&quot;group store unavailable: secret-token-in-error&quot;)
++&#9;&#9;}},
++
++&#9;&#9;// PATCH /v1/groups/{group_id}
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(groupA), body: `{&quot;name&quot;:&quot;Renamed&quot;}`, headers: asAliceJSON},
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(&quot;not-a-uuid&quot;), body: `{&quot;name&quot;:&quot;Renamed&quot;}`, headers: asAliceJSON},
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(groupA), body: `{`, headers: asAliceJSON},
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(groupA), body: `{&quot;name&quot;:&quot;   &quot;}`, headers: asAliceJSON},
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(groupA), body: `{&quot;name&quot;:&quot;Renamed&quot;}`, headers: jsonOnly},
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(groupA), body: `{&quot;name&quot;:&quot;Renamed&quot;}`, headers: asAliceJSON, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;e.store.role = groups.RoleReader
++&#9;&#9;}},
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(groupUnknown), body: `{&quot;name&quot;:&quot;Renamed&quot;}`, headers: asAliceJSON},
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(groupA), body: `{&quot;name&quot;:&quot;Renamed&quot;}`, headers: asAliceJSON, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;at := e.now
++&#9;&#9;&#9;e.store.group.ArchivedAt = &amp;at
++&#9;&#9;}},
++&#9;&#9;{path: groupsItem, method: http.MethodPatch, target: groupPath(groupA), body: `{&quot;name&quot;:&quot;Renamed&quot;}`, headers: asAliceJSON, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;e.store.update = errors.New(&quot;group store unavailable: secret-token-in-error&quot;)
++&#9;&#9;}},
++
++&#9;&#9;// DELETE /v1/groups/{group_id}
++&#9;&#9;{path: groupsItem, method: http.MethodDelete, target: groupPath(groupA), headers: asAlice},
++&#9;&#9;{path: groupsItem, method: http.MethodDelete, target: groupPath(&quot;not-a-uuid&quot;), headers: asAlice},
++&#9;&#9;{path: groupsItem, method: http.MethodDelete, target: groupPath(groupA)},
++&#9;&#9;{path: groupsItem, method: http.MethodDelete, target: groupPath(groupA), headers: asAlice, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;e.store.role = groups.RoleAdmin
++&#9;&#9;}},
++&#9;&#9;{path: groupsItem, method: http.MethodDelete, target: groupPath(groupUnknown), headers: asAlice},
++&#9;&#9;{path: groupsItem, method: http.MethodDelete, target: groupPath(groupA), headers: asAlice, mutateGroup: func(e *contractGroupEnv) {
++&#9;&#9;&#9;e.store.archive = errors.New(&quot;group store unavailable: secret-token-in-error&quot;)
++&#9;&#9;}},
+ &#9;}
+
+ &#9;documented := map[string]bool{}
+@@ -151,13 +397,21 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
+ &#9;produced := map[string]bool{}
+ &#9;codes := map[string]bool{}
+ &#9;for _, sc := range scenarios {
++&#9;&#9;method := sc.method
++&#9;&#9;if method == &quot;&quot; {
++&#9;&#9;&#9;method = http.MethodGet
++&#9;&#9;}
+ &#9;&#9;f := newFixture()
+ &#9;&#9;if sc.mutate != nil {
+ &#9;&#9;&#9;sc.mutate(f)
+ &#9;&#9;}
+-&#9;&#9;res := do(t, f.handler(t), http.MethodGet, sc.target, sc.headers)
++&#9;&#9;env := newContractGroupEnv()
++&#9;&#9;if sc.mutateGroup != nil {
++&#9;&#9;&#9;sc.mutateGroup(env)
++&#9;&#9;}
++&#9;&#9;res := doBody(t, env.handler(t, f), method, sc.target, sc.body, sc.headers)
+
+-&#9;&#9;key := &quot;GET &quot; + sc.path + &quot; &quot; + strconv.Itoa(res.status)
++&#9;&#9;key := method + &quot; &quot; + sc.path + &quot; &quot; + strconv.Itoa(res.status)
+ &#9;&#9;produced[key] = true
+ &#9;&#9;if !documented[key] {
+ &#9;&#9;&#9;t.Errorf(&quot;implementation answered %s which the contract does not document&quot;, key)
+@@ -168,13 +422,19 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
+ &#9;&#9;&#9;&#9;t.Errorf(&quot;%s emits problem code %q missing from the Problem.code enum&quot;, key, res.problem.Code)
+ &#9;&#9;&#9;}
+ &#9;&#9;}
++&#9;&#9;if strings.Contains(string(res.body), &quot;secret-token-in-error&quot;) {
++&#9;&#9;&#9;t.Errorf(&quot;%s leaks upstream error text: %s&quot;, key, res.body)
++&#9;&#9;}
+ &#9;}
+ &#9;for key := range documented {
+ &#9;&#9;if !produced[key] {
+ &#9;&#9;&#9;t.Errorf(&quot;contract documents %s but no scenario exercises it&quot;, key)
+ &#9;&#9;}
+ &#9;}
+-&#9;for _, want := range []string{&quot;invalid_tenant&quot;, &quot;unauthenticated&quot;, &quot;forbidden&quot;, &quot;unavailable&quot;} {
++&#9;for _, want := range []string{
++&#9;&#9;&quot;invalid_request&quot;, &quot;invalid_name&quot;, &quot;invalid_tenant&quot;,
++&#9;&#9;&quot;unauthenticated&quot;, &quot;forbidden&quot;, &quot;not_found&quot;, &quot;archived&quot;, &quot;unavailable&quot;,
++&#9;} {
+ &#9;&#9;if !codes[want] {
+ &#9;&#9;&#9;t.Errorf(&quot;no documented scenario produced problem code %q&quot;, want)
+ &#9;&#9;}
+@@ -190,6 +450,23 @@ func TestSessionChallengeMatchesContract(t *testing.T) {
+ &#9;}
+ }
+
++func TestGroupSessionChallengeMatchesContract(t *testing.T) {
++&#9;challenge := loadSpec(t).Components.Responses.Unauthenticated.Headers[&quot;WWW-Authenticate&quot;]
++&#9;h := newContractGroupEnv().handler(t, newFixture())
++&#9;for _, tc := range []struct{ method, target, body string }{
++&#9;&#9;{http.MethodGet, &quot;/v1/groups&quot;, &quot;&quot;},
++&#9;&#9;{http.MethodPost, &quot;/v1/groups&quot;, `{&quot;name&quot;:&quot;Platform&quot;}`},
++&#9;&#9;{http.MethodPatch, groupPath(groupA), `{&quot;name&quot;:&quot;Renamed&quot;}`},
++&#9;&#9;{http.MethodDelete, groupPath(groupA), &quot;&quot;},
++&#9;} {
++&#9;&#9;res := doBody(t, h, tc.method, tc.target, tc.body, jsonOnly)
++&#9;&#9;got := res.header.Get(&quot;WWW-Authenticate&quot;)
++&#9;&#9;if res.status != http.StatusUnauthorized || !challenge.Required || got == &quot;&quot; || got != challenge.Schema.Const {
++&#9;&#9;&#9;t.Errorf(&quot;%s %s: status %d, challenge %q, contract %+v&quot;, tc.method, tc.target, res.status, got, challenge)
++&#9;&#9;}
++&#9;}
++}
++
+ func TestNilTenantRejectedByContractAndRoute(t *testing.T) {
+ &#9;const nilID = &quot;00000000-0000-0000-0000-000000000000&quot;
+ &#9;if loadSpec(t).Components.Parameters.TenantID.Schema.Not.Const != nilID {
+@@ -200,3 +477,31 @@ func TestNilTenantRejectedByContractAndRoute(t *testing.T) {
+ &#9;&#9;t.Fatalf(&quot;nil tenant returned %d %q&quot;, res.status, res.problem.Code)
+ &#9;}
+ }
++
++func TestGroupContractRejectsNilIdentifierAndDocumentsLocation(t *testing.T) {
++&#9;const nilID = &quot;00000000-0000-0000-0000-000000000000&quot;
++&#9;s := loadSpec(t)
++&#9;if s.Components.Parameters.GroupID.Schema.Not.Const != nilID {
++&#9;&#9;t.Error(&quot;group parameter must exclude the nil UUID&quot;)
++&#9;}
++&#9;location := s.Paths[&quot;/v1/groups&quot;][&quot;post&quot;].Responses[&quot;201&quot;].Headers[&quot;Location&quot;]
++&#9;if !location.Required || location.Schema.Pattern == &quot;&quot; || !regexp.MustCompile(location.Schema.Pattern).MatchString(groupPath(groupA)) {
++&#9;&#9;t.Fatalf(&quot;Location header contract = %+v, want a required pattern matching /v1/groups/{uuid}&quot;, location)
++&#9;}
++&#9;pattern := regexp.MustCompile(location.Schema.Pattern)
++&#9;if pattern.MatchString(groupPath(&quot;not-a-uuid&quot;)) {
++&#9;&#9;t.Fatal(&quot;Location header pattern accepts a non-UUID group id&quot;)
++&#9;}
++
++&#9;f := newFixture()
++&#9;env := newContractGroupEnv()
++&#9;res := doBody(t, env.handler(t, f), http.MethodPost, &quot;/v1/groups&quot;, `{&quot;name&quot;:&quot;Platform&quot;}`, asAliceJSON)
++&#9;if res.status != http.StatusCreated || !pattern.MatchString(res.header.Get(&quot;Location&quot;)) {
++&#9;&#9;t.Fatalf(&quot;created group returned %d Location %q, want 201 matching %s&quot;, res.status, res.header.Get(&quot;Location&quot;), location.Schema.Pattern)
++&#9;}
++
++&#9;res = doBody(t, env.handler(t, newFixture()), http.MethodPatch, groupPath(nilID), `{&quot;name&quot;:&quot;Platform&quot;}`, asAliceJSON)
++&#9;if res.status != http.StatusBadRequest || res.problem.Code != &quot;invalid_tenant&quot; {
++&#9;&#9;t.Fatalf(&quot;nil group returned %d %q&quot;, res.status, res.problem.Code)
++&#9;}
++}</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/spaces/doc.go#L1">gateway/internal/spaces/doc.go:1</a><details><summary>Source changes · +10 −2</summary><pre>diff --git a/gateway/internal/spaces/doc.go b/gateway/internal/spaces/doc.go
+index 29272a0..95acc35 100644
+--- a/gateway/internal/spaces/doc.go
++++ b/gateway/internal/spaces/doc.go
+@@ -36,10 +36,18 @@
+ //     excluded by the statement, so the name of an archived group never leaves
+ //     the database. Without 0002 the answer is a 503, never a list without names.
+ //
++// With Config.GroupSync true and a policy that exposes groups, the statement
++// reads the effective_memberships view of migration 0011 instead of memberships.
++// The view keeps one row per account and tenant with the strongest active role
++// from manual memberships and non-expired synchronized memberships, and ignores
++// expired synchronized rows. Config.GroupSync false keeps the manual SQL of
++// migration 0001; the personal policy keeps it too because synchronized rights
++// never target a personal tenant.
++//
+ // The name of a personal tenant or of a hidden kind is never read. In every
+ // case only the tenants that access.Decide allows the account to view
+-// (tenant.view) are kept, with the membership and the tenant exactly as stored.
+-// A refusal drops the entry silently.
++// (tenant.view) are kept, with the effective membership and the tenant exactly
++// as stored. A refusal drops the entry silently.
+ //
+ // A removed member has no membership row, so the group, its id and its name are
+ // absent from the answer. Nothing is cached or kept between two requests.</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/spaces/groupsync_test.go#L14">gateway/internal/spaces/groupsync_test.go:14</a><details><summary>Source changes · +217 −0</summary><pre>diff --git a/gateway/internal/spaces/groupsync_test.go b/gateway/internal/spaces/groupsync_test.go
+new file mode 100644
+index 0000000..0f78579
+--- /dev/null
++++ b/gateway/internal/spaces/groupsync_test.go
+@@ -0,0 +1,217 @@
++package spaces_test
++
++import (
++&#9;&quot;net/http&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/spaces&quot;
++)
++
++func newGroupSyncTestEnv(t *testing.T) env {
++&#9;t.Helper()
++&#9;e := newEnvWith(t, migration0001, migration0002, &quot;0011_group_sync.up.sql&quot;)
++&#9;e.exec(t, `GRANT SELECT ON effective_memberships, synced_memberships TO gw_app`)
++&#9;return e
++}
++
++func newGroupSyncHandler(t *testing.T, db env, policy provision.Policy, sync bool, auth httpapi.Authenticator) http.Handler {
++&#9;t.Helper()
++&#9;h, err := spaces.New(spaces.Config{Authenticator: auth, DB: db.app, Policy: policy, GroupSync: sync})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return h
++}
++
++func TestGroupSyncListsEffectiveMembershipsOnlyWhenEnabled(t *testing.T) {
++&#9;e := newGroupSyncTestEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;bob := e.user(t, testIssuer, &quot;bob&quot;)
++&#9;carol := e.user(t, testIssuer, &quot;carol&quot;)
++&#9;alicePersonal := e.personal(t, alice, &quot;&quot;)
++&#9;bobPersonal := e.personal(t, bob, &quot;&quot;)
++&#9;carolPersonal := e.personal(t, carol, &quot;&quot;)
++&#9;group := e.group(t, alice, &quot;Sync group&quot;)
++
++&#9;e.join(t, group, bob, &quot;reader&quot;)
++&#9;e.exec(t, `INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, &#x27;admin&#x27;, now() + interval &#x27;1 hour&#x27;)`, group, bob)
++&#9;e.exec(t, `INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, &#x27;member&#x27;, now() + interval &#x27;1 hour&#x27;)`, group, carol)
++
++&#9;// With GroupSync, the strongest active manual or synchronized role wins.
++&#9;bobView := list(t, newGroupSyncHandler(t, e, provision.PolicyBoth, true, asAccount(&quot;bob&quot;)))
++&#9;wantBob := []space{
++&#9;&#9;{ID: bobPersonal, Kind: &quot;personal&quot;, Name: nil, Role: &quot;owner&quot;},
++&#9;&#9;{ID: group, Kind: &quot;group&quot;, Name: str(&quot;Sync group&quot;), Role: &quot;admin&quot;},
++&#9;}
++&#9;if !reflect.DeepEqual(bobView, wantBob) {
++&#9;&#9;t.Errorf(&quot;bob with GroupSync = %+v, want %+v&quot;, bobView, wantBob)
++&#9;}
++&#9;carolView := list(t, newGroupSyncHandler(t, e, provision.PolicyBoth, true, asAccount(&quot;carol&quot;)))
++&#9;wantCarol := []space{
++&#9;&#9;{ID: carolPersonal, Kind: &quot;personal&quot;, Name: nil, Role: &quot;owner&quot;},
++&#9;&#9;{ID: group, Kind: &quot;group&quot;, Name: str(&quot;Sync group&quot;), Role: &quot;member&quot;},
++&#9;}
++&#9;if !reflect.DeepEqual(carolView, wantCarol) {
++&#9;&#9;t.Errorf(&quot;carol with GroupSync = %+v, want %+v&quot;, carolView, wantCarol)
++&#9;}
++
++&#9;// Without GroupSync, only the manual membership is read.
++&#9;bobManual := list(t, newGroupSyncHandler(t, e, provision.PolicyBoth, false, asAccount(&quot;bob&quot;)))
++&#9;wantManual := []space{
++&#9;&#9;{ID: bobPersonal, Kind: &quot;personal&quot;, Name: nil, Role: &quot;owner&quot;},
++&#9;&#9;{ID: group, Kind: &quot;group&quot;, Name: str(&quot;Sync group&quot;), Role: &quot;reader&quot;},
++&#9;}
++&#9;if !reflect.DeepEqual(bobManual, wantManual) {
++&#9;&#9;t.Errorf(&quot;bob without GroupSync = %+v, want %+v&quot;, bobManual, wantManual)
++&#9;}
++&#9;carolManual := list(t, newGroupSyncHandler(t, e, provision.PolicyBoth, false, asAccount(&quot;carol&quot;)))
++&#9;if want := []space{{ID: carolPersonal, Kind: &quot;personal&quot;, Name: nil, Role: &quot;owner&quot;}}; !reflect.DeepEqual(carolManual, want) {
++&#9;&#9;t.Errorf(&quot;carol without GroupSync = %+v, want %+v&quot;, carolManual, want)
++&#9;}
++
++&#9;// Personal policy keeps the manual statement even with GroupSync enabled.
++&#9;alicePersonalOnly := list(t, newGroupSyncHandler(t, e, provision.PolicyPersonal, true, asAccount(&quot;alice&quot;)))
++&#9;if want := []space{{ID: alicePersonal, Kind: &quot;personal&quot;, Name: nil, Role: &quot;owner&quot;}}; !reflect.DeepEqual(alicePersonalOnly, want) {
++&#9;&#9;t.Errorf(&quot;alice personal policy with GroupSync = %+v, want %+v&quot;, alicePersonalOnly, want)
++&#9;}
++}
++
++func TestGroupSyncFollowsRemovalExpirationRoleChangeAndArchive(t *testing.T) {
++&#9;e := newGroupSyncTestEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;bob := e.user(t, testIssuer, &quot;bob&quot;)
++&#9;carol := e.user(t, testIssuer, &quot;carol&quot;)
++&#9;group := e.group(t, alice, &quot;Sync lifecycle&quot;)
++
++&#9;e.join(t, group, bob, &quot;reader&quot;)
++&#9;e.exec(t, `INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, &#x27;admin&#x27;, now() + interval &#x27;1 hour&#x27;)`, group, bob)
++&#9;e.exec(t, `INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, &#x27;admin&#x27;, now() + interval &#x27;1 hour&#x27;)`, group, carol)
++
++&#9;h := newGroupSyncHandler(t, e, provision.PolicyGroups, true, asAccount(&quot;bob&quot;))
++&#9;roleOf := func(subject, id string) (string, bool) {
++&#9;&#9;t.Helper()
++&#9;&#9;rec := do(newGroupSyncHandler(t, e, provision.PolicyGroups, true, asAccount(subject)), http.MethodGet, spaces.Pattern)
++&#9;&#9;for _, s := range decode(t, rec) {
++&#9;&#9;&#9;if s.ID == id {
++&#9;&#9;&#9;&#9;return s.Role, true
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;return &quot;&quot;, false
++&#9;}
++
++&#9;if role, ok := roleOf(&quot;bob&quot;, group); !ok || role != &quot;admin&quot; {
++&#9;&#9;t.Fatalf(&quot;initial synced role = %q, %v; want admin&quot;, role, ok)
++&#9;}
++
++&#9;e.exec(t, `UPDATE synced_memberships SET role = &#x27;member&#x27; WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, group, bob)
++&#9;if role, ok := roleOf(&quot;bob&quot;, group); !ok || role != &quot;member&quot; {
++&#9;&#9;t.Fatalf(&quot;changed synced role = %q, %v; want member&quot;, role, ok)
++&#9;}
++
++&#9;// Removing the synchronized row falls back to the distinct manual grant.
++&#9;e.exec(t, `DELETE FROM synced_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, group, bob)
++&#9;if role, ok := roleOf(&quot;bob&quot;, group); !ok || role != &quot;reader&quot; {
++&#9;&#9;t.Fatalf(&quot;manual fallback after removal = %q, %v; want reader&quot;, role, ok)
++&#9;}
++
++&#9;// A synchronized-only account loses both the id and the group name.
++&#9;e.exec(t, `DELETE FROM synced_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, group, carol)
++&#9;rec := do(newGroupSyncHandler(t, e, provision.PolicyGroups, true, asAccount(&quot;carol&quot;)), http.MethodGet, spaces.Pattern)
++&#9;if got := decode(t, rec); len(got) != 0 {
++&#9;&#9;t.Fatalf(&quot;carol after synchronized removal = %+v, want empty&quot;, got)
++&#9;}
++&#9;if strings.Contains(rec.Body.String(), &quot;Sync lifecycle&quot;) {
++&#9;&#9;t.Errorf(&quot;removed synchronized member leaked the group name: %s&quot;, rec.Body)
++&#9;}
++
++&#9;// Expiration behaves strictly: the manual role remains, a synchronized-only
++&#9;// account is refused, and no name is served.
++&#9;e.exec(t, `INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, &#x27;admin&#x27;, now() - interval &#x27;1 second&#x27;)`, group, carol)
++&#9;e.exec(t, `INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, &#x27;admin&#x27;, now() - interval &#x27;1 second&#x27;)`, group, bob)
++&#9;if role, ok := roleOf(&quot;bob&quot;, group); !ok || role != &quot;reader&quot; {
++&#9;&#9;t.Fatalf(&quot;manual fallback after expiration = %q, %v; want reader&quot;, role, ok)
++&#9;}
++&#9;rec = do(newGroupSyncHandler(t, e, provision.PolicyGroups, true, asAccount(&quot;carol&quot;)), http.MethodGet, spaces.Pattern)
++&#9;if got := decode(t, rec); len(got) != 0 {
++&#9;&#9;t.Fatalf(&quot;carol after expiration = %+v, want empty&quot;, got)
++&#9;}
++&#9;if strings.Contains(rec.Body.String(), &quot;Sync lifecycle&quot;) {
++&#9;&#9;t.Errorf(&quot;expired synchronized grant leaked the group name: %s&quot;, rec.Body)
++&#9;}
++
++&#9;// Archiving hides the group even when synchronized rights are active.
++&#9;e.exec(t, `UPDATE synced_memberships SET expires_at = now() + interval &#x27;1 hour&#x27;
++&#9;&#9;WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, group, bob)
++&#9;e.archive(t, group)
++&#9;rec = do(h, http.MethodGet, spaces.Pattern)
++&#9;if got := decode(t, rec); len(got) != 0 {
++&#9;&#9;t.Fatalf(&quot;archived group listed with GroupSync = %+v, want empty&quot;, got)
++&#9;}
++&#9;if strings.Contains(rec.Body.String(), &quot;Sync lifecycle&quot;) {
++&#9;&#9;t.Errorf(&quot;archived synchronized group leaked its name: %s&quot;, rec.Body)
++&#9;}
++&#9;e.unarchive(t, group)
++&#9;if role, ok := roleOf(&quot;bob&quot;, group); !ok || role != &quot;admin&quot; {
++&#9;&#9;t.Fatalf(&quot;restored synchronized group = %q, %v; want admin&quot;, role, ok)
++&#9;}
++}
++
++func TestGroupSyncFailsClosedOnMalformedRolesAndMissingMigration(t *testing.T) {
++&#9;e := newGroupSyncTestEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;bob := e.user(t, testIssuer, &quot;bob&quot;)
++&#9;carol := e.user(t, testIssuer, &quot;carol&quot;)
++&#9;group := e.group(t, alice, &quot;Malformed roles&quot;)
++&#9;e.join(t, group, bob, &quot;reader&quot;)
++
++&#9;// Corrupt the schema constraints in the test database to feed roles the
++&#9;// real constraints refuse, and prove that only valid active roles count.
++&#9;e.exec(t, `ALTER TABLE synced_memberships DROP CONSTRAINT synced_memberships_role_check`)
++&#9;e.exec(t, `ALTER TABLE memberships DROP CONSTRAINT memberships_role_check`)
++&#9;e.exec(t, `INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, &#x27;superuser&#x27;, now() + interval &#x27;1 hour&#x27;)`, group, bob)
++&#9;e.exec(t, `INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, &#x27;owner&#x27;, now() + interval &#x27;1 hour&#x27;)`, group, carol)
++&#9;e.join(t, group, carol, &quot;root&quot;)
++
++&#9;for _, who := range []string{&quot;bob&quot;, &quot;carol&quot;} {
++&#9;&#9;rec := do(newGroupSyncHandler(t, e, provision.PolicyGroups, true, asAccount(who)), http.MethodGet, spaces.Pattern)
++&#9;&#9;if who == &quot;bob&quot; {
++&#9;&#9;&#9;if got, want := decode(t, rec), []space{{ID: group, Kind: &quot;group&quot;, Name: str(&quot;Malformed roles&quot;), Role: &quot;reader&quot;}}; !reflect.DeepEqual(got, want) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;bob with malformed synchronized role = %+v, want valid manual fallback %+v&quot;, got, want)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;if got := decode(t, rec); len(got) != 0 {
++&#9;&#9;&#9;t.Errorf(&quot;carol with malformed roles = %+v, want empty&quot;, got)
++&#9;&#9;}
++&#9;}
++
++&#9;// A deployment that enables GroupSync without migration 0011 gets a 503,
++&#9;// never a silent fallback to manual memberships.
++&#9;manual := newEnv(t)
++&#9;manualUser := manual.user(t, testIssuer, &quot;alice&quot;)
++&#9;manual.group(t, manualUser, &quot;No view&quot;)
++&#9;rec := do(newGroupSyncHandler(t, manual, provision.PolicyGroups, true, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern)
++&#9;wantProblem(t, rec, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++
++&#9;// The personal policy still runs on a database that stops at 0001 even when
++&#9;// GroupSync is enabled: synchronized grants never target personal spaces.
++&#9;old := newEnvWith(t, migration0001)
++&#9;oldUser := old.user(t, testIssuer, &quot;alice&quot;)
++&#9;personal := old.personal(t, oldUser, &quot;&quot;)
++&#9;rec = do(newGroupSyncHandler(t, old, provision.PolicyPersonal, true, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern)
++&#9;if got, want := decode(t, rec), []space{{ID: personal, Kind: &quot;personal&quot;, Name: nil, Role: &quot;owner&quot;}}; !reflect.DeepEqual(got, want) {
++&#9;&#9;t.Errorf(&quot;personal policy on 0001 with GroupSync = %+v, want %+v&quot;, got, want)
++&#9;}
++}</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/spaces/spaces.go#L60">gateway/internal/spaces/spaces.go:60</a><details><summary>Source changes · +24 −1</summary><pre>diff --git a/gateway/internal/spaces/spaces.go b/gateway/internal/spaces/spaces.go
+index 66c983c..66c7aee 100644
+--- a/gateway/internal/spaces/spaces.go
++++ b/gateway/internal/spaces/spaces.go
+@@ -34,7 +34,12 @@ type Config struct {
+ &#9;// external references, tenants and memberships. The caller owns its lifetime.
+ &#9;DB *sql.DB
+ &#9;// Policy is provision.ParsePolicy of the deployment setting.
+-&#9;Policy        provision.Policy
++&#9;Policy provision.Policy
++&#9;// GroupSync, when true and Policy exposes groups (groups or both), reads
++&#9;// the effective_memberships view of migration 0011 (manual and active
++&#9;// synchronized grants) instead of memberships alone. The personal policy
++&#9;// keeps the manual statement of migration 0001.
++&#9;GroupSync     bool
+ &#9;GroupCreators groups.CreationAuthorizer
+ }
+
+@@ -71,6 +76,9 @@ func New(cfg Config) (*Handler, error) {
+ &#9;&#9;h.creators = cfg.GroupCreators
+ &#9;&#9;personal := cfg.Policy == provision.PolicyBoth
+ &#9;&#9;h.query = listSpaces
++&#9;&#9;if cfg.GroupSync {
++&#9;&#9;&#9;h.query = listSpacesEffective
++&#9;&#9;}
+ &#9;&#9;h.args = func(id httpapi.Identity) []any { return []any{id.Issuer, id.Subject, personal} }
+ &#9;}
+ &#9;return h, nil
+@@ -102,6 +110,21 @@ WHERE r.issuer = $1 AND r.subject = $2
+   AND t.archived_at IS NULL
+   AND (t.kind = &#x27;group&#x27; OR (t.kind = &#x27;personal&#x27; AND $3::boolean))`
+
++// listSpacesEffective is listSpaces for a deployment that enables group
++// synchronization. The effective_memberships view of migration 0011 combines
++// manual memberships with active synchronized grants, keeps the strongest role
++// and ignores expired rows. It exposes only (tenant_id, user_id, role), so the
++// archived and name rules remain those of tenants.
++const listSpacesEffective = `
++SELECT r.user_id::text, t.id::text, t.kind, COALESCE(t.personal_owner_user_id::text, &#x27;&#x27;),
++       CASE WHEN t.kind = &#x27;group&#x27; THEN t.name END, m.role
++FROM external_references r
++JOIN effective_memberships m ON m.user_id = r.user_id
++JOIN tenants t ON t.id = m.tenant_id
++WHERE r.issuer = $1 AND r.subject = $2
++  AND t.archived_at IS NULL
++  AND (t.kind = &#x27;group&#x27; OR (t.kind = &#x27;personal&#x27; AND $3::boolean))`
++
+ // listPersonalSpaces is the statement of the personal policy. A deployment that
+ // only exposes personal spaces may run on migration 0001 alone, so it reads
+ // neither tenants.name nor tenants.archived_at. Neither is needed: the label of</pre></details></section>
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/tenantscope/cache.go#L52">gateway/internal/tenantscope/cache.go:52</a><details><summary>Source changes · +3 −2</summary><pre>diff --git a/gateway/internal/tenantscope/cache.go b/gateway/internal/tenantscope/cache.go
+index cc23c8a..43d763b 100644
+--- a/gateway/internal/tenantscope/cache.go
++++ b/gateway/internal/tenantscope/cache.go
+@@ -13,8 +13,9 @@ type cacheKey struct {
+ &#9;tenant tenant.ID
+ &#9;actor  access.UserID
+ &#9;// epoch is the rights the account held in the tenant when the entry was
+-&#9;// stored (Scope.epoch): its membership row and the archived state. An entry
+-&#9;// is reachable only by a scope of the same epoch.
++&#9;// stored (Scope.epoch): its membership row (manual only, or manual and
++&#9;// synchronized with GroupSync) and the archived state. An entry is reachable
++&#9;// only by a scope of the same epoch.
+ &#9;epoch string
+ &#9;key   string
+ }</pre></details></section>
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/tenantscope/groupsync_test.go#L16">gateway/internal/tenantscope/groupsync_test.go:16</a><details><summary>Source changes · +367 −0</summary><pre>diff --git a/gateway/internal/tenantscope/groupsync_test.go b/gateway/internal/tenantscope/groupsync_test.go
+new file mode 100644
+index 0000000..14f0424
+--- /dev/null
++++ b/gateway/internal/tenantscope/groupsync_test.go
+@@ -0,0 +1,367 @@
++package tenantscope_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenantscope&quot;
++)
++
++func newGroupSyncTestScoper(t *testing.T, e env, policy provision.Policy, archive tenantscope.ArchiveCheck) *tenantscope.Scoper {
++&#9;t.Helper()
++&#9;key := make([]byte, 32)
++&#9;if _, err := rand.Read(key); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;s, err := tenantscope.New(tenantscope.Config{
++&#9;&#9;DB:        e.app,
++&#9;&#9;Policy:    policy,
++&#9;&#9;GroupSync: true,
++&#9;&#9;Archive:   archive,
++&#9;&#9;CursorKey: key,
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return s
++}
++
++func seedGroupSyncMembership(t *testing.T, e env, tid tenant.ID, u access.UserID, role string, expires time.Time) {
++&#9;t.Helper()
++&#9;if _, err := e.admin.Exec(`
++&#9;&#9;INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;VALUES ($1::uuid, $2::uuid, $3, $4::timestamptz)
++&#9;&#9;ON CONFLICT (tenant_id, user_id) DO UPDATE
++&#9;&#9;SET role = EXCLUDED.role, expires_at = EXCLUDED.expires_at`,
++&#9;&#9;tid.String(), u.String(), role, expires.UTC()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func scopeRole(t *testing.T, sc *tenantscope.Scoper, who string, tid tenant.ID) (access.Role, error) {
++&#9;t.Helper()
++&#9;var got access.Role
++&#9;err := sc.Run(context.Background(), request(ident(who), tid, access.ActionTenantView), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;got = s.Role()
++&#9;&#9;return nil
++&#9;})
++&#9;return got, err
++}
++
++func TestGroupSyncAdmitsSynchronizedRolesAndKeepsManualOnlyWhenDisabled(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;carol, dave := e.user(t, &quot;carol&quot;), e.user(t, &quot;dave&quot;)
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleReader)
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleAdmin), time.Now().Add(time.Hour))
++&#9;seedGroupSyncMembership(t, e, tid, carol, string(access.RoleMember), time.Now().Add(time.Hour))
++&#9;seedGroupSyncMembership(t, e, tid, dave, string(access.RoleReader), time.Now().Add(time.Hour))
++
++&#9;ctx := context.Background()
++&#9;synced := newGroupSyncTestScoper(t, e, provision.PolicyGroups, tenantscope.GroupArchive)
++&#9;manual := newScoper(t, e, provision.PolicyGroups, tenantscope.GroupArchive)
++
++&#9;// Bob has manual reader and synchronized admin: with GroupSync the
++&#9;// effective role is admin, without it the manual role stays reader.
++&#9;if role, err := scopeRole(t, synced, &quot;bob&quot;, tid); err != nil || role != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;bob with GroupSync role = %q, %v; want admin&quot;, role, err)
++&#9;}
++&#9;if role, err := scopeRole(t, manual, &quot;bob&quot;, tid); err != nil || role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;bob without GroupSync role = %q, %v; want reader&quot;, role, err)
++&#9;}
++&#9;if err := synced.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionTenantRename), noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;synchronized admin rename refused: %v&quot;, err)
++&#9;}
++&#9;wantRefusal(t, manual.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionTenantRename), noop), access.ReasonRoleNotPermitted)
++
++&#9;// Synchronized member may write sessions but may not manage the tenant;
++&#9;// synchronized reader may only view. Manual mode does not see them at all.
++&#9;if role, err := scopeRole(t, synced, &quot;carol&quot;, tid); err != nil || role != access.RoleMember {
++&#9;&#9;t.Fatalf(&quot;carol role = %q, %v; want member&quot;, role, err)
++&#9;}
++&#9;if err := synced.Run(ctx, request(ident(&quot;carol&quot;), tid, access.ActionSessionCreate), noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;synchronized member create refused: %v&quot;, err)
++&#9;}
++&#9;wantRefusal(t, synced.Run(ctx, request(ident(&quot;carol&quot;), tid, access.ActionTenantRename), noop), access.ReasonRoleNotPermitted)
++&#9;wantRefusal(t, scopeErr(manual, ident(&quot;carol&quot;), tid, access.ActionTenantView), access.ReasonNotMember)
++&#9;wantRefusal(t, scopeErr(manual, ident(&quot;dave&quot;), tid, access.ActionTenantView), access.ReasonNotMember)
++
++&#9;if role, err := scopeRole(t, synced, &quot;dave&quot;, tid); err != nil || role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;dave role = %q, %v; want reader&quot;, role, err)
++&#9;}
++&#9;wantRefusal(t, synced.Run(ctx, request(ident(&quot;dave&quot;), tid, access.ActionSessionCreate), noop), access.ReasonRoleNotPermitted)
++
++&#9;// Personal policy still uses manual SQL when GroupSync is enabled.
++&#9;personal := e.personal(t, alice)
++&#9;personalScoper := newGroupSyncTestScoper(t, e, provision.PolicyPersonal, tenantscope.GroupArchive)
++&#9;if role, err := scopeRole(t, personalScoper, &quot;alice&quot;, personal); err != nil || role != access.RoleOwner {
++&#9;&#9;t.Fatalf(&quot;personal owner with GroupSync role = %q, %v; want owner&quot;, role, err)
++&#9;}
++}
++
++func scopeErr(sc *tenantscope.Scoper, id httpapi.Identity, tid tenant.ID, action access.Action) error {
++&#9;return sc.Run(context.Background(), request(id, tid, action), noop)
++}
++
++func TestGroupSyncRemovalExpirationRoleChangeAndUnknownRoles(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;carol, eve := e.user(t, &quot;carol&quot;), e.user(t, &quot;eve&quot;)
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleReader)
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleAdmin), time.Now().Add(time.Hour))
++&#9;seedGroupSyncMembership(t, e, tid, carol, string(access.RoleAdmin), time.Now().Add(time.Hour))
++
++&#9;sc := newGroupSyncTestScoper(t, e, provision.PolicyGroups, tenantscope.GroupArchive)
++&#9;ctx := context.Background()
++
++&#9;if role, err := scopeRole(t, sc, &quot;bob&quot;, tid); err != nil || role != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;initial bob role = %q, %v; want admin&quot;, role, err)
++&#9;}
++
++&#9;// Synchronized role change is seen on the next request.
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleMember), time.Now().Add(time.Hour))
++&#9;if role, err := scopeRole(t, sc, &quot;bob&quot;, tid); err != nil || role != access.RoleMember {
++&#9;&#9;t.Fatalf(&quot;after role change bob role = %q, %v; want member&quot;, role, err)
++&#9;}
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionTenantRename), noop), access.ReasonRoleNotPermitted)
++&#9;if err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionSessionCreate), noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;synchronized member create refused: %v&quot;, err)
++&#9;}
++
++&#9;// Removal of the synchronized row keeps the distinct manual reader right.
++&#9;if _, err := e.admin.Exec(`DELETE FROM synced_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tid.String(), bob.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if role, err := scopeRole(t, sc, &quot;bob&quot;, tid); err != nil || role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;manual fallback role = %q, %v; want reader&quot;, role, err)
++&#9;}
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionSessionCreate), noop), access.ReasonRoleNotPermitted)
++
++&#9;// Removing a synchronized-only member revokes access entirely.
++&#9;if _, err := e.admin.Exec(`DELETE FROM synced_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tid.String(), carol.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;wantRefusal(t, scopeErr(sc, ident(&quot;carol&quot;), tid, access.ActionTenantView), access.ReasonNotMember)
++
++&#9;// Expiration falls back to the manual role, and expires a synchronized-only
++&#9;// account without leaving access behind.
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleAdmin), time.Now().Add(-time.Second))
++&#9;seedGroupSyncMembership(t, e, tid, carol, string(access.RoleAdmin), time.Now().Add(-time.Second))
++&#9;if role, err := scopeRole(t, sc, &quot;bob&quot;, tid); err != nil || role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;expired manual fallback role = %q, %v; want reader&quot;, role, err)
++&#9;}
++&#9;wantRefusal(t, scopeErr(sc, ident(&quot;carol&quot;), tid, access.ActionTenantView), access.ReasonNotMember)
++
++&#9;// Malformed roles are ignored by the view and never grant a right. The test
++&#9;// drops the real constraints only to fabricate corrupt rows.
++&#9;if _, err := e.admin.Exec(`ALTER TABLE synced_memberships DROP CONSTRAINT synced_memberships_role_check`); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := e.admin.Exec(`ALTER TABLE memberships DROP CONSTRAINT memberships_role_check`); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;seedGroupSyncMembership(t, e, tid, bob, &quot;superuser&quot;, time.Now().Add(time.Hour))
++&#9;if role, err := scopeRole(t, sc, &quot;bob&quot;, tid); err != nil || role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;malformed synced role granted role = %q, %v; want manual reader&quot;, role, err)
++&#9;}
++&#9;seedGroupSyncMembership(t, e, tid, carol, &quot;owner&quot;, time.Now().Add(time.Hour))
++&#9;wantRefusal(t, scopeErr(sc, ident(&quot;carol&quot;), tid, access.ActionTenantView), access.ReasonNotMember)
++&#9;seedGroupSyncMembership(t, e, tid, carol, &quot;superuser&quot;, time.Now().Add(time.Hour))
++&#9;wantRefusal(t, scopeErr(sc, ident(&quot;carol&quot;), tid, access.ActionTenantView), access.ReasonNotMember)
++&#9;if _, err := e.admin.Exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, &#x27;root&#x27;)`,
++&#9;&#9;tid.String(), eve.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;wantRefusal(t, scopeErr(sc, ident(&quot;eve&quot;), tid, access.ActionTenantView), access.ReasonNotMember)
++}
++
++func TestGroupSyncRespectsArchiveAndRereadsAfterLock(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;tid := e.group(t, alice)
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleAdmin), time.Now().Add(time.Hour))
++&#9;sc := newGroupSyncTestScoper(t, e, provision.PolicyGroups, tenantscope.GroupArchive)
++&#9;ctx := context.Background()
++
++&#9;// Archived groups stay viewable but every mutating action is refused.
++&#9;e.archive(t, tid)
++&#9;if role, err := scopeRole(t, sc, &quot;bob&quot;, tid); err != nil || role != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;archived synchronized admin role = %q, %v; want admin&quot;, role, err)
++&#9;}
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionTenantRename), noop), access.ReasonTenantArchived)
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionAgentList), noop), access.ReasonTenantArchived)
++&#9;e.unarchive(t, tid)
++&#9;if err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionTenantRename), noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;restored synchronized admin rename refused: %v&quot;, err)
++&#9;}
++
++&#9;// A synchronized change committed while waiting for the archive lock is
++&#9;// observed by the second read, exactly as for manual memberships.
++&#9;t.Run(&quot;removal during archive lock&quot;, func(t *testing.T) {
++&#9;&#9;sc := newGroupSyncTestScoper(t, e, provision.PolicyGroups, func(ctx context.Context, q tenantscope.Querier, id tenant.ID) (bool, error) {
++&#9;&#9;&#9;if _, err := e.admin.ExecContext(ctx, `DELETE FROM synced_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tid.String(), bob.String()); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return tenantscope.GroupArchive(ctx, q, id)
++&#9;&#9;})
++&#9;&#9;called := false
++&#9;&#9;err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionAgentList), func(context.Context, *tenantscope.Scope) error {
++&#9;&#9;&#9;called = true
++&#9;&#9;&#9;return nil
++&#9;&#9;})
++&#9;&#9;wantRefusal(t, err, access.ReasonNotMember)
++&#9;&#9;if called {
++&#9;&#9;&#9;t.Fatal(&quot;removed synchronized member ran in the tenant&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;// Expiry observed by the second read also refuses the request.
++&#9;t.Run(&quot;expiration during archive lock&quot;, func(t *testing.T) {
++&#9;&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleAdmin), time.Now().Add(time.Hour))
++&#9;&#9;sc := newGroupSyncTestScoper(t, e, provision.PolicyGroups, func(ctx context.Context, q tenantscope.Querier, id tenant.ID) (bool, error) {
++&#9;&#9;&#9;if _, err := e.admin.ExecContext(ctx, `UPDATE synced_memberships SET expires_at = now() - interval &#x27;1 second&#x27;
++&#9;&#9;&#9;&#9;WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tid.String(), bob.String()); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return tenantscope.GroupArchive(ctx, q, id)
++&#9;&#9;})
++&#9;&#9;called := false
++&#9;&#9;err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionAgentList), func(context.Context, *tenantscope.Scope) error {
++&#9;&#9;&#9;called = true
++&#9;&#9;&#9;return nil
++&#9;&#9;})
++&#9;&#9;wantRefusal(t, err, access.ReasonNotMember)
++&#9;&#9;if called {
++&#9;&#9;&#9;t.Fatal(&quot;expired synchronized member ran in the tenant&quot;)
++&#9;&#9;}
++&#9;})
++}
++
++func TestGroupSyncCacheVersionTracksManualAndSynchronizedRights(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleReader)
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleAdmin), time.Now().Add(time.Hour))
++&#9;sc := newGroupSyncTestScoper(t, e, provision.PolicyGroups, tenantscope.GroupArchive)
++&#9;ctx := context.Background()
++&#9;cache, err := tenantscope.NewCache[string](8)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;read := func() (string, bool) {
++&#9;&#9;t.Helper()
++&#9;&#9;var value string
++&#9;&#9;var ok bool
++&#9;&#9;if err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionSessionList), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;value, ok = cache.Get(s, &quot;view&quot;)
++&#9;&#9;&#9;return nil
++&#9;&#9;}); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;read cache: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;return value, ok
++&#9;}
++&#9;fill := func(value string) {
++&#9;&#9;t.Helper()
++&#9;&#9;if err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionSessionList), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;cache.Set(s, &quot;view&quot;, value)
++&#9;&#9;&#9;return nil
++&#9;&#9;}); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;fill cache: %v&quot;, err)
++&#9;&#9;}
++&#9;}
++&#9;wantMiss := func(step string) {
++&#9;&#9;t.Helper()
++&#9;&#9;if value, ok := read(); ok {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: served %q built under earlier rights&quot;, step, value)
++&#9;&#9;}
++&#9;}
++
++&#9;fill(&quot;synced admin&quot;)
++&#9;if value, ok := read(); !ok || value != &quot;synced admin&quot; {
++&#9;&#9;t.Fatalf(&quot;entry lost while rights were unchanged: %q, %v&quot;, value, ok)
++&#9;}
++
++&#9;// A manual membership change is part of the version even while the
++&#9;// synchronized role still dominates the effective role.
++&#9;e.setRole(t, tid, bob, access.RoleMember)
++&#9;wantMiss(&quot;manual role changed&quot;)
++&#9;fill(&quot;manual member with synced admin&quot;)
++
++&#9;// A synchronized role change is part of the version too.
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleMember), time.Now().Add(time.Hour))
++&#9;wantMiss(&quot;synchronized role changed&quot;)
++&#9;fill(&quot;synced member&quot;)
++
++&#9;// Removal of the synchronized grant and readmission both produce a miss;
++&#9;// the manual fallback is used while absent.
++&#9;if _, err := e.admin.Exec(`DELETE FROM synced_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tid.String(), bob.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;wantMiss(&quot;synchronized grant removed&quot;)
++&#9;fill(&quot;manual member only&quot;)
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleAdmin), time.Now().Add(2*time.Hour))
++&#9;wantMiss(&quot;synchronized grant readmitted&quot;)
++&#9;fill(&quot;synced admin again&quot;)
++
++&#9;// Expiration with manual fallback produces a miss, not the old entry.
++&#9;seedGroupSyncMembership(t, e, tid, bob, string(access.RoleAdmin), time.Now().Add(-time.Second))
++&#9;wantMiss(&quot;synchronized grant expired&quot;)
++&#9;fill(&quot;expired to manual reader&quot;)
++
++&#9;// The archived state is part of the same version.
++&#9;action := access.ActionTenantView
++&#9;archiveRead := func() (string, bool) {
++&#9;&#9;t.Helper()
++&#9;&#9;var value string
++&#9;&#9;var ok bool
++&#9;&#9;if err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, action), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;value, ok = cache.Get(s, &quot;archive&quot;)
++&#9;&#9;&#9;return nil
++&#9;&#9;}); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return value, ok
++&#9;}
++&#9;if err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, action), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;cache.Set(s, &quot;archive&quot;, &quot;active&quot;)
++&#9;&#9;return nil
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;e.archive(t, tid)
++&#9;if value, ok := archiveRead(); ok {
++&#9;&#9;t.Fatalf(&quot;archived group served %q from active state&quot;, value)
++&#9;}
++&#9;if err := sc.Run(ctx, request(ident(&quot;bob&quot;), tid, action), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;cache.Set(s, &quot;archive&quot;, &quot;archived&quot;)
++&#9;&#9;return nil
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;e.unarchive(t, tid)
++&#9;if value, ok := archiveRead(); ok {
++&#9;&#9;t.Fatalf(&quot;restored group served %q from archived state&quot;, value)
++&#9;}
++
++&#9;// A synchronized-only user whose grant expires is refused outright; no
++&#9;// cached value is reachable without an admitted scope.
++&#9;carol := e.user(t, &quot;carol&quot;)
++&#9;seedGroupSyncMembership(t, e, tid, carol, string(access.RoleAdmin), time.Now().Add(time.Hour))
++&#9;if err := sc.Run(ctx, request(ident(&quot;carol&quot;), tid, action), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;cache.Set(s, &quot;view&quot;, &quot;carol&quot;)
++&#9;&#9;return nil
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;seedGroupSyncMembership(t, e, tid, carol, string(access.RoleAdmin), time.Now().Add(-time.Second))
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;carol&quot;), tid, action), noop), access.ReasonNotMember)
++}</pre></details></section>
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/tenantscope/pg_test.go#L45">gateway/internal/tenantscope/pg_test.go:45</a><details><summary>Source changes · +6 −3</summary><pre>diff --git a/gateway/internal/tenantscope/pg_test.go b/gateway/internal/tenantscope/pg_test.go
+index 839eff9..7a31365 100644
+--- a/gateway/internal/tenantscope/pg_test.go
++++ b/gateway/internal/tenantscope/pg_test.go
+@@ -26,12 +26,14 @@ import (
+ //&#9;POSTGRES_IMAGE              image to run (default postgres:18-alpine)
+ //&#9;TENANTSCOPE_PG_REQUIRED=1   fail instead of skipping when Docker is missing
+
+-// The real migrations, applied in order: 0001 (identity and tenancy) and 0002
+-// (group lifecycle: tenants.archived_at). The tests never write their own copy
+-// of either.
++// The real migrations, applied in order: 0001 (identity and tenancy), 0002
++// (group lifecycle: tenants.archived_at) and 0011 (synchronized memberships and
++// the effective_memberships view). The tests never write their own copy of any
++// of them.
+ var migrationPaths = []string{
+ &#9;&quot;../../migrations/sql/0001_identity_tenancy.up.sql&quot;,
+ &#9;&quot;../../migrations/sql/0002_groups.up.sql&quot;,
++&#9;&quot;../../migrations/sql/0011_group_sync.up.sql&quot;,
+ }
+
+ // fixtureSchema stands for the tables of a resource owner (sessions, notes...)
+@@ -64,6 +66,7 @@ CREATE POLICY tenant_isolation ON note_items
+     USING (tenant_id = NULLIF(current_setting(&#x27;gateway.tenant_id&#x27;, true), &#x27;&#x27;)::uuid)
+     WITH CHECK (tenant_id = NULLIF(current_setting(&#x27;gateway.tenant_id&#x27;, true), &#x27;&#x27;)::uuid);
+ GRANT SELECT ON users, external_references, tenants, memberships TO gw_app;
++GRANT SELECT ON synced_memberships, effective_memberships TO gw_app;
+ -- Locking the tenant row (SELECT ... FOR SHARE, see GroupArchive) needs the
+ -- UPDATE privilege on one column. The gateway role already archives groups, so
+ -- the least it can be given for the check is the archived_at column.</pre></details></section>
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f833d76c122ea34ea687db4f6c41c025b9186d84/gateway/internal/tenantscope/scope.go#L40">gateway/internal/tenantscope/scope.go:40</a><details><summary>Source changes · +37 −4</summary><pre>diff --git a/gateway/internal/tenantscope/scope.go b/gateway/internal/tenantscope/scope.go
+index 481fc7c..1e25727 100644
+--- a/gateway/internal/tenantscope/scope.go
++++ b/gateway/internal/tenantscope/scope.go
+@@ -68,6 +68,12 @@ type Config struct {
+ &#9;DB *sql.DB
+ &#9;// Policy is provision.ParsePolicy of the deployment setting.
+ &#9;Policy provision.Policy
++&#9;// GroupSync, when true and Policy exposes groups (groups or both), reads
++&#9;// the effective_memberships view of migration 0011 instead of memberships.
++&#9;// The role is then the strongest active manual or synchronized role, and
++&#9;// the cache version includes both row versions. The personal policy keeps
++&#9;// the manual statement of migration 0001.
++&#9;GroupSync bool
+ &#9;// Archive is the archive source of issue #8.
+ &#9;Archive ArchiveCheck
+ &#9;// CursorKey signs pagination cursors, at least 32 random bytes.
+@@ -81,6 +87,7 @@ type Scoper struct {
+ &#9;policy  provision.Policy
+ &#9;archive ArchiveCheck
+ &#9;key     []byte
++&#9;facts   string
+ }
+
+ // New validates cfg. An incomplete configuration is an error: nothing falls
+@@ -98,7 +105,11 @@ func New(cfg Config) (*Scoper, error) {
+ &#9;if len(cfg.CursorKey) &lt; minKeyLen {
+ &#9;&#9;return nil, fmt.Errorf(&quot;tenantscope: cursor key must be at least %d bytes&quot;, minKeyLen)
+ &#9;}
+-&#9;return &amp;Scoper{db: cfg.DB, policy: cfg.Policy, archive: cfg.Archive, key: append([]byte(nil), cfg.CursorKey...)}, nil
++&#9;facts := loadFacts
++&#9;if cfg.GroupSync &amp;&amp; (cfg.Policy == provision.PolicyGroups || cfg.Policy == provision.PolicyBoth) {
++&#9;&#9;facts = loadFactsEffective
++&#9;}
++&#9;return &amp;Scoper{db: cfg.DB, policy: cfg.Policy, archive: cfg.Archive, key: append([]byte(nil), cfg.CursorKey...), facts: facts}, nil
+ }
+
+ // Request describes one operation on one tenant. Every field comes from the
+@@ -145,6 +156,27 @@ JOIN tenants t ON t.id = $3::uuid
+ LEFT JOIN memberships m ON m.tenant_id = t.id AND m.user_id = r.user_id
+ WHERE r.issuer = $1 AND r.subject = $2`
+
++// loadFactsEffective is loadFacts for a deployment that enables group
++// synchronization. The effective role comes from effective_memberships
++// (migration 0011), which combines manual memberships with active synchronized
++// grants of group tenants, keeps the strongest role and ignores expired or
++// malformed synchronized rows. The last column is the cache version: it carries
++// the manual row version and the synchronized row version, including its expiry,
++// in addition to the effective role kept separately by admitted.epoch. A change
++// of either right therefore produces a different epoch, and expiration drops or
++// lowers the effective role without serving a value built under the old one.
++const loadFactsEffective = `
++SELECT r.user_id::text, t.kind, COALESCE(t.personal_owner_user_id::text, &#x27;&#x27;), COALESCE(e.role, &#x27;&#x27;),
++       COALESCE(m.xmin::text, &#x27;&#x27;) || &#x27;/&#x27; || COALESCE(m.role, &#x27;&#x27;) || &#x27;/&#x27; || COALESCE(m.created_at::text, &#x27;&#x27;) || &#x27;|&#x27; ||
++       COALESCE(s.xmin::text, &#x27;&#x27;) || &#x27;/&#x27; || COALESCE(s.role, &#x27;&#x27;) || &#x27;/&#x27; || COALESCE(s.created_at::text, &#x27;&#x27;) || &#x27;/&#x27; || COALESCE(s.expires_at::text, &#x27;&#x27;) || &#x27;|&#x27; ||
++       COALESCE(e.role, &#x27;&#x27;)
++FROM external_references r
++JOIN tenants t ON t.id = $3::uuid
++LEFT JOIN effective_memberships e ON e.tenant_id = t.id AND e.user_id = r.user_id
++LEFT JOIN memberships m ON m.tenant_id = t.id AND m.user_id = r.user_id
++LEFT JOIN synced_memberships s ON s.tenant_id = t.id AND s.user_id = r.user_id
++WHERE r.issuer = $1 AND r.subject = $2`
++
+ // Run executes fn in the scope of req. fn is not called unless the request is
+ // allowed. The transaction commits if fn returns nil; any error from fn is
+ // returned as is, after a rollback. The Scope and every cursor opened from it
+@@ -210,7 +242,8 @@ type admitted struct {
+ &#9;actor access.UserID
+ &#9;role  access.Role
+ &#9;// epoch identifies the rights the account holds in the tenant: its
+-&#9;// membership row and the archived state of the group, as read now.
++&#9;// membership row (manual only, or manual and synchronized with
++&#9;// GroupSync) and the archived state of the group, as read now.
+ &#9;epoch string
+ }
+
+@@ -221,7 +254,7 @@ type admitted struct {
+ // consulted for it.
+ func (s *Scoper) admit(ctx context.Context, q Querier, req Request) (admitted, error) {
+ &#9;var user, kind, owner, role, row string
+-&#9;err := q.QueryRowContext(ctx, loadFacts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).
++&#9;err := q.QueryRowContext(ctx, s.facts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).
+ &#9;&#9;Scan(&amp;user, &amp;kind, &amp;owner, &amp;role, &amp;row)
+ &#9;switch {
+ &#9;case errors.Is(err, sql.ErrNoRows):
+@@ -254,7 +287,7 @@ func (s *Scoper) admit(ctx context.Context, q Querier, req Request) (admitted, e
+ &#9;&#9;// for the tenant lock. READ COMMITTED gives this query a fresh snapshot.
+ &#9;&#9;// Membership writers must update tenants.lock_version before commit.
+ &#9;&#9;var currentUser string
+-&#9;&#9;err = q.QueryRowContext(ctx, loadFacts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).Scan(&amp;currentUser, &amp;kind, &amp;owner, &amp;role, &amp;row)
++&#9;&#9;err = q.QueryRowContext(ctx, s.facts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).Scan(&amp;currentUser, &amp;kind, &amp;owner, &amp;role, &amp;row)
+ &#9;&#9;if err != nil &amp;&amp; !errors.Is(err, sql.ErrNoRows) {
+ &#9;&#9;&#9;return admitted{}, &amp;unavailable{err}
+ &#9;&#9;}</pre></details></section>
+</main>
