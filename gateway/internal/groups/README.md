@@ -216,3 +216,15 @@ cd gateway
 go vet ./...
 GROUPS_PG_REQUIRED=1 go test -race -count=1 ./internal/groups/...
 ```
+
+## Contrôle avant la migration 0002
+
+Vérifier que cette requête ne renvoie aucune ligne avant la mise à niveau.
+
+```sql
+SELECT id, kind FROM tenants WHERE id = '00000000-0000-0000-0000-000000000000';
+```
+
+La contrainte `tenants_nonzero_id` interrompt la migration si un identifiant
+est incompatible avec la gateway. Corriger les références concernées dans
+une opération dédiée avant de relancer 0002. La migration conserve les UUID.

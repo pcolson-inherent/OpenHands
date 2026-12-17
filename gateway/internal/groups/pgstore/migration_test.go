@@ -3,6 +3,9 @@ package pgstore_test
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"github.com/jackc/pgx/v5/pgconn"
+	"os"
 	"testing"
 	"time"
 
@@ -212,7 +215,7 @@ func TestMigration0002RollbackAndReapply(t *testing.T) {
 			t.Fatalf("rollback left tenants.%s behind", col)
 		}
 	}
-	for _, name := range []string{"tenants_name_kind_check", "tenants_personal_not_archived_check"} {
+	for _, name := range []string{"tenants_nonzero_id", "tenants_name_kind_check", "tenants_personal_not_archived_check"} {
 		if constraintExists(t, db, name) {
 			t.Fatalf("rollback left constraint %s behind", name)
 		}
@@ -254,5 +257,43 @@ func TestMigration0002RollbackAndReapply(t *testing.T) {
 	_, err := db.ExecContext(ctx, `UPDATE tenants SET name = 'Personal' WHERE id = $1::uuid`, oldPersonal.String())
 	if err == nil || sqlStateOf(err) != "23514" {
 		t.Fatalf("re-applied constraints accepted a personal tenant name: %v", err)
+	}
+}
+
+func TestMigrationRejectsZeroTenantIDs(t *testing.T) {
+	const seed = `WITH team AS (INSERT INTO tenants(id,kind) VALUES ('00000000-0000-0000-0000-000000000000','group') RETURNING id)
+ INSERT INTO memberships(tenant_id,user_id,role) SELECT id,$1,'owner' FROM team`
+	db := openDBAt0001(t)
+	seedAccount(t, db, aliceUserID, "alice")
+	seedLegacyTenant(t, db, mustTenantID(t, groupAID), "group", aliceUserID, baseTime)
+	if _, err := db.Exec(seed, aliceUserID); err != nil {
+		t.Fatal(err)
+	}
+	up, err := os.ReadFile(migrationPath(migration0002Up))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = conn.ExecContext(t.Context(), string(up))
+	_, rollbackErr := conn.ExecContext(t.Context(), "ROLLBACK")
+	var pg *pgconn.PgError
+	if rollbackErr != nil || !errors.As(err, &pg) || pg.Code != "23514" || pg.ConstraintName != "tenants_nonzero_id" {
+		t.Fatalf("expected nonzero constraint, got %v", err)
+	}
+	var count int
+	if err := conn.QueryRowContext(t.Context(), "SELECT count(*) FROM tenants").Scan(&count); err != nil || count != 2 || columnExists(t, db, "name") {
+		t.Fatal("failed upgrade changed legacy schema or rows")
+	}
+}
+func TestNewTenantRejectsZeroID(t *testing.T) {
+	db := openDB(t)
+	_, err := db.Exec("INSERT INTO tenants(id,kind,name) VALUES ('00000000-0000-0000-0000-000000000000','group','Zero')")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.ConstraintName != "tenants_nonzero_id" {
+		t.Fatalf("unexpected result: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 BEGIN;
 
 ALTER TABLE tenants
+    DROP CONSTRAINT IF EXISTS tenants_nonzero_id,
     DROP CONSTRAINT IF EXISTS tenants_name_kind_check,
     DROP CONSTRAINT IF EXISTS tenants_personal_not_archived_check;
 

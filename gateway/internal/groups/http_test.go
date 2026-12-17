@@ -541,6 +541,14 @@ func TestHTTPValidationAndMethodNegotiation(t *testing.T) {
 		}
 	})
 
+	t.Run("invalid UTF-8 is rejected before JSON replacement", func(t *testing.T) {
+		body := `{"name":"a` + "\xff" + `b"}`
+		for method, path := range map[string]string{"POST": "/v1/groups", "PATCH": "/v1/groups/" + groupID} {
+			t.Run(method, func(t *testing.T) {
+				assertProblem(t, doRequest(t, f.handler, method, path, body, aliceHeaders), http.StatusBadRequest, "invalid_request")
+			})
+		}
+	})
 	t.Run("invalid names", func(t *testing.T) {
 		for _, body := range []string{`{"name":""}`, `{"name":"   "}`, `{"name":` + `"` + strings.Repeat("a", 101) + `"` + `}`} {
 			res := doRequest(t, f.handler, http.MethodPost, "/v1/groups", body, aliceHeaders)

@@ -1,5 +1,9 @@
 BEGIN;
 
+-- Validate legacy identifiers before backfill. Never silently re-key existing links.
+ALTER TABLE tenants ADD CONSTRAINT tenants_nonzero_id
+    CHECK (id <> '00000000-0000-0000-0000-000000000000'::uuid);
+
 ALTER TABLE tenants
     ADD COLUMN name text,
     ADD COLUMN updated_at timestamptz,
