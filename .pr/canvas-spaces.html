@@ -1,0 +1,2701 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Two tabs, two spaces</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Two tabs, two spaces</b><a href="#f0">/.env.sample · +6 −0</a><a href="#f1">gateway/gateway-client.test.ts · +245 −0</a><a href="#f2">gateway/gateway-app.test.tsx · +460 −0</a><a href="#f3">providers/gateway-mode-providers.test.tsx · +46 −0</a><a href="#f4">__tests__/root-gateway.test.tsx · +92 −0</a><a href="#f5">docs/GATEWAY_MANAGED_MODE.md · +79 −0</a><a href="#f6">gateway/canvas-browser.mjs · +77 −0</a><a href="#f7">gateway/canvas_test.go · +51 −0</a><a href="#f8">gateway/managed_test.go · +5 −0</a><a href="#f9">gateway/gateway-client.ts · +216 −0</a><a href="#f10">gateway/gateway-config.ts · +20 −0</a><a href="#f11">gateway/gateway-navigation.ts · +7 −0</a><a href="#f12">gateway/gateway-types.ts · +30 −0</a><a href="#f13">gateway/gateway-app.tsx · +19 −0</a><a href="#f14">gateway/gateway-fullscreen.tsx · +10 −0</a><a href="#f15">gateway/gateway-header.tsx · +110 −0</a><a href="#f16">gateway/gateway-loading.tsx · +19 −0</a><a href="#f17">gateway/gateway-login-screen.tsx · +40 −0</a><a href="#f18">gateway/gateway-spaces.tsx · +104 −0</a><a href="#f19">gateway/gateway-status-card.tsx · +30 −0</a><a href="#f20">gateway/gateway-unavailable-screen.tsx · +28 −0</a><a href="#f21">gateway/space-workspace.tsx · +50 −0</a><a href="#f22">providers/agent-server-ui-providers.tsx · +3 −1</a><a href="#f23">src/entry.client.tsx · +13 −3</a><a href="#f24">query/query-keys.ts · +6 −0</a><a href="#f25">query/use-gateway-access.ts · +100 −0</a><a href="#f26">i18n/translation.json · +468 −0</a><a href="#f27">src/root.tsx · +21 −0</a><a href="#f28">routes/gateway-app.tsx · +11 −0</a><a href="#f29">utils/gateway-paths.ts · +28 −0</a><a href="#f30">/vite.config.ts · +14 −0</a></nav><main><h1>Two tabs, two spaces</h1><p>The default <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/root.tsx#L345">root</a> still opens local Canvas. Managed builds instead show the identity and spaces returned by the gateway. A tab stores only its selected space in the URL.</p>
+<svg viewBox="0 0 760 170" role="img" aria-label="The personal tab stays open. The revoked group URL shows a neutral unavailable screen."><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Personal tab → Reload → Personal space</text><text x="380" y="132">Group tab → Leave through API → Reload → Space unavailable</text></svg>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/hooks/query/use-gateway-access.ts#L56">access query</a> verifies the session around the tenant list. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-spaces.tsx#L48">screen</a> resolves the URL against that list before rendering a name. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/gateway/cmd/gateway/canvas-browser.mjs#L1">Chromium test</a> uses a real gateway and temporary database with a simulated OIDC issuer. No model executes.</p><p>The managed build uses <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/vite.config.ts#L163">system fonts</a>. Chromium checks attempted destinations and verifies that both tabs lose the group name after removal.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/.env.sample#L1">.env.sample:1</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/.env.sample b/.env.sample
+index a229f96..c253e33 100644
+--- a/.env.sample
++++ b/.env.sample
+@@ -18,6 +18,12 @@ VITE_USE_TLS=&quot;false&quot; # Use HTTPS/WSS for proxied backend connections
+ VITE_INSECURE_SKIP_VERIFY=&quot;false&quot; # Skip TLS certificate verification for proxied backend requests
+ # VITE_BASE_PATH=&quot;/canvas&quot; # Build/serve the SPA under a subpath. Leave unset for root-local development.
+
++# Separate managed mode (tenant gateway). Off unless set to exactly &quot;true&quot;; it is
++# a build-time switch and never a fallback. It replaces the local Canvas with
++# sign in, the space selector and one route per space, served by the gateway on
++# this same origin (/auth/* and /v1/*). See docs/GATEWAY_MANAGED_MODE.md.
++# VITE_GATEWAY_ENABLED=&quot;true&quot;
++
+ # Public PostHog client key compiled into source builds. Precompiled library
+ # consumers can instead pass apiKey/apiHost/uiHost to AgentServerUIProviders.
+ # VITE_POSTHOG_API_KEY=&quot;phc_...&quot;</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/__tests__/api/gateway/gateway-client.test.ts#L1">__tests__/api/gateway/gateway-client.test.ts:1</a><details><summary>Source changes · +245 −0</summary><pre>diff --git a/__tests__/api/gateway/gateway-client.test.ts b/__tests__/api/gateway/gateway-client.test.ts
+new file mode 100644
+index 0000000..903814b
+--- /dev/null
++++ b/__tests__/api/gateway/gateway-client.test.ts
+@@ -0,0 +1,245 @@
++import { describe, expect, it, vi } from &quot;vitest&quot;;
++import { http, HttpResponse } from &quot;msw&quot;;
++import { server } from &quot;#/mocks/node&quot;;
++import {
++  buildGatewayLoginUrl,
++  fetchGatewaySession,
++  fetchGatewayTenants,
++  GatewayError,
++  logoutFromGateway,
++} from &quot;#/api/gateway/gateway-client&quot;;
++
++const SESSION_BODY = {
++  issuer: &quot;https://sso.example/realms/canvas&quot;,
++  subject: &quot;user-1&quot;,
++  email: &quot;ada@example.test&quot;,
++  name: &quot;Ada Lovelace&quot;,
++  groups: [&quot;/plateforme&quot;],
++  expires_at: &quot;2030-01-01T00:00:00Z&quot;,
++  csrf_token: &quot;csrf-1&quot;,
++};
++
++const PERSONAL = {
++  id: &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;,
++  kind: &quot;personal&quot;,
++  name: null,
++  role: &quot;owner&quot;,
++};
++const GROUP = {
++  id: &quot;9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d&quot;,
++  kind: &quot;group&quot;,
++  name: &quot;Plateforme&quot;,
++  role: &quot;member&quot;,
++};
++
++async function failureOf(promise: Promise&lt;unknown&gt;) {
++  try {
++    await promise;
++  } catch (error) {
++    return error;
++  }
++  return null;
++}
++
++describe(&quot;gateway client&quot;, () =&gt; {
++  describe(&quot;fetchGatewaySession&quot;, () =&gt; {
++    it(&quot;returns the profile, expiry and CSRF token of the session&quot;, async () =&gt; {
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt; HttpResponse.json(SESSION_BODY)),
++      );
++
++      const session = await fetchGatewaySession();
++
++      expect(session.csrfToken).toBe(&quot;csrf-1&quot;);
++      expect(session.name).toBe(&quot;Ada Lovelace&quot;);
++      expect(session.email).toBe(&quot;ada@example.test&quot;);
++      expect(session.expiresAt).toBe(Date.parse(&quot;2030-01-01T00:00:00Z&quot;));
++    });
++
++    it(&quot;reports a missing session as unauthenticated&quot;, async () =&gt; {
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt;
++          HttpResponse.json({ code: &quot;unauthenticated&quot; }, { status: 401 }),
++        ),
++      );
++
++      const error = await failureOf(fetchGatewaySession());
++
++      expect(error).toBeInstanceOf(GatewayError);
++      expect((error as GatewayError).failure).toBe(&quot;unauthenticated&quot;);
++    });
++
++    it.each([
++      [
++        &quot;a 503&quot;,
++        () =&gt; HttpResponse.json({ code: &quot;unavailable&quot; }, { status: 503 }),
++      ],
++      [
++        &quot;a body without CSRF token&quot;,
++        () =&gt; HttpResponse.json({ ...SESSION_BODY, csrf_token: &quot;&quot; }),
++      ],
++      [
++        &quot;an unreadable expiry&quot;,
++        () =&gt; HttpResponse.json({ ...SESSION_BODY, expires_at: &quot;soon&quot; }),
++      ],
++      [&quot;a network failure&quot;, () =&gt; HttpResponse.error()],
++    ])(&quot;fails closed as unavailable on %s&quot;, async (_label, resolver) =&gt; {
++      server.use(http.get(&quot;/auth/session&quot;, resolver));
++
++      const error = await failureOf(fetchGatewaySession());
++
++      expect((error as GatewayError).failure).toBe(&quot;unavailable&quot;);
++    });
++
++    it(&quot;sends the session cookie and bypasses caches&quot;, async () =&gt; {
++      const fetchSpy = vi
++        .spyOn(globalThis, &quot;fetch&quot;)
++        .mockResolvedValue(Response.json(SESSION_BODY));
++
++      await fetchGatewaySession();
++
++      const [url, init] = fetchSpy.mock.calls[0];
++      expect(new URL(String(url)).pathname).toBe(&quot;/auth/session&quot;);
++      expect(init).toMatchObject({
++        credentials: &quot;same-origin&quot;,
++        cache: &quot;no-store&quot;,
++      });
++      fetchSpy.mockRestore();
++    });
++  });
++
++  describe(&quot;fetchGatewayTenants&quot;, () =&gt; {
++    it(&quot;returns the spaces in the order the gateway sent them&quot;, async () =&gt; {
++      server.use(
++        http.get(&quot;/v1/tenants&quot;, () =&gt;
++          HttpResponse.json({ tenants: [PERSONAL, GROUP] }),
++        ),
++      );
++
++      await expect(fetchGatewayTenants()).resolves.toEqual([PERSONAL, GROUP]);
++    });
++
++    it(&quot;accepts an account without membership&quot;, async () =&gt; {
++      server.use(
++        http.get(&quot;/v1/tenants&quot;, () =&gt; HttpResponse.json({ tenants: [] })),
++      );
++
++      await expect(fetchGatewayTenants()).resolves.toEqual([]);
++    });
++
++    it(&quot;reports an expired session as unauthenticated&quot;, async () =&gt; {
++      server.use(
++        http.get(&quot;/v1/tenants&quot;, () =&gt;
++          HttpResponse.json({ code: &quot;unauthenticated&quot; }, { status: 401 }),
++        ),
++      );
++
++      const error = await failureOf(fetchGatewayTenants());
++
++      expect((error as GatewayError).failure).toBe(&quot;unauthenticated&quot;);
++    });
++
++    it.each([
++      [&quot;a group without a name&quot;, { ...GROUP, name: null }],
++      [&quot;an unknown role&quot;, { ...GROUP, role: &quot;root&quot; }],
++      [&quot;an unknown kind&quot;, { ...GROUP, kind: &quot;global&quot; }],
++      [&quot;a missing id&quot;, { ...GROUP, id: &quot;&quot; }],
++    ])(&quot;rejects %s instead of showing a partial list&quot;, async (_label, bad) =&gt; {
++      server.use(
++        http.get(&quot;/v1/tenants&quot;, () =&gt;
++          HttpResponse.json({ tenants: [PERSONAL, bad] }),
++        ),
++      );
++
++      const error = await failureOf(fetchGatewayTenants());
++
++      expect((error as GatewayError).failure).toBe(&quot;unavailable&quot;);
++    });
++
++    it(&quot;fails closed on a 503&quot;, async () =&gt; {
++      server.use(
++        http.get(&quot;/v1/tenants&quot;, () =&gt;
++          HttpResponse.json({ code: &quot;unavailable&quot; }, { status: 503 }),
++        ),
++      );
++
++      const error = await failureOf(fetchGatewayTenants());
++
++      expect((error as GatewayError).failure).toBe(&quot;unavailable&quot;);
++    });
++  });
++
++  describe(&quot;logoutFromGateway&quot;, () =&gt; {
++    it(&quot;posts the CSRF token and reports a plain logout&quot;, async () =&gt; {
++      let csrf: string | null = null;
++      let method = &quot;&quot;;
++      server.use(
++        http.post(&quot;/auth/logout&quot;, ({ request }) =&gt; {
++          csrf = request.headers.get(&quot;X-CSRF-Token&quot;);
++          method = request.method;
++          return new HttpResponse(null, { status: 204 });
++        }),
++      );
++
++      await expect(logoutFromGateway(&quot;csrf-1&quot;)).resolves.toEqual({
++        redirect: null,
++      });
++      expect(csrf).toBe(&quot;csrf-1&quot;);
++      expect(method).toBe(&quot;POST&quot;);
++    });
++
++    it(&quot;relays the provider logout redirect&quot;, async () =&gt; {
++      server.use(
++        http.post(&quot;/auth/logout&quot;, () =&gt;
++          HttpResponse.json({ redirect: &quot;https://sso.example/logout&quot; }),
++        ),
++      );
++
++      await expect(logoutFromGateway(&quot;csrf-1&quot;)).resolves.toEqual({
++        redirect: &quot;https://sso.example/logout&quot;,
++      });
++    });
++
++    it(&quot;ignores a redirect that is not an http(s) URL&quot;, async () =&gt; {
++      server.use(
++        http.post(&quot;/auth/logout&quot;, () =&gt;
++          HttpResponse.json({ redirect: &quot;javascript:alert(1)&quot; }),
++        ),
++      );
++
++      await expect(logoutFromGateway(&quot;csrf-1&quot;)).resolves.toEqual({
++        redirect: null,
++      });
++    });
++
++    it.each([403, 503])(
++      &quot;throws on a %i so the session is not shown as closed&quot;,
++      async (status) =&gt; {
++        server.use(
++          http.post(&quot;/auth/logout&quot;, () =&gt;
++            HttpResponse.json({ code: &quot;x&quot; }, { status }),
++          ),
++        );
++
++        const error = await failureOf(logoutFromGateway(&quot;csrf-1&quot;));
++
++        expect(error).toBeInstanceOf(GatewayError);
++      },
++    );
++  });
++
++  describe(&quot;buildGatewayLoginUrl&quot;, () =&gt; {
++    it(&quot;asks the gateway to come back to the current local path&quot;, () =&gt; {
++      expect(buildGatewayLoginUrl(&quot;/spaces/abc?x=1&quot;)).toBe(
++        &quot;/auth/login?return_to=%2Fspaces%2Fabc%3Fx%3D1&quot;,
++      );
++    });
++
++    it.each([&quot;//evil.test/x&quot;, &quot;https://evil.test&quot;, &quot;\\evil&quot;, &quot;relative&quot;, &quot;&quot;])(
++      &quot;drops a return_to the gateway would refuse (%s)&quot;,
++      (unsafe) =&gt; {
++        expect(buildGatewayLoginUrl(unsafe)).toBe(&quot;/auth/login&quot;);
++      },
++    );
++  });
++});</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/__tests__/components/features/gateway/gateway-app.test.tsx#L1">__tests__/components/features/gateway/gateway-app.test.tsx:1</a><details><summary>Source changes · +460 −0</summary><pre>diff --git a/__tests__/components/features/gateway/gateway-app.test.tsx b/__tests__/components/features/gateway/gateway-app.test.tsx
+new file mode 100644
+index 0000000..da65493
+--- /dev/null
++++ b/__tests__/components/features/gateway/gateway-app.test.tsx
+@@ -0,0 +1,460 @@
++import {
++  QueryClient,
++  QueryClientProvider,
++  focusManager,
++} from &quot;@tanstack/react-query&quot;;
++import { act, render, screen, waitFor, within } from &quot;@testing-library/react&quot;;
++import userEvent from &quot;@testing-library/user-event&quot;;
++import { http, HttpResponse } from &quot;msw&quot;;
++import { createMemoryRouter, RouterProvider } from &quot;react-router&quot;;
++import { afterEach, beforeEach, describe, expect, it, vi } from &quot;vitest&quot;;
++import { server } from &quot;#/mocks/node&quot;;
++import GatewayRoute from &quot;#/routes/gateway-app&quot;;
++import { redirectBrowserTo } from &quot;#/api/gateway/gateway-navigation&quot;;
++
++vi.mock(&quot;#/api/gateway/gateway-navigation&quot;, () =&gt; ({
++  redirectBrowserTo: vi.fn(),
++}));
++
++const PERSONAL = {
++  id: &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;,
++  kind: &quot;personal&quot;,
++  name: null,
++  role: &quot;owner&quot;,
++};
++const GROUP = {
++  id: &quot;9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d&quot;,
++  kind: &quot;group&quot;,
++  name: &quot;Plateforme&quot;,
++  role: &quot;member&quot;,
++};
++const OTHER_GROUP = {
++  id: &quot;0a1b2c3d-4e5f-4a6b-8c7d-1e2f3a4b5c6d&quot;,
++  kind: &quot;group&quot;,
++  name: &quot;Recherche&quot;,
++  role: &quot;reader&quot;,
++};
++
++const session = (overrides: Record&lt;string, unknown&gt; = {}) =&gt; ({
++  issuer: &quot;https://sso.example/realms/canvas&quot;,
++  subject: &quot;user-1&quot;,
++  email: &quot;ada@example.test&quot;,
++  name: &quot;Ada Lovelace&quot;,
++  expires_at: new Date(Date.now() + 3_600_000).toISOString(),
++  csrf_token: &quot;csrf-1&quot;,
++  ...overrides,
++});
++
++function useGateway({
++  tenants = [PERSONAL, GROUP],
++  sessionBody = session(),
++}: {
++  tenants?: object[] | (() =&gt; object[]);
++  sessionBody?: object;
++} = {}) {
++  server.use(
++    http.get(&quot;/auth/session&quot;, () =&gt; HttpResponse.json(sessionBody)),
++    http.get(&quot;/v1/tenants&quot;, () =&gt;
++      HttpResponse.json({
++        tenants: typeof tenants === &quot;function&quot; ? tenants() : tenants,
++      }),
++    ),
++  );
++}
++
++function renderGateway(initialEntry = &quot;/&quot;) {
++  const queryClient = new QueryClient();
++  const router = createMemoryRouter([{ path: &quot;*&quot;, Component: GatewayRoute }], {
++    initialEntries: [initialEntry],
++  });
++  const view = render(
++    &lt;QueryClientProvider client={queryClient}&gt;
++      &lt;RouterProvider router={router} /&gt;
++    &lt;/QueryClientProvider&gt;,
++  );
++  return { router, queryClient, ...view };
++}
++
++const selector = () =&gt;
++  screen.findByRole(&quot;combobox&quot;, { name: &quot;GATEWAY$SPACE_SELECTOR_LABEL&quot; });
++
++describe(&quot;managed mode gateway app&quot;, () =&gt; {
++  beforeEach(() =&gt; {
++    vi.mocked(redirectBrowserTo).mockClear();
++  });
++
++  afterEach(() =&gt; {
++    focusManager.setFocused(undefined);
++  });
++
++  describe(&quot;signed in&quot;, () =&gt; {
++    it(&quot;opens the personal space first and shows identity and a translated label&quot;, async () =&gt; {
++      useGateway();
++
++      const { router } = renderGateway(&quot;/&quot;);
++
++      expect(await screen.findByText(&quot;Ada Lovelace&quot;)).toBeInTheDocument();
++      await waitFor(() =&gt;
++        expect(router.state.location.pathname).toBe(`/spaces/${PERSONAL.id}`),
++      );
++      const select = await selector();
++      expect(select).toHaveValue(PERSONAL.id);
++      expect(
++        within(select).getByRole(&quot;option&quot;, { name: &quot;GATEWAY$PERSONAL_SPACE&quot; }),
++      ).toBeInTheDocument();
++      expect(
++        within(select).getByRole(&quot;option&quot;, { name: &quot;Plateforme&quot; }),
++      ).toBeInTheDocument();
++    });
++
++    it(&quot;moves to the chosen group through its own route&quot;, async () =&gt; {
++      useGateway();
++      const user = userEvent.setup();
++      const { router } = renderGateway(`/spaces/${PERSONAL.id}`);
++
++      await user.selectOptions(await selector(), GROUP.id);
++
++      await waitFor(() =&gt;
++        expect(router.state.location.pathname).toBe(`/spaces/${GROUP.id}`),
++      );
++      expect(
++        await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; }),
++      ).toBeInTheDocument();
++      expect(screen.getByText(&quot;GATEWAY$ROLE_MEMBER&quot;)).toBeInTheDocument();
++    });
++
++    it(&quot;restores each tab&#x27;s own selection after a reload from the URL alone&quot;, async () =&gt; {
++      useGateway({ tenants: [PERSONAL, GROUP, OTHER_GROUP] });
++      const storageBefore = [
++        Object.keys(localStorage),
++        Object.keys(sessionStorage),
++      ];
++
++      const firstTab = renderGateway(`/spaces/${GROUP.id}`);
++      expect(
++        await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; }),
++      ).toBeInTheDocument();
++      firstTab.unmount();
++
++      const secondTab = renderGateway(`/spaces/${OTHER_GROUP.id}`);
++      expect(
++        await screen.findByRole(&quot;heading&quot;, { name: &quot;Recherche&quot; }),
++      ).toBeInTheDocument();
++      expect(await selector()).toHaveValue(OTHER_GROUP.id);
++      secondTab.unmount();
++
++      renderGateway(`/spaces/${GROUP.id}`);
++      expect(await selector()).toHaveValue(GROUP.id);
++      expect([Object.keys(localStorage), Object.keys(sessionStorage)]).toEqual(
++        storageBefore,
++      );
++    });
++
++    it(&quot;never starts an execution: the space says kagent is not connected&quot;, async () =&gt; {
++      useGateway();
++      renderGateway(`/spaces/${PERSONAL.id}`);
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$EXECUTION_UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(
++        screen.queryByTestId(&quot;app-outlet-content&quot;),
++      ).not.toBeInTheDocument();
++    });
++  });
++
++  describe(&quot;access removed&quot;, () =&gt; {
++    it(&quot;shows neither name nor history for a group the account can no longer open&quot;, async () =&gt; {
++      useGateway({ tenants: [PERSONAL] });
++
++      renderGateway(`/spaces/${GROUP.id}`);
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$SPACE_UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(screen.queryByText(&quot;Plateforme&quot;)).not.toBeInTheDocument();
++      expect(
++        screen.queryByText(&quot;GATEWAY$EXECUTION_UNAVAILABLE_TITLE&quot;),
++      ).not.toBeInTheDocument();
++      expect(
++        screen.queryByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; }),
++      ).not.toBeInTheDocument();
++    });
++
++    it(&quot;treats a malformed space id the same way&quot;, async () =&gt; {
++      useGateway();
++
++      renderGateway(&quot;/spaces/not-a-uuid&quot;);
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$SPACE_UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++    });
++
++    it(&quot;hides stale spaces until the returning tab finishes checking the new account&quot;, async () =&gt; {
++      useGateway();
++      renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: GROUP.name });
++      let release!: () =&gt; void;
++      const pending = new Promise&lt;void&gt;((resolve) =&gt; {
++        release = resolve;
++      });
++      const requested = vi.fn();
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt;
++          HttpResponse.json(
++            session({
++              subject: &quot;user-2&quot;,
++              name: &quot;Grace Hopper&quot;,
++              csrf_token: &quot;csrf-2&quot;,
++            }),
++          ),
++        ),
++        http.get(&quot;/v1/tenants&quot;, async () =&gt; {
++          requested();
++          await pending;
++          return HttpResponse.json({ tenants: [OTHER_GROUP] });
++        }),
++      );
++      act(() =&gt; {
++        focusManager.setFocused(false);
++        focusManager.setFocused(true);
++      });
++      try {
++        await waitFor(() =&gt; expect(requested).toHaveBeenCalled());
++        expect(screen.queryAllByText(GROUP.name)).toHaveLength(0);
++        expect(screen.queryByText(&quot;Ada Lovelace&quot;)).not.toBeInTheDocument();
++      } finally {
++        release();
++      }
++      expect(await screen.findByText(&quot;Grace Hopper&quot;)).toBeInTheDocument();
++      expect(
++        screen.getByText(&quot;GATEWAY$SPACE_UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++    });
++
++    it(&quot;rejects a session change during a tenant lookup&quot;, async () =&gt; {
++      let current = session();
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt; HttpResponse.json(current)),
++        http.get(&quot;/v1/tenants&quot;, () =&gt; {
++          current = session({ subject: &quot;user-2&quot;, csrf_token: &quot;csrf-2&quot; });
++          return HttpResponse.json({ tenants: [GROUP] });
++        }),
++      );
++      renderGateway(`/spaces/${GROUP.id}`);
++      expect(
++        await screen.findByText(&quot;GATEWAY$UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(screen.queryAllByText(GROUP.name)).toHaveLength(0);
++    });
++
++    it(&quot;drops the group from the screen as soon as a refresh no longer lists it&quot;, async () =&gt; {
++      let tenants: object[] = [PERSONAL, GROUP];
++      useGateway({ tenants: () =&gt; tenants });
++      renderGateway(`/spaces/${GROUP.id}`);
++      expect(
++        await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; }),
++      ).toBeInTheDocument();
++
++      tenants = [PERSONAL];
++      act(() =&gt; {
++        focusManager.setFocused(false);
++        focusManager.setFocused(true);
++      });
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$SPACE_UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(screen.queryByText(&quot;Plateforme&quot;)).not.toBeInTheDocument();
++    });
++
++    it(&quot;keeps the removed name out of a fresh load after a reload&quot;, async () =&gt; {
++      useGateway({ tenants: [PERSONAL, GROUP] });
++      const before = renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++      before.unmount();
++
++      useGateway({ tenants: [PERSONAL] });
++      renderGateway(`/spaces/${GROUP.id}`);
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$SPACE_UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(screen.queryByText(&quot;Plateforme&quot;)).not.toBeInTheDocument();
++    });
++  });
++
++  describe(&quot;no membership&quot;, () =&gt; {
++    it(&quot;explains it while keeping identity and sign out available&quot;, async () =&gt; {
++      useGateway({ tenants: [] });
++
++      renderGateway(&quot;/&quot;);
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$NO_MEMBERSHIP_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(screen.getByText(&quot;Ada Lovelace&quot;)).toBeInTheDocument();
++      expect(
++        screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$SIGN_OUT&quot; }),
++      ).toBeEnabled();
++    });
++  });
++
++  describe(&quot;expired access&quot;, () =&gt; {
++    it(&quot;asks to sign in again and returns to the same space afterwards&quot;, async () =&gt; {
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt;
++          HttpResponse.json({ code: &quot;unauthenticated&quot; }, { status: 401 }),
++        ),
++      );
++      const user = userEvent.setup();
++      renderGateway(`/spaces/${GROUP.id}?tab=1`);
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$SESSION_EXPIRED_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(screen.queryByText(&quot;Plateforme&quot;)).not.toBeInTheDocument();
++      await user.click(screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$SIGN_IN&quot; }));
++
++      expect(redirectBrowserTo).toHaveBeenCalledWith(
++        `/auth/login?return_to=${encodeURIComponent(`/spaces/${GROUP.id}?tab=1`)}`,
++      );
++    });
++
++    it(&quot;treats a 401 on the space list like an expired session&quot;, async () =&gt; {
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt; HttpResponse.json(session())),
++        http.get(&quot;/v1/tenants&quot;, () =&gt;
++          HttpResponse.json({ code: &quot;unauthenticated&quot; }, { status: 401 }),
++        ),
++      );
++
++      renderGateway(`/spaces/${GROUP.id}`);
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$SESSION_EXPIRED_TITLE&quot;),
++      ).toBeInTheDocument();
++    });
++
++    it(&quot;switches to the expired screen when the session passes its expiry&quot;, async () =&gt; {
++      useGateway({
++        sessionBody: session({
++          expires_at: new Date(Date.now() + 400).toISOString(),
++        }),
++      });
++      renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++
++      expect(
++        await screen.findByText(
++          &quot;GATEWAY$SESSION_EXPIRED_TITLE&quot;,
++          {},
++          { timeout: 3000 },
++        ),
++      ).toBeInTheDocument();
++      expect(screen.queryByText(&quot;Plateforme&quot;)).not.toBeInTheDocument();
++    });
++  });
++
++  describe(&quot;gateway unavailable&quot;, () =&gt; {
++    it(&quot;shows an error with retry and never falls back to anything local&quot;, async () =&gt; {
++      let healthy = false;
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt; HttpResponse.json(session())),
++        http.get(&quot;/v1/tenants&quot;, () =&gt;
++          healthy
++            ? HttpResponse.json({ tenants: [PERSONAL] })
++            : HttpResponse.json({ code: &quot;unavailable&quot; }, { status: 503 }),
++        ),
++      );
++      const user = userEvent.setup();
++      renderGateway(`/spaces/${PERSONAL.id}`);
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(
++        screen.queryByText(&quot;GATEWAY$EXECUTION_UNAVAILABLE_TITLE&quot;),
++      ).not.toBeInTheDocument();
++
++      healthy = true;
++      await user.click(screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$RETRY&quot; }));
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$EXECUTION_UNAVAILABLE_TITLE&quot;),
++      ).toBeInTheDocument();
++    });
++  });
++
++  describe(&quot;sign out&quot;, () =&gt; {
++    it(&quot;posts the CSRF token, then shows a signed out screen with no space data&quot;, async () =&gt; {
++      useGateway();
++      let csrf: string | null = null;
++      server.use(
++        http.post(&quot;/auth/logout&quot;, ({ request }) =&gt; {
++          csrf = request.headers.get(&quot;X-CSRF-Token&quot;);
++          return new HttpResponse(null, { status: 204 });
++        }),
++      );
++      const user = userEvent.setup();
++      renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++
++      await user.click(
++        screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$SIGN_OUT&quot; }),
++      );
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$SIGNED_OUT_TITLE&quot;),
++      ).toBeInTheDocument();
++      expect(csrf).toBe(&quot;csrf-1&quot;);
++      expect(screen.queryByText(&quot;Plateforme&quot;)).not.toBeInTheDocument();
++      expect(screen.queryByText(&quot;Ada Lovelace&quot;)).not.toBeInTheDocument();
++      expect(redirectBrowserTo).not.toHaveBeenCalled();
++    });
++
++    it(&quot;follows the provider logout redirect when the gateway sends one&quot;, async () =&gt; {
++      useGateway();
++      server.use(
++        http.post(&quot;/auth/logout&quot;, () =&gt;
++          HttpResponse.json({ redirect: &quot;https://sso.example/logout&quot; }),
++        ),
++      );
++      const user = userEvent.setup();
++      renderGateway(`/spaces/${PERSONAL.id}`);
++      await screen.findByText(&quot;GATEWAY$EXECUTION_UNAVAILABLE_TITLE&quot;);
++
++      await user.click(
++        screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$SIGN_OUT&quot; }),
++      );
++
++      await waitFor(() =&gt;
++        expect(redirectBrowserTo).toHaveBeenCalledWith(
++          &quot;https://sso.example/logout&quot;,
++        ),
++      );
++    });
++
++    it(&quot;stays signed in and says so when the gateway refuses the logout&quot;, async () =&gt; {
++      useGateway();
++      server.use(
++        http.post(&quot;/auth/logout&quot;, () =&gt;
++          HttpResponse.json({ code: &quot;invalid_csrf_token&quot; }, { status: 403 }),
++        ),
++      );
++      const user = userEvent.setup();
++      renderGateway(`/spaces/${PERSONAL.id}`);
++      await screen.findByText(&quot;GATEWAY$EXECUTION_UNAVAILABLE_TITLE&quot;);
++
++      await user.click(
++        screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$SIGN_OUT&quot; }),
++      );
++
++      expect(
++        await screen.findByText(&quot;GATEWAY$SIGN_OUT_FAILED&quot;),
++      ).toBeInTheDocument();
++      expect(screen.getByText(&quot;Ada Lovelace&quot;)).toBeInTheDocument();
++    });
++  });
++});</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/__tests__/components/providers/gateway-mode-providers.test.tsx#L1">__tests__/components/providers/gateway-mode-providers.test.tsx:1</a><details><summary>Source changes · +46 −0</summary><pre>diff --git a/__tests__/components/providers/gateway-mode-providers.test.tsx b/__tests__/components/providers/gateway-mode-providers.test.tsx
+new file mode 100644
+index 0000000..420f558
+--- /dev/null
++++ b/__tests__/components/providers/gateway-mode-providers.test.tsx
+@@ -0,0 +1,46 @@
++import { render, waitFor } from &quot;@testing-library/react&quot;;
++import { afterEach, beforeEach, describe, expect, it, vi } from &quot;vitest&quot;;
++import { AgentServerUIProviders } from &quot;#/components/providers&quot;;
++import { server } from &quot;#/mocks/node&quot;;
++
++describe(&quot;AgentServerUIProviders in managed mode&quot;, () =&gt; {
++  const requested: string[] = [];
++  const track = ({ request }: { request: Request }) =&gt; {
++    requested.push(new URL(request.url).pathname);
++  };
++
++  beforeEach(() =&gt; {
++    requested.length = 0;
++    server.events.on(&quot;request:start&quot;, track);
++  });
++
++  afterEach(() =&gt; {
++    server.events.removeListener(&quot;request:start&quot;, track);
++    vi.unstubAllEnvs();
++  });
++
++  it(&quot;reads model flags from the local backend in the ordinary mode&quot;, async () =&gt; {
++    render(
++      &lt;AgentServerUIProviders analytics={false} withStyleRoot={false}&gt;
++        &lt;div /&gt;
++      &lt;/AgentServerUIProviders&gt;,
++    );
++
++    await waitFor(() =&gt;
++      expect(requested.some((path) =&gt; path.startsWith(&quot;/api/&quot;))).toBe(true),
++    );
++  });
++
++  it(&quot;contacts no local backend when the gateway mode is enabled&quot;, async () =&gt; {
++    vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;true&quot;);
++
++    render(
++      &lt;AgentServerUIProviders analytics={false} withStyleRoot={false}&gt;
++        &lt;div /&gt;
++      &lt;/AgentServerUIProviders&gt;,
++    );
++
++    await new Promise((resolve) =&gt; setTimeout(resolve, 300));
++    expect(requested.filter((path) =&gt; path.startsWith(&quot;/api/&quot;))).toEqual([]);
++  });
++});</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/__tests__/root-gateway.test.tsx#L1">__tests__/root-gateway.test.tsx:1</a><details><summary>Source changes · +92 −0</summary><pre>diff --git a/__tests__/root-gateway.test.tsx b/__tests__/root-gateway.test.tsx
+new file mode 100644
+index 0000000..269c8f5
+--- /dev/null
++++ b/__tests__/root-gateway.test.tsx
+@@ -0,0 +1,92 @@
++import { QueryClient, QueryClientProvider } from &quot;@tanstack/react-query&quot;;
++import { render, screen, waitFor } from &quot;@testing-library/react&quot;;
++import { http, HttpResponse } from &quot;msw&quot;;
++import { createMemoryRouter, RouterProvider } from &quot;react-router&quot;;
++import { afterEach, beforeEach, describe, expect, it, vi } from &quot;vitest&quot;;
++import { ActiveBackendProvider } from &quot;#/contexts/active-backend-context&quot;;
++import { ONBOARDING_COMPLETED_STORAGE_KEY } from &quot;#/components/features/onboarding/use-onboarding-completion&quot;;
++import { server } from &quot;#/mocks/node&quot;;
++import App from &quot;#/root&quot;;
++
++function renderApp() {
++  const queryClient = new QueryClient({
++    defaultOptions: { queries: { retry: false } },
++  });
++  const router = createMemoryRouter(
++    [
++      {
++        path: &quot;/&quot;,
++        Component: App,
++        children: [
++          { index: true, element: &lt;div data-testid=&quot;app-outlet-content&quot; /&gt; },
++        ],
++      },
++    ],
++    { initialEntries: [&quot;/&quot;] },
++  );
++  render(
++    &lt;QueryClientProvider client={queryClient}&gt;
++      &lt;ActiveBackendProvider&gt;
++        &lt;RouterProvider router={router} /&gt;
++      &lt;/ActiveBackendProvider&gt;
++    &lt;/QueryClientProvider&gt;,
++  );
++  return queryClient;
++}
++
++describe(&quot;root with the separate managed mode&quot;, () =&gt; {
++  const requested: string[] = [];
++  const track = ({ request }: { request: Request }) =&gt; {
++    requested.push(new URL(request.url).pathname);
++  };
++
++  beforeEach(() =&gt; {
++    requested.length = 0;
++    localStorage.setItem(ONBOARDING_COMPLETED_STORAGE_KEY, &quot;true&quot;);
++    server.events.on(&quot;request:start&quot;, track);
++  });
++
++  afterEach(() =&gt; {
++    server.events.removeListener(&quot;request:start&quot;, track);
++    vi.unstubAllEnvs();
++  });
++
++  it(&quot;never contacts the gateway when the mode is not enabled&quot;, async () =&gt; {
++    const client = renderApp();
++    await screen.findByTestId(&quot;app-outlet-content&quot;);
++    // Finish the local settings and server-info probe before switching modes.
++    await waitFor(() =&gt; expect(client.isFetching()).toBe(0));
++    expect(requested).not.toContain(&quot;/auth/session&quot;);
++    expect(requested).not.toContain(&quot;/v1/tenants&quot;);
++  });
++
++  it(&quot;serves only the gateway screens when enabled, with no local Canvas fallback&quot;, async () =&gt; {
++    vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;true&quot;);
++    server.use(
++      http.get(&quot;/auth/session&quot;, () =&gt;
++        HttpResponse.json({ code: &quot;unauthenticated&quot; }, { status: 401 }),
++      ),
++    );
++
++    renderApp();
++
++    expect(
++      await screen.findByText(&quot;GATEWAY$SESSION_EXPIRED_TITLE&quot;),
++    ).toBeInTheDocument();
++    expect(screen.queryByTestId(&quot;app-outlet-content&quot;)).not.toBeInTheDocument();
++    expect(requested).not.toContain(&quot;/server_info&quot;);
++    expect(requested.filter((path) =&gt; path.startsWith(&quot;/api/&quot;))).toEqual([]);
++  });
++
++  it.each([&quot;false&quot;, &quot;&quot;, &quot;1&quot;, &quot;TRUE&quot;])(
++    &quot;does not enable the mode for VITE_GATEWAY_ENABLED=%j&quot;,
++    async (value) =&gt; {
++      vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, value);
++
++      const client = renderApp();
++      await screen.findByTestId(&quot;app-outlet-content&quot;);
++      await waitFor(() =&gt; expect(client.isFetching()).toBe(0));
++      expect(requested).not.toContain(&quot;/auth/session&quot;);
++    },
++  );
++});</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/docs/GATEWAY_MANAGED_MODE.md#L1">docs/GATEWAY_MANAGED_MODE.md:1</a><details><summary>Source changes · +79 −0</summary><pre>diff --git a/docs/GATEWAY_MANAGED_MODE.md b/docs/GATEWAY_MANAGED_MODE.md
+new file mode 100644
+index 0000000..d139ea1
+--- /dev/null
++++ b/docs/GATEWAY_MANAGED_MODE.md
+@@ -0,0 +1,79 @@
++# Managed mode (tenant gateway)
++
++Managed mode is a separate way of running Canvas for deployments where every
++execution goes through kagent behind the tenant gateway. It is **off by
++default** and is selected only at build time:
++
++```bash
++VITE_GATEWAY_ENABLED=true npm run build
++```
++
++Any other value (unset, `false`, `1`, `TRUE`) keeps the local and Cloud Canvas
++exactly as before. Managed mode never turns on by itself and never falls back to
++the local mode: when the gateway is down or the session is gone, the screen says
++so and nothing runs.
++
++## What it serves
++
++It replaces the local Canvas app with the gateway screens. It starts no local
++backend probe, onboarding, pairing, DigitalOcean bridge, model lookup or
++analytics.
++
++| URL | Screen |
++|---|---|
++| `/` or `/spaces` | Redirects to the first space the gateway lists (the personal one) |
++| `/spaces/:tenantId` | The space, or &quot;unavailable&quot; when the account cannot open it |
++
++The URL is the only place the selected space lives. A reload, or a second tab,
++restores exactly the space in its own URL without persisting account or space data in
++`localStorage` or `sessionStorage`. The language preference can persist separately.
++Managed builds use system fonts and do not request Google Fonts.
++
++A space the account cannot open (removed, archived, never granted, malformed id)
++gets one screen that shows no name, role or history. The same goes for an
++expired session, which offers sign in and returns to the same URL.
++
++When a tab regains focus, Canvas hides the previous account and spaces while
++it refreshes access. It checks the session before and after the space list.
++If the identity or CSRF token changes, Canvas discards the result and offers
++a retry. The gateway authorizes each operation independently.
++
++## Gateway contract used
++
++All calls are same origin, with the session cookie, at the origin root (they are
++not prefixed by `VITE_BASE_PATH`). The serving reverse proxy must route
++`/auth/*` and `/v1/*` to the gateway.
++
++| Call | Use |
++|---|---|
++| `GET /auth/session` | Identity, `expires_at` and `csrf_token`; 401 means signed out |
++| `GET /auth/login?return_to=&lt;local path&gt;` | Browser navigation to sign in |
++| `POST /auth/logout` with `X-CSRF-Token` | Ends the session; 204, or 200 `{ &quot;redirect&quot;: url }` to follow |
++| `GET /v1/tenants` | `{ &quot;tenants&quot;: [{ id, kind, name, role }] }`, personal space first |
++
++A personal space has `name: null`; Canvas shows its own translated label. A
++response that does not match the contract is treated as &quot;gateway unavailable&quot;.
++
++## Not included yet
++
++No kagent session exists at this stage: a space shows that execution is not
++connected, and offers nothing to run.
++
++## Browser regression test
++
++From the repository root with npm dependencies installed, Go, Node and Docker
++available, run the following commands.
++
++```sh
++npx --no-install playwright install chromium --only-shell
++VITE_GATEWAY_ENABLED=true VITE_DO_NOT_TRACK=1 npm run build
++cd gateway
++GATEWAY_CANVAS_E2E=1 GATEWAY_PG_REQUIRED=1 go test -race -count=1 -run &#x27;^TestCanvasSpaceSelection$&#x27; ./cmd/gateway
++```
++
++The test serves the production build and gateway over loopback TLS, with a
++disposable PostgreSQL database and a simulated OIDC issuer. Chromium signs
++in and opens two spaces in separate tabs. Both selections survive a reload.
++The test then leaves the group through the authenticated API, reloads the
++former URL, checks that the name is absent and signs out. No model runs.
++To record both tabs, set GATEWAY_VIDEO_DIR to an absolute, empty directory.</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/gateway/cmd/gateway/canvas-browser.mjs#L1">gateway/cmd/gateway/canvas-browser.mjs:1</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas-browser.mjs b/gateway/cmd/gateway/canvas-browser.mjs
+new file mode 100644
+index 0000000..4f500de
+--- /dev/null
++++ b/gateway/cmd/gateway/canvas-browser.mjs
+@@ -0,0 +1,77 @@
++import assert from &quot;node:assert/strict&quot;;
++import { chromium } from &quot;playwright&quot;;
++import { expect } from &quot;@playwright/test&quot;;
++
++const [origin, issuer, team] = process.argv.slice(2);
++const dir = process.env.GATEWAY_VIDEO_DIR;
++const browser = await chromium.launch();
++const size = { width: 1280, height: 720 };
++const context = await browser.newContext({
++  ignoreHTTPSErrors: true,
++  viewport: size,
++  locale: &quot;en-US&quot;,
++  recordVideo: dir ? { dir, size } : undefined,
++});
++const unexpected = new Set();
++const issuerOrigin = new URL(issuer).origin;
++await context.route(&quot;**/*&quot;, (route) =&gt; {
++  const url = new URL(route.request().url());
++  const appPath =
++    /^\/(?:$|assets\/|locales\/|spaces\/[a-f0-9-]+$|auth\/(?:session|login|callback|logout)$|v1\/tenants$|favicon\.(?:ico|svg)$)/;
++  if (
++    (url.origin === origin &amp;&amp; appPath.test(url.pathname)) ||
++    (url.origin === issuerOrigin &amp;&amp; url.pathname === &quot;/auth&quot;)
++  )
++    return route.continue();
++  unexpected.add(url.origin === origin ? url.pathname : url.origin);
++  return route.abort();
++});
++const page = await context.newPage();
++const hold = async () =&gt; {
++  if (dir) await page.waitForTimeout(1000);
++};
++try {
++  await page.goto(origin);
++  await page
++    .getByTestId(&quot;gateway-session-expired&quot;)
++    .getByRole(&quot;button&quot;)
++    .click({ timeout: 10000 });
++  await expect(page.getByTestId(&quot;gateway-space&quot;)).toBeVisible();
++  const personal = page.url();
++  assert.match(personal, /\/spaces\/[a-f0-9-]+$/);
++  await hold();
++  const other = await context.newPage();
++  await other.goto(personal);
++  await page.bringToFront();
++  await page.getByRole(&quot;combobox&quot;).selectOption(team);
++  await expect(page.getByRole(&quot;heading&quot;, { name: &quot;Platform&quot; })).toBeVisible();
++  await hold();
++  await Promise.all([page.reload(), other.reload()]);
++  await expect(other.getByTestId(&quot;gateway-space&quot;)).toBeVisible();
++  await expect(page.getByRole(&quot;heading&quot;, { name: &quot;Platform&quot; })).toBeVisible();
++  assert.equal(other.url(), personal);
++  assert.equal(page.url(), origin + &quot;/spaces/&quot; + team);
++  await hold();
++  const session = await context.request.get(origin + &quot;/auth/session&quot;);
++  const { csrf_token } = await session.json();
++  const leave = await context.request.post(
++    origin + &quot;/v1/tenants/&quot; + team + &quot;/leave&quot;,
++    { headers: { Origin: origin, &quot;X-CSRF-Token&quot;: csrf_token } },
++  );
++  assert.equal(leave.status(), 204);
++  await page.reload();
++  await expect(page.getByTestId(&quot;gateway-space-unavailable&quot;)).toBeVisible();
++  await expect(page.locator(&quot;body&quot;)).not.toContainText(&quot;Platform&quot;);
++  await other.reload();
++  await expect(other.getByTestId(&quot;gateway-space&quot;)).toBeVisible();
++  await expect(other.locator(&quot;body&quot;)).not.toContainText(&quot;Platform&quot;);
++  assert.equal(other.url(), personal);
++  await hold();
++  await page.getByTestId(&quot;gateway-header&quot;).getByRole(&quot;button&quot;).click();
++  await expect(page.getByTestId(&quot;gateway-signed-out&quot;)).toBeVisible();
++  await hold();
++  assert.deepEqual([...unexpected], []);
++} finally {
++  await context.close();
++  await browser.close();
++}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/gateway/cmd/gateway/canvas_test.go#L14">gateway/cmd/gateway/canvas_test.go:14</a><details><summary>Source changes · +51 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas_test.go b/gateway/cmd/gateway/canvas_test.go
+new file mode 100644
+index 0000000..3cbb09e
+--- /dev/null
++++ b/gateway/cmd/gateway/canvas_test.go
+@@ -0,0 +1,51 @@
++package main
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++)
++
++// Run against a managed production build, a disposable database and the TLS test issuer.
++func TestCanvasSpaceSelection(t *testing.T) {
++&#9;if os.Getenv(&quot;GATEWAY_CANVAS_E2E&quot;) != &quot;1&quot; {
++&#9;&#9;t.Skip(&quot;requires a managed Canvas build and Playwright Chromium&quot;)
++&#9;}
++&#9;const build = &quot;../../../build&quot;
++&#9;if _, err := os.Stat(build + &quot;/index.html&quot;); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;files := http.FileServer(http.Dir(build))
++&#9;canvas := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++&#9;&#9;if strings.HasPrefix(r.URL.Path, &quot;/spaces/&quot;) {
++&#9;&#9;&#9;http.ServeFile(w, r, build+&quot;/index.html&quot;)
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;files.ServeHTTP(w, r)
++&#9;})
++&#9;db, p := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{db: db, provider: p, canvas: canvas})
++&#9;g.login(g.browser())
++&#9;var team string
++&#9;err := db.DB.QueryRow(`WITH account AS (INSERT INTO users DEFAULT VALUES RETURNING id),
++ owner AS (INSERT INTO external_references(user_id,issuer,subject) SELECT id,$1,&#x27;team-owner&#x27; FROM account RETURNING user_id),
++ team AS (INSERT INTO tenants(kind,name) VALUES (&#x27;group&#x27;,&#x27;Platform&#x27;) RETURNING id),
++ added AS (INSERT INTO memberships(tenant_id,user_id,role)
++ SELECT team.id,owner.user_id,&#x27;owner&#x27; FROM team,owner
++ UNION ALL SELECT team.id,r.user_id,&#x27;reader&#x27; FROM team,external_references r WHERE r.subject=&#x27;user-1&#x27;)
++ SELECT id FROM team`, p.issuer()).Scan(&amp;team)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
++&#9;defer cancel()
++&#9;cmd := exec.CommandContext(ctx, &quot;node&quot;, &quot;canvas-browser.mjs&quot;, g.origin, p.issuer(), team)
++&#9;cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
++&#9;if err := cmd.Run(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
+index a8fc3be..384dc14 100644
+--- a/gateway/cmd/gateway/managed_test.go
++++ b/gateway/cmd/gateway/managed_test.go
+@@ -91,6 +91,7 @@ func (g *testGateway) receivedCookie(name string) *http.Cookie {
+ }
+
+ type gatewayOptions struct {
++&#9;canvas    http.Handler
+ &#9;provider  *fakeProvider
+ &#9;db        testDatabase
+ &#9;sessKey   []byte
+@@ -105,6 +106,10 @@ func startGateway(t *testing.T, opts gatewayOptions) *testGateway {
+ &#9;}
+ &#9;var target atomic.Value
+ &#9;front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++&#9;&#9;if opts.canvas != nil &amp;&amp; !strings.HasPrefix(r.URL.Path, &quot;/auth/&quot;) &amp;&amp; !strings.HasPrefix(r.URL.Path, &quot;/v1/&quot;) {
++&#9;&#9;&#9;opts.canvas.ServeHTTP(w, r)
++&#9;&#9;&#9;return
++&#9;&#9;}
+ &#9;&#9;addr, _ := target.Load().(string)
+ &#9;&#9;(&amp;httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+ &#9;&#9;&#9;pr.SetURL(&amp;url.URL{Scheme: &quot;http&quot;, Host: addr})</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/api/gateway/gateway-client.ts#L1">src/api/gateway/gateway-client.ts:1</a><details><summary>Source changes · +216 −0</summary><pre>diff --git a/src/api/gateway/gateway-client.ts b/src/api/gateway/gateway-client.ts
+new file mode 100644
+index 0000000..cfc61d7
+--- /dev/null
++++ b/src/api/gateway/gateway-client.ts
+@@ -0,0 +1,216 @@
++import {
++  GATEWAY_CSRF_HEADER,
++  GATEWAY_LOGIN_PATH,
++  GATEWAY_LOGOUT_PATH,
++  GATEWAY_RETURN_TO_PARAM,
++  GATEWAY_SESSION_PATH,
++  GATEWAY_TENANTS_PATH,
++} from &quot;./gateway-config&quot;;
++import type {
++  GatewayLogoutResult,
++  GatewaySession,
++  GatewayTenant,
++  GatewayTenantKind,
++  GatewayTenantRole,
++} from &quot;./gateway-types&quot;;
++
++const HTTP_UNAUTHORIZED = 401;
++const HTTP_NO_CONTENT = 204;
++
++export type GatewayFailure = &quot;unauthenticated&quot; | &quot;unavailable&quot;;
++
++/**
++ * Every gateway failure is one of two things: the account is not (or no
++ * longer) authenticated, or the gateway cannot answer. Anything unexpected,
++ * including a body that does not match the contract, is &quot;unavailable&quot;: the
++ * client never guesses its way to an authenticated or authorised state.
++ */
++export class GatewayError extends Error {
++  readonly failure: GatewayFailure;
++
++  readonly status: number | null;
++
++  constructor(failure: GatewayFailure, status: number | null = null) {
++    super(`gateway ${failure}`);
++    this.name = &quot;GatewayError&quot;;
++    this.failure = failure;
++    this.status = status;
++  }
++}
++
++export function isGatewayUnauthenticated(error: unknown): boolean {
++  return error instanceof GatewayError &amp;&amp; error.failure === &quot;unauthenticated&quot;;
++}
++
++const TENANT_KINDS: readonly GatewayTenantKind[] = [&quot;personal&quot;, &quot;group&quot;];
++const TENANT_ROLES: readonly GatewayTenantRole[] = [
++  &quot;owner&quot;,
++  &quot;admin&quot;,
++  &quot;member&quot;,
++  &quot;reader&quot;,
++];
++
++type JsonObject = Record&lt;string, unknown&gt;;
++
++const isObject = (value: unknown): value is JsonObject =&gt;
++  typeof value === &quot;object&quot; &amp;&amp; value !== null &amp;&amp; !Array.isArray(value);
++
++const nonEmptyString = (value: unknown): value is string =&gt;
++  typeof value === &quot;string&quot; &amp;&amp; value.length &gt; 0;
++
++const optionalString = (value: unknown): string | null =&gt;
++  nonEmptyString(value) ? value : null;
++
++function gatewayUrl(path: string): string {
++  // An absolute URL on the page origin: same origin only, never configurable.
++  return new URL(path, window.location.origin).toString();
++}
++
++async function request(path: string, init: RequestInit): Promise&lt;Response&gt; {
++  let response: Response;
++  try {
++    response = await fetch(gatewayUrl(path), {
++      credentials: &quot;same-origin&quot;,
++      cache: &quot;no-store&quot;,
++      ...init,
++    });
++  } catch {
++    throw new GatewayError(&quot;unavailable&quot;);
++  }
++  if (response.status === HTTP_UNAUTHORIZED) {
++    throw new GatewayError(&quot;unauthenticated&quot;, response.status);
++  }
++  return response;
++}
++
++async function readJson(response: Response): Promise&lt;unknown&gt; {
++  if (!response.ok) throw new GatewayError(&quot;unavailable&quot;, response.status);
++  try {
++    return await response.json();
++  } catch {
++    throw new GatewayError(&quot;unavailable&quot;, response.status);
++  }
++}
++
++function parseSession(body: unknown): GatewaySession {
++  if (
++    !isObject(body) ||
++    !nonEmptyString(body.issuer) ||
++    !nonEmptyString(body.subject) ||
++    !nonEmptyString(body.csrf_token) ||
++    typeof body.expires_at !== &quot;string&quot;
++  ) {
++    throw new GatewayError(&quot;unavailable&quot;);
++  }
++  const expiresAt = Date.parse(body.expires_at);
++  if (Number.isNaN(expiresAt)) throw new GatewayError(&quot;unavailable&quot;);
++  return {
++    issuer: body.issuer,
++    subject: body.subject,
++    email: optionalString(body.email),
++    name: optionalString(body.name),
++    preferredUsername: optionalString(body.preferred_username),
++    expiresAt,
++    csrfToken: body.csrf_token,
++  };
++}
++
++function parseTenant(entry: unknown): GatewayTenant {
++  if (
++    !isObject(entry) ||
++    !nonEmptyString(entry.id) ||
++    !TENANT_KINDS.includes(entry.kind as GatewayTenantKind) ||
++    !TENANT_ROLES.includes(entry.role as GatewayTenantRole)
++  ) {
++    throw new GatewayError(&quot;unavailable&quot;);
++  }
++  const kind = entry.kind as GatewayTenantKind;
++  // A group always has a name; a personal space has none (the client labels it).
++  if (kind === &quot;group&quot; &amp;&amp; !nonEmptyString(entry.name)) {
++    throw new GatewayError(&quot;unavailable&quot;);
++  }
++  return {
++    id: entry.id.toLowerCase(),
++    kind,
++    name: kind === &quot;group&quot; ? (entry.name as string) : null,
++    role: entry.role as GatewayTenantRole,
++  };
++}
++
++function parseTenants(body: unknown): GatewayTenant[] {
++  if (!isObject(body) || !Array.isArray(body.tenants)) {
++    throw new GatewayError(&quot;unavailable&quot;);
++  }
++  return body.tenants.map(parseTenant);
++}
++
++export async function fetchGatewaySession(): Promise&lt;GatewaySession&gt; {
++  const response = await request(GATEWAY_SESSION_PATH, {
++    headers: { Accept: &quot;application/json&quot; },
++  });
++  return parseSession(await readJson(response));
++}
++
++export async function fetchGatewayTenants(): Promise&lt;GatewayTenant[]&gt; {
++  const response = await request(GATEWAY_TENANTS_PATH, {
++    headers: { Accept: &quot;application/json&quot; },
++  });
++  return parseTenants(await readJson(response));
++}
++
++const isHttpUrl = (value: unknown): value is string =&gt; {
++  if (!nonEmptyString(value)) return false;
++  try {
++    const { protocol } = new URL(value);
++    return protocol === &quot;https:&quot; || protocol === &quot;http:&quot;;
++  } catch {
++    return false;
++  }
++};
++
++/**
++ * Ends the gateway session. A 401 here means the session was already gone, which
++ * is the state the caller wants, so only a refusal or an outage throws.
++ */
++export async function logoutFromGateway(
++  csrfToken: string,
++): Promise&lt;GatewayLogoutResult&gt; {
++  let response: Response;
++  try {
++    response = await request(GATEWAY_LOGOUT_PATH, {
++      method: &quot;POST&quot;,
++      headers: { [GATEWAY_CSRF_HEADER]: csrfToken },
++    });
++  } catch (error) {
++    if (error instanceof GatewayError &amp;&amp; error.failure === &quot;unauthenticated&quot;) {
++      return { redirect: null };
++    }
++    throw error;
++  }
++  if (response.status === HTTP_NO_CONTENT) return { redirect: null };
++  const body = await readJson(response);
++  return {
++    redirect: isObject(body) &amp;&amp; isHttpUrl(body.redirect) ? body.redirect : null,
++  };
++}
++
++const ASCII_CONTROL_LIMIT = 0x20;
++const ASCII_DELETE = 0x7f;
++
++/** Mirrors the gateway rule: an absolute local path, no scheme, host, `//` or backslash. */
++function isLocalPath(path: string): boolean {
++  if (!path.startsWith(&quot;/&quot;)) return false;
++  if (path[1] === &quot;/&quot; || path[1] === &quot;\\&quot;) return false;
++  for (let index = 0; index &lt; path.length; index += 1) {
++    const code = path.charCodeAt(index);
++    if (code &lt; ASCII_CONTROL_LIMIT || code === ASCII_DELETE) return false;
++    if (path[index] === &quot;\\&quot;) return false;
++  }
++  return true;
++}
++
++/** Login URL; `returnTo` is where the gateway sends the browser after sign in. */
++export function buildGatewayLoginUrl(returnTo?: string): string {
++  if (!returnTo || !isLocalPath(returnTo)) return GATEWAY_LOGIN_PATH;
++  return `${GATEWAY_LOGIN_PATH}?${GATEWAY_RETURN_TO_PARAM}=${encodeURIComponent(returnTo)}`;
++}</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/api/gateway/gateway-config.ts#L1">src/api/gateway/gateway-config.ts:1</a><details><summary>Source changes · +20 −0</summary><pre>diff --git a/src/api/gateway/gateway-config.ts b/src/api/gateway/gateway-config.ts
+new file mode 100644
+index 0000000..7c10d65
+--- /dev/null
++++ b/src/api/gateway/gateway-config.ts
+@@ -0,0 +1,20 @@
++/**
++ * Managed mode is a separate way of running Canvas: the browser talks to the
++ * tenant gateway on its own origin and nothing runs outside kagent. It is off
++ * unless the build explicitly sets `VITE_GATEWAY_ENABLED=true`. It never turns
++ * itself on as a fallback, and it never falls back to the local mode either.
++ */
++const GATEWAY_ENABLED_VALUE = &quot;true&quot;;
++
++export function isGatewayEnabled(): boolean {
++  return import.meta.env.VITE_GATEWAY_ENABLED === GATEWAY_ENABLED_VALUE;
++}
++
++/** Same-origin gateway routes. They live at the origin root, not under the Canvas base path. */
++export const GATEWAY_SESSION_PATH = &quot;/auth/session&quot;;
++export const GATEWAY_LOGIN_PATH = &quot;/auth/login&quot;;
++export const GATEWAY_LOGOUT_PATH = &quot;/auth/logout&quot;;
++export const GATEWAY_TENANTS_PATH = &quot;/v1/tenants&quot;;
++
++export const GATEWAY_CSRF_HEADER = &quot;X-CSRF-Token&quot;;
++export const GATEWAY_RETURN_TO_PARAM = &quot;return_to&quot;;</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/api/gateway/gateway-navigation.ts#L1">src/api/gateway/gateway-navigation.ts:1</a><details><summary>Source changes · +7 −0</summary><pre>diff --git a/src/api/gateway/gateway-navigation.ts b/src/api/gateway/gateway-navigation.ts
+new file mode 100644
+index 0000000..38ec673
+--- /dev/null
++++ b/src/api/gateway/gateway-navigation.ts
+@@ -0,0 +1,7 @@
++/**
++ * Full page navigation to a gateway or provider URL. Kept in its own module so
++ * callers stay testable without a real document navigation.
++ */
++export function redirectBrowserTo(url: string): void {
++  window.location.assign(url);
++}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/api/gateway/gateway-types.ts#L1">src/api/gateway/gateway-types.ts:1</a><details><summary>Source changes · +30 −0</summary><pre>diff --git a/src/api/gateway/gateway-types.ts b/src/api/gateway/gateway-types.ts
+new file mode 100644
+index 0000000..b04d937
+--- /dev/null
++++ b/src/api/gateway/gateway-types.ts
+@@ -0,0 +1,30 @@
++export type GatewayTenantKind = &quot;personal&quot; | &quot;group&quot;;
++export type GatewayTenantRole = &quot;owner&quot; | &quot;admin&quot; | &quot;member&quot; | &quot;reader&quot;;
++
++/** One space the signed in account may open (`GET /v1/tenants`). */
++export interface GatewayTenant {
++  /** Canonical lowercase UUID. */
++  id: string;
++  kind: GatewayTenantKind;
++  /** Group name; `null` for a personal space, which the client labels itself. */
++  name: string | null;
++  role: GatewayTenantRole;
++}
++
++/** The signed in account (`GET /auth/session`). The gateway never sends a provider token. */
++export interface GatewaySession {
++  issuer: string;
++  subject: string;
++  email: string | null;
++  name: string | null;
++  preferredUsername: string | null;
++  /** Epoch milliseconds of `expires_at`. */
++  expiresAt: number;
++  /** Echoed in `X-CSRF-Token` on every mutation. */
++  csrfToken: string;
++}
++
++export interface GatewayLogoutResult {
++  /** Provider logout URL to follow, when the gateway relays one. */
++  redirect: string | null;
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-app.tsx#L1">src/components/features/gateway/gateway-app.tsx:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-app.tsx b/src/components/features/gateway/gateway-app.tsx
+new file mode 100644
+index 0000000..d9cf2b7
+--- /dev/null
++++ b/src/components/features/gateway/gateway-app.tsx
+@@ -0,0 +1,19 @@
++import React from &quot;react&quot;;
++import { GatewayLoginScreen } from &quot;./gateway-login-screen&quot;;
++import { GatewaySpaces, useGatewayReturnTo } from &quot;./gateway-spaces&quot;;
++
++/**
++ * Managed mode. It stands in for the local Canvas: it renders no local
++ * backend, onboarding or conversation UI, and it has no way back to them.
++ */
++export function GatewayApp() {
++  const [signedOut, setSignedOut] = React.useState(false);
++  const signIn = useGatewayReturnTo();
++
++  // The spaces screen unmounts on sign out, which also drops every cached
++  // gateway answer (they are not kept once nobody observes them).
++  if (signedOut) {
++    return &lt;GatewayLoginScreen reason=&quot;signed-out&quot; onSignIn={signIn} /&gt;;
++  }
++  return &lt;GatewaySpaces onSignedOut={() =&gt; setSignedOut(true)} /&gt;;
++}</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-fullscreen.tsx#L1">src/components/features/gateway/gateway-fullscreen.tsx:1</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-fullscreen.tsx b/src/components/features/gateway/gateway-fullscreen.tsx
+new file mode 100644
+index 0000000..c32b8f8
+--- /dev/null
++++ b/src/components/features/gateway/gateway-fullscreen.tsx
+@@ -0,0 +1,10 @@
++import React from &quot;react&quot;;
++
++/** Frame for the states that have no signed in account to show a header for. */
++export function GatewayFullscreen({ children }: React.PropsWithChildren) {
++  return (
++    &lt;main className=&quot;flex min-h-screen items-center justify-center bg-canvas-base text-contrast&quot;&gt;
++      {children}
++    &lt;/main&gt;
++  );
++}</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-header.tsx#L1">src/components/features/gateway/gateway-header.tsx:1</a><details><summary>Source changes · +110 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-header.tsx b/src/components/features/gateway/gateway-header.tsx
+new file mode 100644
+index 0000000..201ea05
+--- /dev/null
++++ b/src/components/features/gateway/gateway-header.tsx
+@@ -0,0 +1,110 @@
++import React from &quot;react&quot;;
++import { useMutation } from &quot;@tanstack/react-query&quot;;
++import { useTranslation } from &quot;react-i18next&quot;;
++import { I18nKey } from &quot;#/i18n/declaration&quot;;
++import { logoutFromGateway } from &quot;#/api/gateway/gateway-client&quot;;
++import { redirectBrowserTo } from &quot;#/api/gateway/gateway-navigation&quot;;
++import type {
++  GatewaySession,
++  GatewayTenant,
++} from &quot;#/api/gateway/gateway-types&quot;;
++import { BrandButton } from &quot;#/components/features/settings/brand-button&quot;;
++import { useSpaceLabel } from &quot;./space-workspace&quot;;
++
++interface GatewayHeaderProps {
++  session: GatewaySession;
++  tenants: GatewayTenant[];
++  /** The space in the URL when the gateway lists it; otherwise none. */
++  selectedTenantId: string | null;
++  onSelectTenant: (tenantId: string) =&gt; void;
++  onSignedOut: () =&gt; void;
++}
++
++function identityOf(session: GatewaySession): string {
++  return (
++    session.name ??
++    session.preferredUsername ??
++    session.email ??
++    session.subject
++  );
++}
++
++export function GatewayHeader({
++  session,
++  tenants,
++  selectedTenantId,
++  onSelectTenant,
++  onSignedOut,
++}: GatewayHeaderProps) {
++  const { t } = useTranslation(&quot;openhands&quot;);
++  const spaceLabel = useSpaceLabel();
++  const selectId = React.useId();
++  const identity = identityOf(session);
++
++  const signOut = useMutation({
++    mutationFn: () =&gt; logoutFromGateway(session.csrfToken),
++    meta: { disableToast: true },
++    onSuccess: ({ redirect }) =&gt; {
++      if (redirect) redirectBrowserTo(redirect);
++      onSignedOut();
++    },
++  });
++
++  return (
++    &lt;header
++      data-testid=&quot;gateway-header&quot;
++      className=&quot;flex flex-wrap items-center justify-between gap-3 border-b border-border-input px-4 py-3&quot;
++    &gt;
++      {tenants.length &gt; 0 ? (
++        &lt;div className=&quot;flex items-center gap-2&quot;&gt;
++          &lt;label htmlFor={selectId} className=&quot;text-sm text-muted&quot;&gt;
++            {t(I18nKey.GATEWAY$SPACE_SELECTOR_LABEL)}
++          &lt;/label&gt;
++          &lt;select
++            id={selectId}
++            value={selectedTenantId ?? &quot;&quot;}
++            onChange={(event) =&gt; onSelectTenant(event.target.value)}
++            className=&quot;min-w-48 rounded-lg border border-border-input bg-base-secondary px-3 py-2 text-sm text-contrast&quot;
++          &gt;
++            {selectedTenantId === null &amp;&amp; (
++              &lt;option value=&quot;&quot; disabled&gt;
++                {t(I18nKey.GATEWAY$SPACE_SELECTOR_PLACEHOLDER)}
++              &lt;/option&gt;
++            )}
++            {tenants.map((tenant) =&gt; (
++              &lt;option key={tenant.id} value={tenant.id}&gt;
++                {spaceLabel(tenant)}
++              &lt;/option&gt;
++            ))}
++          &lt;/select&gt;
++        &lt;/div&gt;
++      ) : (
++        &lt;span /&gt;
++      )}
++      &lt;div className=&quot;flex flex-wrap items-center gap-3&quot;&gt;
++        &lt;span
++          data-testid=&quot;gateway-identity&quot;
++          title={session.email ?? undefined}
++          aria-label={t(I18nKey.GATEWAY$SIGNED_IN_AS, { identity })}
++          className=&quot;text-sm text-contrast&quot;
++        &gt;
++          {identity}
++        &lt;/span&gt;
++        &lt;BrandButton
++          type=&quot;button&quot;
++          variant=&quot;secondary&quot;
++          isDisabled={signOut.isPending}
++          aria-busy={signOut.isPending}
++          onClick={() =&gt; signOut.mutate()}
++        &gt;
++          {t(I18nKey.GATEWAY$SIGN_OUT)}
++        &lt;/BrandButton&gt;
++      &lt;/div&gt;
++      {signOut.isError &amp;&amp; (
++        &lt;p role=&quot;alert&quot; className=&quot;w-full text-sm text-feedback-error&quot;&gt;
++          {t(I18nKey.GATEWAY$SIGN_OUT_FAILED)}
++        &lt;/p&gt;
++      )}
++    &lt;/header&gt;
++  );
++}</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-loading.tsx#L1">src/components/features/gateway/gateway-loading.tsx:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-loading.tsx b/src/components/features/gateway/gateway-loading.tsx
+new file mode 100644
+index 0000000..17f2262
+--- /dev/null
++++ b/src/components/features/gateway/gateway-loading.tsx
+@@ -0,0 +1,19 @@
++import { useTranslation } from &quot;react-i18next&quot;;
++import { I18nKey } from &quot;#/i18n/declaration&quot;;
++import { LoadingSpinner } from &quot;#/components/shared/loading-spinner&quot;;
++import { GatewayFullscreen } from &quot;./gateway-fullscreen&quot;;
++
++export function GatewayLoading() {
++  const { t } = useTranslation(&quot;openhands&quot;);
++  return (
++    &lt;GatewayFullscreen&gt;
++      &lt;div
++        role=&quot;status&quot;
++        aria-label={t(I18nKey.GATEWAY$LOADING)}
++        data-testid=&quot;gateway-loading&quot;
++      &gt;
++        &lt;LoadingSpinner size=&quot;large&quot; /&gt;
++      &lt;/div&gt;
++    &lt;/GatewayFullscreen&gt;
++  );
++}</pre></details></section>
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-login-screen.tsx#L1">src/components/features/gateway/gateway-login-screen.tsx:1</a><details><summary>Source changes · +40 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-login-screen.tsx b/src/components/features/gateway/gateway-login-screen.tsx
+new file mode 100644
+index 0000000..a0d2d31
+--- /dev/null
++++ b/src/components/features/gateway/gateway-login-screen.tsx
+@@ -0,0 +1,40 @@
++import { useTranslation } from &quot;react-i18next&quot;;
++import { I18nKey } from &quot;#/i18n/declaration&quot;;
++import { BrandButton } from &quot;#/components/features/settings/brand-button&quot;;
++import { GatewayFullscreen } from &quot;./gateway-fullscreen&quot;;
++import { GatewayStatusCard } from &quot;./gateway-status-card&quot;;
++
++interface GatewayLoginScreenProps {
++  reason: &quot;expired&quot; | &quot;signed-out&quot;;
++  onSignIn: () =&gt; void;
++}
++
++/** Shown when there is no usable session. Carries no name, role or history. */
++export function GatewayLoginScreen({
++  reason,
++  onSignIn,
++}: GatewayLoginScreenProps) {
++  const { t } = useTranslation(&quot;openhands&quot;);
++  const expired = reason === &quot;expired&quot;;
++  return (
++    &lt;GatewayFullscreen&gt;
++      &lt;GatewayStatusCard
++        testId={expired ? &quot;gateway-session-expired&quot; : &quot;gateway-signed-out&quot;}
++        title={t(
++          expired
++            ? I18nKey.GATEWAY$SESSION_EXPIRED_TITLE
++            : I18nKey.GATEWAY$SIGNED_OUT_TITLE,
++        )}
++        body={t(
++          expired
++            ? I18nKey.GATEWAY$SESSION_EXPIRED_BODY
++            : I18nKey.GATEWAY$SIGNED_OUT_BODY,
++        )}
++      &gt;
++        &lt;BrandButton type=&quot;button&quot; variant=&quot;primary&quot; onClick={onSignIn}&gt;
++          {t(I18nKey.GATEWAY$SIGN_IN)}
++        &lt;/BrandButton&gt;
++      &lt;/GatewayStatusCard&gt;
++    &lt;/GatewayFullscreen&gt;
++  );
++}</pre></details></section>
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-spaces.tsx#L1">src/components/features/gateway/gateway-spaces.tsx:1</a><details><summary>Source changes · +104 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-spaces.tsx b/src/components/features/gateway/gateway-spaces.tsx
+new file mode 100644
+index 0000000..0a92a9f
+--- /dev/null
++++ b/src/components/features/gateway/gateway-spaces.tsx
+@@ -0,0 +1,104 @@
++import React from &quot;react&quot;;
++import { useTranslation } from &quot;react-i18next&quot;;
++import { I18nKey } from &quot;#/i18n/declaration&quot;;
++import { buildGatewayLoginUrl } from &quot;#/api/gateway/gateway-client&quot;;
++import { redirectBrowserTo } from &quot;#/api/gateway/gateway-navigation&quot;;
++import { useNavigation } from &quot;#/context/navigation-context&quot;;
++import { useGatewayAccess } from &quot;#/hooks/query/use-gateway-access&quot;;
++import { buildAgentCanvasPath } from &quot;#/utils/base-path&quot;;
++import { buildSpacePath, parseGatewayLocation } from &quot;#/utils/gateway-paths&quot;;
++import { GatewayHeader } from &quot;./gateway-header&quot;;
++import { GatewayLoading } from &quot;./gateway-loading&quot;;
++import { GatewayLoginScreen } from &quot;./gateway-login-screen&quot;;
++import { GatewayStatusCard } from &quot;./gateway-status-card&quot;;
++import { GatewayUnavailableScreen } from &quot;./gateway-unavailable-screen&quot;;
++import { SpaceWorkspace } from &quot;./space-workspace&quot;;
++
++function Redirect({ to }: { to: string }) {
++  const { navigate } = useNavigation();
++  React.useEffect(() =&gt; {
++    navigate(to, { replace: true });
++  }, [navigate, to]);
++  return null;
++}
++
++/** Where the gateway should send the browser back to after a sign in. */
++export function useGatewayReturnTo(): () =&gt; void {
++  const { currentPath, currentSearch } = useNavigation();
++  return React.useCallback(() =&gt; {
++    const returnTo = buildAgentCanvasPath(
++      `${currentPath}${currentSearch ?? &quot;&quot;}`,
++    );
++    redirectBrowserTo(buildGatewayLoginUrl(returnTo));
++  }, [currentPath, currentSearch]);
++}
++
++interface GatewaySpacesProps {
++  onSignedOut: () =&gt; void;
++}
++
++/**
++ * Managed mode while a session may exist. The URL alone says which space is
++ * open, so a reload (or another tab) restores exactly that space, and only if
++ * the gateway still lists it for this account.
++ */
++export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
++  const { t } = useTranslation(&quot;openhands&quot;);
++  const { currentPath, navigate } = useNavigation();
++  const access = useGatewayAccess();
++  const signIn = useGatewayReturnTo();
++
++  if (access.status === &quot;loading&quot;) return &lt;GatewayLoading /&gt;;
++  if (access.status === &quot;unauthenticated&quot;) {
++    return &lt;GatewayLoginScreen reason=&quot;expired&quot; onSignIn={signIn} /&gt;;
++  }
++  if (access.status === &quot;unavailable&quot;) {
++    return &lt;GatewayUnavailableScreen onRetry={access.retry} /&gt;;
++  }
++
++  const { session, tenants } = access;
++  const location = parseGatewayLocation(currentPath);
++  const selected =
++    location.kind === &quot;space&quot;
++      ? (tenants.find((tenant) =&gt; tenant.id === location.tenantId) ?? null)
++      : null;
++
++  let content: React.ReactNode;
++  if (tenants.length === 0) {
++    content = (
++      &lt;GatewayStatusCard
++        testId=&quot;gateway-no-membership&quot;
++        title={t(I18nKey.GATEWAY$NO_MEMBERSHIP_TITLE)}
++        body={t(I18nKey.GATEWAY$NO_MEMBERSHIP_BODY)}
++      /&gt;
++    );
++  } else if (location.kind !== &quot;space&quot;) {
++    // The gateway lists the personal space first.
++    content = &lt;Redirect to={buildSpacePath(tenants[0].id)} /&gt;;
++  } else if (selected === null) {
++    // Removed, archived, never granted or malformed: one answer for all of
++    // them, so nothing about the space (not even its name) is revealed.
++    content = (
++      &lt;GatewayStatusCard
++        testId=&quot;gateway-space-unavailable&quot;
++        title={t(I18nKey.GATEWAY$SPACE_UNAVAILABLE_TITLE)}
++        body={t(I18nKey.GATEWAY$SPACE_UNAVAILABLE_BODY)}
++      /&gt;
++    );
++  } else {
++    content = &lt;SpaceWorkspace tenant={selected} /&gt;;
++  }
++
++  return (
++    &lt;div className=&quot;flex min-h-screen flex-col bg-canvas-base text-contrast&quot;&gt;
++      &lt;GatewayHeader
++        session={session}
++        tenants={tenants}
++        selectedTenantId={selected?.id ?? null}
++        onSelectTenant={(tenantId) =&gt; navigate(buildSpacePath(tenantId))}
++        onSignedOut={onSignedOut}
++      /&gt;
++      &lt;main className=&quot;flex-1&quot;&gt;{content}&lt;/main&gt;
++    &lt;/div&gt;
++  );
++}</pre></details></section>
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-status-card.tsx#L1">src/components/features/gateway/gateway-status-card.tsx:1</a><details><summary>Source changes · +30 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-status-card.tsx b/src/components/features/gateway/gateway-status-card.tsx
+new file mode 100644
+index 0000000..d2a4b16
+--- /dev/null
++++ b/src/components/features/gateway/gateway-status-card.tsx
+@@ -0,0 +1,30 @@
++import React from &quot;react&quot;;
++
++interface GatewayStatusCardProps {
++  testId: string;
++  title: string;
++  body: string;
++  /** `h1` when the card is the page, `h2` under a space&#x27;s own heading. */
++  headingLevel?: &quot;h1&quot; | &quot;h2&quot;;
++  children?: React.ReactNode;
++}
++
++/** One centred message, used for every state in which no space is shown. */
++export function GatewayStatusCard({
++  testId,
++  title,
++  body,
++  headingLevel: Heading = &quot;h1&quot;,
++  children,
++}: GatewayStatusCardProps) {
++  return (
++    &lt;section
++      data-testid={testId}
++      className=&quot;mx-auto flex max-w-lg flex-col items-center gap-4 px-6 py-16 text-center&quot;
++    &gt;
++      &lt;Heading className=&quot;text-xl font-semibold text-contrast&quot;&gt;{title}&lt;/Heading&gt;
++      &lt;p className=&quot;text-sm text-muted&quot;&gt;{body}&lt;/p&gt;
++      {children}
++    &lt;/section&gt;
++  );
++}</pre></details></section>
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-unavailable-screen.tsx#L1">src/components/features/gateway/gateway-unavailable-screen.tsx:1</a><details><summary>Source changes · +28 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-unavailable-screen.tsx b/src/components/features/gateway/gateway-unavailable-screen.tsx
+new file mode 100644
+index 0000000..f9c48d0
+--- /dev/null
++++ b/src/components/features/gateway/gateway-unavailable-screen.tsx
+@@ -0,0 +1,28 @@
++import { useTranslation } from &quot;react-i18next&quot;;
++import { I18nKey } from &quot;#/i18n/declaration&quot;;
++import { BrandButton } from &quot;#/components/features/settings/brand-button&quot;;
++import { GatewayFullscreen } from &quot;./gateway-fullscreen&quot;;
++import { GatewayStatusCard } from &quot;./gateway-status-card&quot;;
++
++interface GatewayUnavailableScreenProps {
++  onRetry: () =&gt; void;
++}
++
++export function GatewayUnavailableScreen({
++  onRetry,
++}: GatewayUnavailableScreenProps) {
++  const { t } = useTranslation(&quot;openhands&quot;);
++  return (
++    &lt;GatewayFullscreen&gt;
++      &lt;GatewayStatusCard
++        testId=&quot;gateway-unavailable&quot;
++        title={t(I18nKey.GATEWAY$UNAVAILABLE_TITLE)}
++        body={t(I18nKey.GATEWAY$UNAVAILABLE_BODY)}
++      &gt;
++        &lt;BrandButton type=&quot;button&quot; variant=&quot;secondary&quot; onClick={onRetry}&gt;
++          {t(I18nKey.GATEWAY$RETRY)}
++        &lt;/BrandButton&gt;
++      &lt;/GatewayStatusCard&gt;
++    &lt;/GatewayFullscreen&gt;
++  );
++}</pre></details></section>
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/space-workspace.tsx#L1">src/components/features/gateway/space-workspace.tsx:1</a><details><summary>Source changes · +50 −0</summary><pre>diff --git a/src/components/features/gateway/space-workspace.tsx b/src/components/features/gateway/space-workspace.tsx
+new file mode 100644
+index 0000000..dc0d06e
+--- /dev/null
++++ b/src/components/features/gateway/space-workspace.tsx
+@@ -0,0 +1,50 @@
++import { useTranslation } from &quot;react-i18next&quot;;
++import { I18nKey } from &quot;#/i18n/declaration&quot;;
++import type {
++  GatewayTenant,
++  GatewayTenantRole,
++} from &quot;#/api/gateway/gateway-types&quot;;
++import { GatewayStatusCard } from &quot;./gateway-status-card&quot;;
++
++const ROLE_LABEL_KEYS: Record&lt;GatewayTenantRole, I18nKey&gt; = {
++  owner: I18nKey.GATEWAY$ROLE_OWNER,
++  admin: I18nKey.GATEWAY$ROLE_ADMIN,
++  member: I18nKey.GATEWAY$ROLE_MEMBER,
++  reader: I18nKey.GATEWAY$ROLE_READER,
++};
++
++export function useSpaceLabel() {
++  const { t } = useTranslation(&quot;openhands&quot;);
++  return (tenant: GatewayTenant) =&gt;
++    tenant.kind === &quot;personal&quot;
++      ? t(I18nKey.GATEWAY$PERSONAL_SPACE)
++      : (tenant.name ?? &quot;&quot;);
++}
++
++/**
++ * The page of one authorised space. Execution goes through kagent only and no
++ * kagent session exists yet, so this says so instead of offering anything to run.
++ */
++export function SpaceWorkspace({ tenant }: { tenant: GatewayTenant }) {
++  const { t } = useTranslation(&quot;openhands&quot;);
++  const spaceLabel = useSpaceLabel();
++  return (
++    &lt;div data-testid=&quot;gateway-space&quot; className=&quot;flex flex-col items-center&quot;&gt;
++      &lt;div className=&quot;flex flex-col items-center gap-1 pt-12 text-center&quot;&gt;
++        &lt;h1 className=&quot;text-2xl font-semibold text-contrast&quot;&gt;
++          {spaceLabel(tenant)}
++        &lt;/h1&gt;
++        &lt;p className=&quot;text-sm text-muted&quot;&gt;
++          {t(I18nKey.GATEWAY$ROLE_LABEL)}:{&quot; &quot;}
++          &lt;span&gt;{t(ROLE_LABEL_KEYS[tenant.role])}&lt;/span&gt;
++        &lt;/p&gt;
++      &lt;/div&gt;
++      &lt;GatewayStatusCard
++        testId=&quot;gateway-execution-unavailable&quot;
++        headingLevel=&quot;h2&quot;
++        title={t(I18nKey.GATEWAY$EXECUTION_UNAVAILABLE_TITLE)}
++        body={t(I18nKey.GATEWAY$EXECUTION_UNAVAILABLE_BODY)}
++      /&gt;
++    &lt;/div&gt;
++  );
++}</pre></details></section>
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/providers/agent-server-ui-providers.tsx#L1">src/components/providers/agent-server-ui-providers.tsx:1</a><details><summary>Source changes · +3 −1</summary><pre>diff --git a/src/components/providers/agent-server-ui-providers.tsx b/src/components/providers/agent-server-ui-providers.tsx
+index 487189b..a7abc80 100644
+--- a/src/components/providers/agent-server-ui-providers.tsx
++++ b/src/components/providers/agent-server-ui-providers.tsx
+@@ -19,6 +19,7 @@ import { CloudOrganizationBoundary } from &quot;#/components/features/backends/cloud-
+ import { useHydrateFreeModels } from &quot;#/hooks/query/use-free-models&quot;;
+ import type { TelemetryConfig } from &quot;#/services/telemetry&quot;;
+ import type { FeaturePolicy } from &quot;../../feature-policy/feature-policy&quot;;
++import { isGatewayEnabled } from &quot;#/api/gateway/gateway-config&quot;;
+ import { FeaturePolicyProvider } from &quot;#/feature-policy/feature-policy-context&quot;;
+ import { TelemetryProvider } from &quot;./telemetry-provider&quot;;
+ import {
+@@ -123,7 +124,8 @@ export function AgentServerUIProviders({
+   );
+   const content = (
+     &lt;TelemetryProvider config={posthogConfig}&gt;
+-      &lt;FreeModelsHydrator /&gt;
++      {/* Managed mode never reads model flags from a local or Cloud backend. */}
++      {!isGatewayEnabled() &amp;&amp; &lt;FreeModelsHydrator /&gt;}
+       {resolveCloudOrganization ? (
+         &lt;CloudOrganizationBoundary&gt;{gatedChildren}&lt;/CloudOrganizationBoundary&gt;
+       ) : (</pre></details></section>
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/entry.client.tsx#L1">src/entry.client.tsx:1</a><details><summary>Source changes · +13 −3</summary><pre>diff --git a/src/entry.client.tsx b/src/entry.client.tsx
+index 9915719..de4ace9 100644
+--- a/src/entry.client.tsx
++++ b/src/entry.client.tsx
+@@ -11,6 +11,7 @@ import {
+   AgentServerUIProviders,
+   DEFAULT_AGENT_SERVER_ANALYTICS,
+ } from &quot;./components/providers&quot;;
++import { isGatewayEnabled } from &quot;./api/gateway/gateway-config&quot;;
+ import { installMarsWebBridge } from &quot;./api/mars/mars-web-bridge&quot;;
+ import { redeemPairingLink } from &quot;./api/mars/pairing&quot;;
+ import { buildAgentCanvasPath } from &quot;./utils/base-path&quot;;
+@@ -26,10 +27,14 @@ if (slashedUrl) {
+ }
+
+ async function prepareApp() {
++  // Managed mode has no local backend to pair with and no DigitalOcean bridge:
++  // it only talks to the gateway on this origin.
++  const managedMode = isGatewayEnabled();
++
+   // A pairing link (`&lt;base path&gt;/pair#…`) from a device that is already in:
+   // redeem it, then start over so everything reads the saved key from the
+   // beginning.
+-  if (await redeemPairingLink()) {
++  if (!managedMode &amp;&amp; (await redeemPairingLink())) {
+     window.location.replace(buildAgentCanvasPath(&quot;/&quot;));
+     await new Promise&lt;never&gt;(() =&gt; {});
+   }
+@@ -37,7 +42,10 @@ async function prepareApp() {
+   // DigitalOcean Managed Agents in the browser: present only when the server
+   // this page came from hosts the MARS bridge (scripts/mars-web-bridge.mjs).
+   // Must settle before render — the UI reads `window.marsBridge` synchronously.
+-  await Promise.all([waitForI18n(), installMarsWebBridge()]);
++  await Promise.all([
++    waitForI18n(),
++    managedMode ? Promise.resolve() : installMarsWebBridge(),
++  ]);
+
+   if (shouldStartMockWorker()) {
+     const { worker } = await import(&quot;./mocks/browser&quot;);
+@@ -60,7 +68,9 @@ prepareApp().then(() =&gt;
+       document,
+       &lt;StrictMode&gt;
+         &lt;AgentServerUIProviders
+-          analytics={DEFAULT_AGENT_SERVER_ANALYTICS}
++          analytics={
++            isGatewayEnabled() ? false : DEFAULT_AGENT_SERVER_ANALYTICS
++          }
+           withStyleRoot={false}
+         &gt;
+           &lt;HydratedRouter /&gt;</pre></details></section>
+<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/hooks/query/query-keys.ts#L1">src/hooks/query/query-keys.ts:1</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/src/hooks/query/query-keys.ts b/src/hooks/query/query-keys.ts
+index ed53150..ea5ba98 100644
+--- a/src/hooks/query/query-keys.ts
++++ b/src/hooks/query/query-keys.ts
+@@ -12,6 +12,12 @@ export const QUERY_KEYS = {
+   MAIN_APP_COOKIE_AUTH: [&quot;main-app-cookie-auth&quot;] as const,
+ } as const;
+
++/** Managed mode: the gateway session and the spaces the account may open. */
++export const GATEWAY_QUERY_KEYS = {
++  all: [&quot;gateway&quot;] as const,
++  access: [&quot;gateway&quot;, &quot;access&quot;] as const,
++} as const;
++
+ export const CONVERSATION_CONFIGURATION_QUERY_KEYS = {
+   modelRouterAll: [&quot;conversation-configuration-model-router&quot;] as const,
+   llmSessionRuntimeAll: [&quot;conversation-llm-session-runtime&quot;] as const,</pre></details></section>
+<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/hooks/query/use-gateway-access.ts#L1">src/hooks/query/use-gateway-access.ts:1</a><details><summary>Source changes · +100 −0</summary><pre>diff --git a/src/hooks/query/use-gateway-access.ts b/src/hooks/query/use-gateway-access.ts
+new file mode 100644
+index 0000000..494f189
+--- /dev/null
++++ b/src/hooks/query/use-gateway-access.ts
+@@ -0,0 +1,100 @@
++import React from &quot;react&quot;;
++import { useQuery, useQueryClient } from &quot;@tanstack/react-query&quot;;
++import {
++  GatewayError,
++  fetchGatewaySession,
++  fetchGatewayTenants,
++  isGatewayUnauthenticated,
++} from &quot;#/api/gateway/gateway-client&quot;;
++import type {
++  GatewaySession,
++  GatewayTenant,
++} from &quot;#/api/gateway/gateway-types&quot;;
++import { GATEWAY_QUERY_KEYS } from &quot;./query-keys&quot;;
++
++export type GatewayAccess =
++  | { status: &quot;loading&quot; }
++  | { status: &quot;unauthenticated&quot; }
++  | { status: &quot;unavailable&quot;; retry: () =&gt; void }
++  | { status: &quot;ready&quot;; session: GatewaySession; tenants: GatewayTenant[] };
++
++/** `setTimeout` cannot wait longer than a signed 32 bit number of milliseconds. */
++const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
++
++// Authorisation must be re-checked on every load and every return to the tab,
++// and a failed check must not leave earlier data on screen: nothing is cached
++// once the screen is gone, and nothing is retried silently.
++const FRESH_ACCESS_QUERY_OPTIONS = {
++  retry: false,
++  gcTime: 0,
++  staleTime: 0,
++  refetchOnMount: &quot;always&quot;,
++  refetchOnWindowFocus: true,
++  refetchOnReconnect: true,
++  meta: { disableToast: true },
++} as const;
++
++function useIsPast(deadlineMs: number | null): boolean {
++  const [now, setNow] = React.useState(() =&gt; Date.now());
++
++  React.useEffect(() =&gt; {
++    if (deadlineMs === null || now &gt;= deadlineMs) return undefined;
++    const remaining = deadlineMs - Date.now();
++    if (remaining &lt;= 0) {
++      setNow(Date.now());
++      return undefined;
++    }
++    const timer = setTimeout(
++      () =&gt; setNow(Date.now()),
++      Math.min(remaining, MAX_TIMER_DELAY_MS),
++    );
++    return () =&gt; clearTimeout(timer);
++  }, [deadlineMs, now]);
++
++  return deadlineMs !== null &amp;&amp; now &gt;= deadlineMs;
++}
++
++/**
++ * What the signed in account may do in managed mode: its session and the
++ * spaces the gateway lists for it. The only source is the gateway; any failure
++ * is shown as such and never turned into access.
++ */
++export function useGatewayAccess(): GatewayAccess {
++  const queryClient = useQueryClient();
++  const access = useQuery({
++    queryKey: GATEWAY_QUERY_KEYS.access,
++    queryFn: async () =&gt; {
++      // Another tab can replace the shared session cookie during the list
++      // request. Publish the identity and spaces together after verification.
++      const before = await fetchGatewaySession();
++      if (before.expiresAt &lt;= Date.now())
++        throw new GatewayError(&quot;unauthenticated&quot;);
++      const tenants = await fetchGatewayTenants();
++      const session = await fetchGatewaySession();
++      if (session.expiresAt &lt;= Date.now())
++        throw new GatewayError(&quot;unauthenticated&quot;);
++      if (
++        before.issuer !== session.issuer ||
++        before.subject !== session.subject ||
++        before.csrfToken !== session.csrfToken
++      ) {
++        throw new GatewayError(&quot;unavailable&quot;);
++      }
++      return { session, tenants };
++    },
++    ...FRESH_ACCESS_QUERY_OPTIONS,
++  });
++  const expired = useIsPast(access.data?.session.expiresAt ?? null);
++  const retry = React.useCallback(() =&gt; {
++    void queryClient.resetQueries({ queryKey: GATEWAY_QUERY_KEYS.all });
++  }, [queryClient]);
++
++  if (access.isFetching) return { status: &quot;loading&quot; };
++  if (isGatewayUnauthenticated(access.error))
++    return { status: &quot;unauthenticated&quot; };
++  if (access.isError || access.isPaused)
++    return { status: &quot;unavailable&quot;, retry };
++  if (!access.data) return { status: &quot;loading&quot; };
++  if (expired) return { status: &quot;unauthenticated&quot; };
++  return { status: &quot;ready&quot;, ...access.data };
++}</pre></details></section>
+<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/i18n/translation.json#L1">src/i18n/translation.json:1</a><details><summary>Source changes · +468 −0</summary><pre>diff --git a/src/i18n/translation.json b/src/i18n/translation.json
+index 58f7a91..ca1cf9f 100644
+--- a/src/i18n/translation.json
++++ b/src/i18n/translation.json
+@@ -52469,5 +52469,473 @@
+     &quot;uk&quot;: &quot;{{count}} потребують вас&quot;,
+     &quot;ca&quot;: &quot;{{count}} et necessiten&quot;,
+     &quot;id&quot;: &quot;{{count}} membutuhkan Anda&quot;
++  },
++  &quot;GATEWAY$LOADING&quot;: {
++    &quot;en&quot;: &quot;Loading your spaces&quot;,
++    &quot;ja&quot;: &quot;スペースを読み込み中&quot;,
++    &quot;zh-CN&quot;: &quot;正在加载你的空间&quot;,
++    &quot;zh-TW&quot;: &quot;正在載入你的空間&quot;,
++    &quot;ko-KR&quot;: &quot;스페이스를 불러오는 중&quot;,
++    &quot;no&quot;: &quot;Laster områdene dine&quot;,
++    &quot;it&quot;: &quot;Caricamento dei tuoi spazi&quot;,
++    &quot;pt&quot;: &quot;Carregando seus espaços&quot;,
++    &quot;es&quot;: &quot;Cargando tus espacios&quot;,
++    &quot;ar&quot;: &quot;جارٍ تحميل مساحاتك&quot;,
++    &quot;fr&quot;: &quot;Chargement de vos espaces&quot;,
++    &quot;tr&quot;: &quot;Alanlarınız yükleniyor&quot;,
++    &quot;de&quot;: &quot;Deine Bereiche werden geladen&quot;,
++    &quot;uk&quot;: &quot;Завантаження ваших просторів&quot;,
++    &quot;ca&quot;: &quot;S&#x27;estan carregant els teus espais&quot;,
++    &quot;id&quot;: &quot;Memuat ruang Anda&quot;
++  },
++  &quot;GATEWAY$SESSION_EXPIRED_TITLE&quot;: {
++    &quot;en&quot;: &quot;Your session has expired&quot;,
++    &quot;ja&quot;: &quot;セッションの有効期限が切れました&quot;,
++    &quot;zh-CN&quot;: &quot;你的会话已过期&quot;,
++    &quot;zh-TW&quot;: &quot;你的工作階段已過期&quot;,
++    &quot;ko-KR&quot;: &quot;세션이 만료되었습니다&quot;,
++    &quot;no&quot;: &quot;Økten din har utløpt&quot;,
++    &quot;it&quot;: &quot;La tua sessione è scaduta&quot;,
++    &quot;pt&quot;: &quot;Sua sessão expirou&quot;,
++    &quot;es&quot;: &quot;Tu sesión ha caducado&quot;,
++    &quot;ar&quot;: &quot;انتهت صلاحية جلستك&quot;,
++    &quot;fr&quot;: &quot;Votre session a expiré&quot;,
++    &quot;tr&quot;: &quot;Oturumunuzun süresi doldu&quot;,
++    &quot;de&quot;: &quot;Deine Sitzung ist abgelaufen&quot;,
++    &quot;uk&quot;: &quot;Термін дії вашого сеансу минув&quot;,
++    &quot;ca&quot;: &quot;La teva sessió ha caducat&quot;,
++    &quot;id&quot;: &quot;Sesi Anda telah berakhir&quot;
++  },
++  &quot;GATEWAY$SESSION_EXPIRED_BODY&quot;: {
++    &quot;en&quot;: &quot;Sign in again to get back to your spaces.&quot;,
++    &quot;ja&quot;: &quot;もう一度サインインして、スペースに戻ってください。&quot;,
++    &quot;zh-CN&quot;: &quot;请重新登录以返回你的空间。&quot;,
++    &quot;zh-TW&quot;: &quot;請重新登入以返回你的空間。&quot;,
++    &quot;ko-KR&quot;: &quot;다시 로그인하여 스페이스로 돌아가세요.&quot;,
++    &quot;no&quot;: &quot;Logg inn på nytt for å komme tilbake til områdene dine.&quot;,
++    &quot;it&quot;: &quot;Accedi di nuovo per tornare ai tuoi spazi.&quot;,
++    &quot;pt&quot;: &quot;Entre novamente para voltar aos seus espaços.&quot;,
++    &quot;es&quot;: &quot;Inicia sesión de nuevo para volver a tus espacios.&quot;,
++    &quot;ar&quot;: &quot;سجّل الدخول مرة أخرى للعودة إلى مساحاتك.&quot;,
++    &quot;fr&quot;: &quot;Reconnectez-vous pour retrouver vos espaces.&quot;,
++    &quot;tr&quot;: &quot;Alanlarınıza dönmek için yeniden oturum açın.&quot;,
++    &quot;de&quot;: &quot;Melde dich erneut an, um zu deinen Bereichen zurückzukehren.&quot;,
++    &quot;uk&quot;: &quot;Увійдіть знову, щоб повернутися до своїх просторів.&quot;,
++    &quot;ca&quot;: &quot;Torna a iniciar la sessió per tornar als teus espais.&quot;,
++    &quot;id&quot;: &quot;Masuk lagi untuk kembali ke ruang Anda.&quot;
++  },
++  &quot;GATEWAY$SIGN_IN&quot;: {
++    &quot;en&quot;: &quot;Sign in&quot;,
++    &quot;ja&quot;: &quot;サインイン&quot;,
++    &quot;zh-CN&quot;: &quot;登录&quot;,
++    &quot;zh-TW&quot;: &quot;登入&quot;,
++    &quot;ko-KR&quot;: &quot;로그인&quot;,
++    &quot;no&quot;: &quot;Logg inn&quot;,
++    &quot;it&quot;: &quot;Accedi&quot;,
++    &quot;pt&quot;: &quot;Entrar&quot;,
++    &quot;es&quot;: &quot;Iniciar sesión&quot;,
++    &quot;ar&quot;: &quot;تسجيل الدخول&quot;,
++    &quot;fr&quot;: &quot;Se connecter&quot;,
++    &quot;tr&quot;: &quot;Oturum aç&quot;,
++    &quot;de&quot;: &quot;Anmelden&quot;,
++    &quot;uk&quot;: &quot;Увійти&quot;,
++    &quot;ca&quot;: &quot;Inicia la sessió&quot;,
++    &quot;id&quot;: &quot;Masuk&quot;
++  },
++  &quot;GATEWAY$SIGN_OUT&quot;: {
++    &quot;en&quot;: &quot;Sign out&quot;,
++    &quot;ja&quot;: &quot;サインアウト&quot;,
++    &quot;zh-CN&quot;: &quot;退出登录&quot;,
++    &quot;zh-TW&quot;: &quot;登出&quot;,
++    &quot;ko-KR&quot;: &quot;로그아웃&quot;,
++    &quot;no&quot;: &quot;Logg ut&quot;,
++    &quot;it&quot;: &quot;Esci&quot;,
++    &quot;pt&quot;: &quot;Sair&quot;,
++    &quot;es&quot;: &quot;Cerrar sesión&quot;,
++    &quot;ar&quot;: &quot;تسجيل الخروج&quot;,
++    &quot;fr&quot;: &quot;Se déconnecter&quot;,
++    &quot;tr&quot;: &quot;Oturumu kapat&quot;,
++    &quot;de&quot;: &quot;Abmelden&quot;,
++    &quot;uk&quot;: &quot;Вийти&quot;,
++    &quot;ca&quot;: &quot;Tanca la sessió&quot;,
++    &quot;id&quot;: &quot;Keluar&quot;
++  },
++  &quot;GATEWAY$SIGN_OUT_FAILED&quot;: {
++    &quot;en&quot;: &quot;Sign out failed. You are still signed in, try again.&quot;,
++    &quot;ja&quot;: &quot;サインアウトに失敗しました。まだサインインしています。もう一度お試しください。&quot;,
++    &quot;zh-CN&quot;: &quot;退出登录失败。你仍处于登录状态，请重试。&quot;,
++    &quot;zh-TW&quot;: &quot;登出失敗。你仍處於登入狀態，請再試一次。&quot;,
++    &quot;ko-KR&quot;: &quot;로그아웃에 실패했습니다. 아직 로그인된 상태이니 다시 시도하세요.&quot;,
++    &quot;no&quot;: &quot;Utlogging mislyktes. Du er fortsatt logget inn, prøv igjen.&quot;,
++    &quot;it&quot;: &quot;Disconnessione non riuscita. Sei ancora connesso, riprova.&quot;,
++    &quot;pt&quot;: &quot;Falha ao sair. Você ainda está conectado, tente novamente.&quot;,
++    &quot;es&quot;: &quot;No se pudo cerrar la sesión. Sigues conectado, inténtalo de nuevo.&quot;,
++    &quot;ar&quot;: &quot;تعذّر تسجيل الخروج. ما زلت متصلاً، حاول مرة أخرى.&quot;,
++    &quot;fr&quot;: &quot;La déconnexion a échoué. Vous êtes toujours connecté, réessayez.&quot;,
++    &quot;tr&quot;: &quot;Oturum kapatılamadı. Hâlâ oturumunuz açık, tekrar deneyin.&quot;,
++    &quot;de&quot;: &quot;Abmeldung fehlgeschlagen. Du bist weiterhin angemeldet, versuche es erneut.&quot;,
++    &quot;uk&quot;: &quot;Не вдалося вийти. Ви все ще в системі, спробуйте ще раз.&quot;,
++    &quot;ca&quot;: &quot;No s&#x27;ha pogut tancar la sessió. Encara hi ets, torna-ho a provar.&quot;,
++    &quot;id&quot;: &quot;Gagal keluar. Anda masih masuk, coba lagi.&quot;
++  },
++  &quot;GATEWAY$SIGNED_OUT_TITLE&quot;: {
++    &quot;en&quot;: &quot;You are signed out&quot;,
++    &quot;ja&quot;: &quot;サインアウトしました&quot;,
++    &quot;zh-CN&quot;: &quot;你已退出登录&quot;,
++    &quot;zh-TW&quot;: &quot;你已登出&quot;,
++    &quot;ko-KR&quot;: &quot;로그아웃되었습니다&quot;,
++    &quot;no&quot;: &quot;Du er logget ut&quot;,
++    &quot;it&quot;: &quot;Hai effettuato la disconnessione&quot;,
++    &quot;pt&quot;: &quot;Você saiu da conta&quot;,
++    &quot;es&quot;: &quot;Has cerrado sesión&quot;,
++    &quot;ar&quot;: &quot;لقد سجّلت الخروج&quot;,
++    &quot;fr&quot;: &quot;Vous êtes déconnecté&quot;,
++    &quot;tr&quot;: &quot;Oturumunuz kapatıldı&quot;,
++    &quot;de&quot;: &quot;Du bist abgemeldet&quot;,
++    &quot;uk&quot;: &quot;Ви вийшли із системи&quot;,
++    &quot;ca&quot;: &quot;Has tancat la sessió&quot;,
++    &quot;id&quot;: &quot;Anda telah keluar&quot;
++  },
++  &quot;GATEWAY$SIGNED_OUT_BODY&quot;: {
++    &quot;en&quot;: &quot;Nothing from your spaces is kept on this screen. Sign in to open them again.&quot;,
++    &quot;ja&quot;: &quot;この画面にスペースの内容は残っていません。再度開くにはサインインしてください。&quot;,
++    &quot;zh-CN&quot;: &quot;此屏幕上不会保留你空间中的任何内容。登录后可再次打开。&quot;,
++    &quot;zh-TW&quot;: &quot;此畫面不會保留你空間中的任何內容。登入後即可再次開啟。&quot;,
++    &quot;ko-KR&quot;: &quot;이 화면에는 스페이스의 어떤 내용도 남아 있지 않습니다. 다시 열려면 로그인하세요.&quot;,
++    &quot;no&quot;: &quot;Ingenting fra områdene dine er lagret på denne skjermen. Logg inn for å åpne dem igjen.&quot;,
++    &quot;it&quot;: &quot;Nessun contenuto dei tuoi spazi resta su questa schermata. Accedi per riaprirli.&quot;,
++    &quot;pt&quot;: &quot;Nada dos seus espaços fica nesta tela. Entre para abri-los novamente.&quot;,
++    &quot;es&quot;: &quot;Nada de tus espacios se conserva en esta pantalla. Inicia sesión para abrirlos de nuevo.&quot;,
++    &quot;ar&quot;: &quot;لا يُحتفظ بأي شيء من مساحاتك على هذه الشاشة. سجّل الدخول لفتحها مرة أخرى.&quot;,
++    &quot;fr&quot;: &quot;Rien de vos espaces n&#x27;est conservé sur cet écran. Connectez-vous pour les rouvrir.&quot;,
++    &quot;tr&quot;: &quot;Alanlarınızdan hiçbir şey bu ekranda tutulmaz. Yeniden açmak için oturum açın.&quot;,
++    &quot;de&quot;: &quot;Nichts aus deinen Bereichen bleibt auf diesem Bildschirm erhalten. Melde dich an, um sie wieder zu öffnen.&quot;,
++    &quot;uk&quot;: &quot;На цьому екрані нічого з ваших просторів не зберігається. Увійдіть, щоб відкрити їх знову.&quot;,
++    &quot;ca&quot;: &quot;No es conserva res dels teus espais en aquesta pantalla. Inicia la sessió per tornar-los a obrir.&quot;,
++    &quot;id&quot;: &quot;Tidak ada isi ruang Anda yang disimpan di layar ini. Masuk untuk membukanya kembali.&quot;
++  },
++  &quot;GATEWAY$UNAVAILABLE_TITLE&quot;: {
++    &quot;en&quot;: &quot;Your spaces are unavailable&quot;,
++    &quot;ja&quot;: &quot;スペースを利用できません&quot;,
++    &quot;zh-CN&quot;: &quot;无法使用你的空间&quot;,
++    &quot;zh-TW&quot;: &quot;無法使用你的空間&quot;,
++    &quot;ko-KR&quot;: &quot;스페이스를 사용할 수 없습니다&quot;,
++    &quot;no&quot;: &quot;Områdene dine er utilgjengelige&quot;,
++    &quot;it&quot;: &quot;I tuoi spazi non sono disponibili&quot;,
++    &quot;pt&quot;: &quot;Seus espaços estão indisponíveis&quot;,
++    &quot;es&quot;: &quot;Tus espacios no están disponibles&quot;,
++    &quot;ar&quot;: &quot;مساحاتك غير متاحة&quot;,
++    &quot;fr&quot;: &quot;Vos espaces sont indisponibles&quot;,
++    &quot;tr&quot;: &quot;Alanlarınız kullanılamıyor&quot;,
++    &quot;de&quot;: &quot;Deine Bereiche sind nicht verfügbar&quot;,
++    &quot;uk&quot;: &quot;Ваші простори недоступні&quot;,
++    &quot;ca&quot;: &quot;Els teus espais no estan disponibles&quot;,
++    &quot;id&quot;: &quot;Ruang Anda tidak tersedia&quot;
++  },
++  &quot;GATEWAY$UNAVAILABLE_BODY&quot;: {
++    &quot;en&quot;: &quot;The gateway did not answer. Nothing runs until it does, and no local mode is used instead.&quot;,
++    &quot;ja&quot;: &quot;ゲートウェイが応答しませんでした。応答があるまで何も実行されず、ローカルモードにも切り替わりません。&quot;,
++    &quot;zh-CN&quot;: &quot;网关没有响应。在其恢复之前不会运行任何内容，也不会改用本地模式。&quot;,
++    &quot;zh-TW&quot;: &quot;閘道沒有回應。在其恢復之前不會執行任何內容，也不會改用本機模式。&quot;,
++    &quot;ko-KR&quot;: &quot;게이트웨이가 응답하지 않았습니다. 응답할 때까지 아무것도 실행되지 않으며 로컬 모드로 전환되지도 않습니다.&quot;,
++    &quot;no&quot;: &quot;Gatewayen svarte ikke. Ingenting kjøres før den svarer, og lokal modus brukes ikke i stedet.&quot;,
++    &quot;it&quot;: &quot;Il gateway non ha risposto. Nulla viene eseguito finché non risponde e non viene usata la modalità locale.&quot;,
++    &quot;pt&quot;: &quot;O gateway não respondeu. Nada é executado até que ele responda, e o modo local não é usado no lugar.&quot;,
++    &quot;es&quot;: &quot;El gateway no respondió. No se ejecuta nada hasta que lo haga y no se usa el modo local en su lugar.&quot;,
++    &quot;ar&quot;: &quot;لم تستجب البوابة. لن يتم تشغيل أي شيء حتى تستجيب، ولن يُستخدم الوضع المحلي بدلاً منها.&quot;,
++    &quot;fr&quot;: &quot;La passerelle n&#x27;a pas répondu. Rien ne s&#x27;exécute tant qu&#x27;elle ne répond pas, et le mode local n&#x27;est pas utilisé à la place.&quot;,
++    &quot;tr&quot;: &quot;Ağ geçidi yanıt vermedi. Yanıt verene kadar hiçbir şey çalışmaz ve yerine yerel mod kullanılmaz.&quot;,
++    &quot;de&quot;: &quot;Das Gateway hat nicht geantwortet. Bis dahin wird nichts ausgeführt, und der lokale Modus wird nicht als Ersatz genutzt.&quot;,
++    &quot;uk&quot;: &quot;Шлюз не відповів. Доки він не відповість, нічого не виконується, а локальний режим замість нього не використовується.&quot;,
++    &quot;ca&quot;: &quot;La passarel·la no ha respost. No s&#x27;executa res fins que ho faci i no s&#x27;utilitza el mode local en lloc seu.&quot;,
++    &quot;id&quot;: &quot;Gateway tidak merespons. Tidak ada yang berjalan sampai gateway merespons, dan mode lokal tidak digunakan sebagai gantinya.&quot;
++  },
++  &quot;GATEWAY$RETRY&quot;: {
++    &quot;en&quot;: &quot;Try again&quot;,
++    &quot;ja&quot;: &quot;再試行&quot;,
++    &quot;zh-CN&quot;: &quot;重试&quot;,
++    &quot;zh-TW&quot;: &quot;重試&quot;,
++    &quot;ko-KR&quot;: &quot;다시 시도&quot;,
++    &quot;no&quot;: &quot;Prøv igjen&quot;,
++    &quot;it&quot;: &quot;Riprova&quot;,
++    &quot;pt&quot;: &quot;Tentar novamente&quot;,
++    &quot;es&quot;: &quot;Reintentar&quot;,
++    &quot;ar&quot;: &quot;إعادة المحاولة&quot;,
++    &quot;fr&quot;: &quot;Réessayer&quot;,
++    &quot;tr&quot;: &quot;Tekrar dene&quot;,
++    &quot;de&quot;: &quot;Erneut versuchen&quot;,
++    &quot;uk&quot;: &quot;Спробувати ще раз&quot;,
++    &quot;ca&quot;: &quot;Torna-ho a provar&quot;,
++    &quot;id&quot;: &quot;Coba lagi&quot;
++  },
++  &quot;GATEWAY$NO_MEMBERSHIP_TITLE&quot;: {
++    &quot;en&quot;: &quot;No space available&quot;,
++    &quot;ja&quot;: &quot;利用できるスペースがありません&quot;,
++    &quot;zh-CN&quot;: &quot;没有可用的空间&quot;,
++    &quot;zh-TW&quot;: &quot;沒有可用的空間&quot;,
++    &quot;ko-KR&quot;: &quot;사용할 수 있는 스페이스가 없습니다&quot;,
++    &quot;no&quot;: &quot;Ingen tilgjengelige områder&quot;,
++    &quot;it&quot;: &quot;Nessuno spazio disponibile&quot;,
++    &quot;pt&quot;: &quot;Nenhum espaço disponível&quot;,
++    &quot;es&quot;: &quot;Ningún espacio disponible&quot;,
++    &quot;ar&quot;: &quot;لا توجد مساحة متاحة&quot;,
++    &quot;fr&quot;: &quot;Aucun espace disponible&quot;,
++    &quot;tr&quot;: &quot;Kullanılabilir alan yok&quot;,
++    &quot;de&quot;: &quot;Kein Bereich verfügbar&quot;,
++    &quot;uk&quot;: &quot;Немає доступних просторів&quot;,
++    &quot;ca&quot;: &quot;Cap espai disponible&quot;,
++    &quot;id&quot;: &quot;Tidak ada ruang yang tersedia&quot;
++  },
++  &quot;GATEWAY$NO_MEMBERSHIP_BODY&quot;: {
++    &quot;en&quot;: &quot;Your account is not a member of any space yet. Ask an administrator to add you to one.&quot;,
++    &quot;ja&quot;: &quot;このアカウントはまだどのスペースにも参加していません。管理者に追加を依頼してください。&quot;,
++    &quot;zh-CN&quot;: &quot;你的账户尚未加入任何空间。请联系管理员将你添加到空间。&quot;,
++    &quot;zh-TW&quot;: &quot;你的帳號尚未加入任何空間。請聯絡管理員將你加入空間。&quot;,
++    &quot;ko-KR&quot;: &quot;이 계정은 아직 어떤 스페이스에도 속해 있지 않습니다. 관리자에게 추가를 요청하세요.&quot;,
++    &quot;no&quot;: &quot;Kontoen din er ikke medlem av noe område ennå. Be en administrator om å legge deg til i ett.&quot;,
++    &quot;it&quot;: &quot;Il tuo account non è ancora membro di alcuno spazio. Chiedi a un amministratore di aggiungerti.&quot;,
++    &quot;pt&quot;: &quot;Sua conta ainda não é membro de nenhum espaço. Peça a um administrador para adicioná-la.&quot;,
++    &quot;es&quot;: &quot;Tu cuenta aún no es miembro de ningún espacio. Pide a un administrador que te añada a uno.&quot;,
++    &quot;ar&quot;: &quot;حسابك ليس عضواً في أي مساحة بعد. اطلب من أحد المسؤولين إضافتك إلى مساحة.&quot;,
++    &quot;fr&quot;: &quot;Votre compte n&#x27;est encore membre d&#x27;aucun espace. Demandez à un administrateur de vous en ajouter un.&quot;,
++    &quot;tr&quot;: &quot;Hesabınız henüz hiçbir alanın üyesi değil. Bir yöneticiden sizi bir alana eklemesini isteyin.&quot;,
++    &quot;de&quot;: &quot;Dein Konto ist noch in keinem Bereich Mitglied. Bitte eine Administratorin oder einen Administrator, dich hinzuzufügen.&quot;,
++    &quot;uk&quot;: &quot;Ваш обліковий запис ще не входить до жодного простору. Попросіть адміністратора додати вас.&quot;,
++    &quot;ca&quot;: &quot;El teu compte encara no és membre de cap espai. Demana a un administrador que t&#x27;hi afegeixi.&quot;,
++    &quot;id&quot;: &quot;Akun Anda belum menjadi anggota ruang mana pun. Minta administrator untuk menambahkan Anda.&quot;
++  },
++  &quot;GATEWAY$SPACE_UNAVAILABLE_TITLE&quot;: {
++    &quot;en&quot;: &quot;This space is unavailable&quot;,
++    &quot;ja&quot;: &quot;このスペースは利用できません&quot;,
++    &quot;zh-CN&quot;: &quot;此空间不可用&quot;,
++    &quot;zh-TW&quot;: &quot;此空間無法使用&quot;,
++    &quot;ko-KR&quot;: &quot;이 스페이스를 사용할 수 없습니다&quot;,
++    &quot;no&quot;: &quot;Dette området er utilgjengelig&quot;,
++    &quot;it&quot;: &quot;Questo spazio non è disponibile&quot;,
++    &quot;pt&quot;: &quot;Este espaço está indisponível&quot;,
++    &quot;es&quot;: &quot;Este espacio no está disponible&quot;,
++    &quot;ar&quot;: &quot;هذه المساحة غير متاحة&quot;,
++    &quot;fr&quot;: &quot;Cet espace est indisponible&quot;,
++    &quot;tr&quot;: &quot;Bu alan kullanılamıyor&quot;,
++    &quot;de&quot;: &quot;Dieser Bereich ist nicht verfügbar&quot;,
++    &quot;uk&quot;: &quot;Цей простір недоступний&quot;,
++    &quot;ca&quot;: &quot;Aquest espai no està disponible&quot;,
++    &quot;id&quot;: &quot;Ruang ini tidak tersedia&quot;
++  },
++  &quot;GATEWAY$SPACE_UNAVAILABLE_BODY&quot;: {
++    &quot;en&quot;: &quot;It does not exist, or you no longer have access to it. Choose one of your spaces above.&quot;,
++    &quot;ja&quot;: &quot;存在しないか、アクセス権がなくなりました。上のスペースから選択してください。&quot;,
++    &quot;zh-CN&quot;: &quot;该空间不存在，或你已无权访问。请在上方选择你的空间。&quot;,
++    &quot;zh-TW&quot;: &quot;該空間不存在，或你已無權存取。請在上方選擇你的空間。&quot;,
++    &quot;ko-KR&quot;: &quot;존재하지 않거나 더 이상 접근할 수 없습니다. 위에서 사용할 수 있는 스페이스를 선택하세요.&quot;,
++    &quot;no&quot;: &quot;Det finnes ikke, eller du har ikke lenger tilgang til det. Velg et av områdene dine ovenfor.&quot;,
++    &quot;it&quot;: &quot;Non esiste oppure non hai più accesso. Scegli uno dei tuoi spazi qui sopra.&quot;,
++    &quot;pt&quot;: &quot;Ele não existe ou você não tem mais acesso. Escolha um dos seus espaços acima.&quot;,
++    &quot;es&quot;: &quot;No existe o ya no tienes acceso. Elige uno de tus espacios arriba.&quot;,
++    &quot;ar&quot;: &quot;إما أنها غير موجودة أو لم يعد لديك صلاحية الوصول إليها. اختر إحدى مساحاتك أعلاه.&quot;,
++    &quot;fr&quot;: &quot;Il n&#x27;existe pas, ou vous n&#x27;y avez plus accès. Choisissez l&#x27;un de vos espaces ci-dessus.&quot;,
++    &quot;tr&quot;: &quot;Mevcut değil veya artık erişiminiz yok. Yukarıdan alanlarınızdan birini seçin.&quot;,
++    &quot;de&quot;: &quot;Er existiert nicht, oder du hast keinen Zugriff mehr darauf. Wähle oben einen deiner Bereiche.&quot;,
++    &quot;uk&quot;: &quot;Його не існує, або ви більше не маєте до нього доступу. Виберіть один зі своїх просторів вище.&quot;,
++    &quot;ca&quot;: &quot;No existeix o ja no hi tens accés. Tria un dels teus espais a dalt.&quot;,
++    &quot;id&quot;: &quot;Ruang ini tidak ada, atau Anda tidak lagi memiliki akses. Pilih salah satu ruang Anda di atas.&quot;
++  },
++  &quot;GATEWAY$SPACE_SELECTOR_LABEL&quot;: {
++    &quot;en&quot;: &quot;Space&quot;,
++    &quot;ja&quot;: &quot;スペース&quot;,
++    &quot;zh-CN&quot;: &quot;空间&quot;,
++    &quot;zh-TW&quot;: &quot;空間&quot;,
++    &quot;ko-KR&quot;: &quot;스페이스&quot;,
++    &quot;no&quot;: &quot;Område&quot;,
++    &quot;it&quot;: &quot;Spazio&quot;,
++    &quot;pt&quot;: &quot;Espaço&quot;,
++    &quot;es&quot;: &quot;Espacio&quot;,
++    &quot;ar&quot;: &quot;المساحة&quot;,
++    &quot;fr&quot;: &quot;Espace&quot;,
++    &quot;tr&quot;: &quot;Alan&quot;,
++    &quot;de&quot;: &quot;Bereich&quot;,
++    &quot;uk&quot;: &quot;Простір&quot;,
++    &quot;ca&quot;: &quot;Espai&quot;,
++    &quot;id&quot;: &quot;Ruang&quot;
++  },
++  &quot;GATEWAY$SPACE_SELECTOR_PLACEHOLDER&quot;: {
++    &quot;en&quot;: &quot;Choose a space&quot;,
++    &quot;ja&quot;: &quot;スペースを選択&quot;,
++    &quot;zh-CN&quot;: &quot;选择空间&quot;,
++    &quot;zh-TW&quot;: &quot;選擇空間&quot;,
++    &quot;ko-KR&quot;: &quot;스페이스 선택&quot;,
++    &quot;no&quot;: &quot;Velg et område&quot;,
++    &quot;it&quot;: &quot;Scegli uno spazio&quot;,
++    &quot;pt&quot;: &quot;Escolha um espaço&quot;,
++    &quot;es&quot;: &quot;Elige un espacio&quot;,
++    &quot;ar&quot;: &quot;اختر مساحة&quot;,
++    &quot;fr&quot;: &quot;Choisir un espace&quot;,
++    &quot;tr&quot;: &quot;Bir alan seçin&quot;,
++    &quot;de&quot;: &quot;Bereich auswählen&quot;,
++    &quot;uk&quot;: &quot;Виберіть простір&quot;,
++    &quot;ca&quot;: &quot;Tria un espai&quot;,
++    &quot;id&quot;: &quot;Pilih ruang&quot;
++  },
++  &quot;GATEWAY$PERSONAL_SPACE&quot;: {
++    &quot;en&quot;: &quot;Personal space&quot;,
++    &quot;ja&quot;: &quot;個人スペース&quot;,
++    &quot;zh-CN&quot;: &quot;个人空间&quot;,
++    &quot;zh-TW&quot;: &quot;個人空間&quot;,
++    &quot;ko-KR&quot;: &quot;개인 스페이스&quot;,
++    &quot;no&quot;: &quot;Personlig område&quot;,
++    &quot;it&quot;: &quot;Spazio personale&quot;,
++    &quot;pt&quot;: &quot;Espaço pessoal&quot;,
++    &quot;es&quot;: &quot;Espacio personal&quot;,
++    &quot;ar&quot;: &quot;المساحة الشخصية&quot;,
++    &quot;fr&quot;: &quot;Espace personnel&quot;,
++    &quot;tr&quot;: &quot;Kişisel alan&quot;,
++    &quot;de&quot;: &quot;Persönlicher Bereich&quot;,
++    &quot;uk&quot;: &quot;Особистий простір&quot;,
++    &quot;ca&quot;: &quot;Espai personal&quot;,
++    &quot;id&quot;: &quot;Ruang pribadi&quot;
++  },
++  &quot;GATEWAY$SIGNED_IN_AS&quot;: {
++    &quot;en&quot;: &quot;Signed in as {{identity}}&quot;,
++    &quot;ja&quot;: &quot;{{identity}} としてサインイン中&quot;,
++    &quot;zh-CN&quot;: &quot;已登录为 {{identity}}&quot;,
++    &quot;zh-TW&quot;: &quot;已登入為 {{identity}}&quot;,
++    &quot;ko-KR&quot;: &quot;{{identity}} 계정으로 로그인됨&quot;,
++    &quot;no&quot;: &quot;Logget inn som {{identity}}&quot;,
++    &quot;it&quot;: &quot;Accesso effettuato come {{identity}}&quot;,
++    &quot;pt&quot;: &quot;Conectado como {{identity}}&quot;,
++    &quot;es&quot;: &quot;Sesión iniciada como {{identity}}&quot;,
++    &quot;ar&quot;: &quot;تم تسجيل الدخول باسم {{identity}}&quot;,
++    &quot;fr&quot;: &quot;Connecté en tant que {{identity}}&quot;,
++    &quot;tr&quot;: &quot;{{identity}} olarak oturum açıldı&quot;,
++    &quot;de&quot;: &quot;Angemeldet als {{identity}}&quot;,
++    &quot;uk&quot;: &quot;Ви увійшли як {{identity}}&quot;,
++    &quot;ca&quot;: &quot;Sessió iniciada com a {{identity}}&quot;,
++    &quot;id&quot;: &quot;Masuk sebagai {{identity}}&quot;
++  },
++  &quot;GATEWAY$ROLE_LABEL&quot;: {
++    &quot;en&quot;: &quot;Your role&quot;,
++    &quot;ja&quot;: &quot;あなたのロール&quot;,
++    &quot;zh-CN&quot;: &quot;你的角色&quot;,
++    &quot;zh-TW&quot;: &quot;你的角色&quot;,
++    &quot;ko-KR&quot;: &quot;내 역할&quot;,
++    &quot;no&quot;: &quot;Din rolle&quot;,
++    &quot;it&quot;: &quot;Il tuo ruolo&quot;,
++    &quot;pt&quot;: &quot;Seu papel&quot;,
++    &quot;es&quot;: &quot;Tu rol&quot;,
++    &quot;ar&quot;: &quot;دورك&quot;,
++    &quot;fr&quot;: &quot;Votre rôle&quot;,
++    &quot;tr&quot;: &quot;Rolünüz&quot;,
++    &quot;de&quot;: &quot;Deine Rolle&quot;,
++    &quot;uk&quot;: &quot;Ваша роль&quot;,
++    &quot;ca&quot;: &quot;El teu rol&quot;,
++    &quot;id&quot;: &quot;Peran Anda&quot;
++  },
++  &quot;GATEWAY$ROLE_OWNER&quot;: {
++    &quot;en&quot;: &quot;Owner&quot;,
++    &quot;ja&quot;: &quot;オーナー&quot;,
++    &quot;zh-CN&quot;: &quot;所有者&quot;,
++    &quot;zh-TW&quot;: &quot;擁有者&quot;,
++    &quot;ko-KR&quot;: &quot;소유자&quot;,
++    &quot;no&quot;: &quot;Eier&quot;,
++    &quot;it&quot;: &quot;Proprietario&quot;,
++    &quot;pt&quot;: &quot;Proprietário&quot;,
++    &quot;es&quot;: &quot;Propietario&quot;,
++    &quot;ar&quot;: &quot;مالك&quot;,
++    &quot;fr&quot;: &quot;Propriétaire&quot;,
++    &quot;tr&quot;: &quot;Sahip&quot;,
++    &quot;de&quot;: &quot;Eigentümer&quot;,
++    &quot;uk&quot;: &quot;Власник&quot;,
++    &quot;ca&quot;: &quot;Propietari&quot;,
++    &quot;id&quot;: &quot;Pemilik&quot;
++  },
++  &quot;GATEWAY$ROLE_ADMIN&quot;: {
++    &quot;en&quot;: &quot;Administrator&quot;,
++    &quot;ja&quot;: &quot;管理者&quot;,
++    &quot;zh-CN&quot;: &quot;管理员&quot;,
++    &quot;zh-TW&quot;: &quot;管理員&quot;,
++    &quot;ko-KR&quot;: &quot;관리자&quot;,
++    &quot;no&quot;: &quot;Administrator&quot;,
++    &quot;it&quot;: &quot;Amministratore&quot;,
++    &quot;pt&quot;: &quot;Administrador&quot;,
++    &quot;es&quot;: &quot;Administrador&quot;,
++    &quot;ar&quot;: &quot;مسؤول&quot;,
++    &quot;fr&quot;: &quot;Administrateur&quot;,
++    &quot;tr&quot;: &quot;Yönetici&quot;,
++    &quot;de&quot;: &quot;Administrator&quot;,
++    &quot;uk&quot;: &quot;Адміністратор&quot;,
++    &quot;ca&quot;: &quot;Administrador&quot;,
++    &quot;id&quot;: &quot;Administrator&quot;
++  },
++  &quot;GATEWAY$ROLE_MEMBER&quot;: {
++    &quot;en&quot;: &quot;Member&quot;,
++    &quot;ja&quot;: &quot;メンバー&quot;,
++    &quot;zh-CN&quot;: &quot;成员&quot;,
++    &quot;zh-TW&quot;: &quot;成員&quot;,
++    &quot;ko-KR&quot;: &quot;멤버&quot;,
++    &quot;no&quot;: &quot;Medlem&quot;,
++    &quot;it&quot;: &quot;Membro&quot;,
++    &quot;pt&quot;: &quot;Membro&quot;,
++    &quot;es&quot;: &quot;Miembro&quot;,
++    &quot;ar&quot;: &quot;عضو&quot;,
++    &quot;fr&quot;: &quot;Membre&quot;,
++    &quot;tr&quot;: &quot;Üye&quot;,
++    &quot;de&quot;: &quot;Mitglied&quot;,
++    &quot;uk&quot;: &quot;Учасник&quot;,
++    &quot;ca&quot;: &quot;Membre&quot;,
++    &quot;id&quot;: &quot;Anggota&quot;
++  },
++  &quot;GATEWAY$ROLE_READER&quot;: {
++    &quot;en&quot;: &quot;Reader&quot;,
++    &quot;ja&quot;: &quot;閲覧者&quot;,
++    &quot;zh-CN&quot;: &quot;只读成员&quot;,
++    &quot;zh-TW&quot;: &quot;唯讀成員&quot;,
++    &quot;ko-KR&quot;: &quot;읽기 전용&quot;,
++    &quot;no&quot;: &quot;Leser&quot;,
++    &quot;it&quot;: &quot;Lettore&quot;,
++    &quot;pt&quot;: &quot;Leitor&quot;,
++    &quot;es&quot;: &quot;Lector&quot;,
++    &quot;ar&quot;: &quot;قارئ&quot;,
++    &quot;fr&quot;: &quot;Lecteur&quot;,
++    &quot;tr&quot;: &quot;Okuyucu&quot;,
++    &quot;de&quot;: &quot;Leser&quot;,
++    &quot;uk&quot;: &quot;Читач&quot;,
++    &quot;ca&quot;: &quot;Lector&quot;,
++    &quot;id&quot;: &quot;Pembaca&quot;
++  },
++  &quot;GATEWAY$EXECUTION_UNAVAILABLE_TITLE&quot;: {
++    &quot;en&quot;: &quot;Execution is not connected yet&quot;,
++    &quot;ja&quot;: &quot;実行環境はまだ接続されていません&quot;,
++    &quot;zh-CN&quot;: &quot;尚未连接执行环境&quot;,
++    &quot;zh-TW&quot;: &quot;尚未連接執行環境&quot;,
++    &quot;ko-KR&quot;: &quot;실행 환경이 아직 연결되지 않았습니다&quot;,
++    &quot;no&quot;: &quot;Kjøring er ikke koblet til ennå&quot;,
++    &quot;it&quot;: &quot;L&#x27;esecuzione non è ancora collegata&quot;,
++    &quot;pt&quot;: &quot;A execução ainda não está conectada&quot;,
++    &quot;es&quot;: &quot;La ejecución aún no está conectada&quot;,
++    &quot;ar&quot;: &quot;لم يتم ربط التنفيذ بعد&quot;,
++    &quot;fr&quot;: &quot;L&#x27;exécution n&#x27;est pas encore connectée&quot;,
++    &quot;tr&quot;: &quot;Yürütme henüz bağlı değil&quot;,
++    &quot;de&quot;: &quot;Die Ausführung ist noch nicht angebunden&quot;,
++    &quot;uk&quot;: &quot;Виконання ще не підключено&quot;,
++    &quot;ca&quot;: &quot;L&#x27;execució encara no està connectada&quot;,
++    &quot;id&quot;: &quot;Eksekusi belum terhubung&quot;
++  },
++  &quot;GATEWAY$EXECUTION_UNAVAILABLE_BODY&quot;: {
++    &quot;en&quot;: &quot;No agent session can start in this space until it is connected to kagent. Nothing runs on this device or anywhere else in the meantime.&quot;,
++    &quot;ja&quot;: &quot;このスペースが kagent に接続されるまで、エージェントセッションは開始できません。それまでの間、このデバイスを含め、どこでも何も実行されません。&quot;,
++    &quot;zh-CN&quot;: &quot;在此空间连接到 kagent 之前，无法启动任何智能体会话。在此期间，此设备和其他任何地方都不会运行任何内容。&quot;,
++    &quot;zh-TW&quot;: &quot;在此空間連接到 kagent 之前，無法啟動任何代理會話。在此期間，此裝置和其他任何地方都不會執行任何內容。&quot;,
++    &quot;ko-KR&quot;: &quot;이 스페이스가 kagent에 연결되기 전에는 에이전트 세션을 시작할 수 없습니다. 그동안 이 기기를 포함해 어디에서도 아무것도 실행되지 않습니다.&quot;,
++    &quot;no&quot;: &quot;Ingen agentøkt kan starte i dette området før det er koblet til kagent. Ingenting kjøres på denne enheten eller andre steder i mellomtiden.&quot;,
++    &quot;it&quot;: &quot;Nessuna sessione agente può avviarsi in questo spazio finché non è collegato a kagent. Nel frattempo nulla viene eseguito su questo dispositivo né altrove.&quot;,
++    &quot;pt&quot;: &quot;Nenhuma sessão de agente pode ser iniciada neste espaço até que ele seja conectado ao kagent. Enquanto isso, nada é executado neste dispositivo nem em outro lugar.&quot;,
++    &quot;es&quot;: &quot;No se puede iniciar ninguna sesión de agente en este espacio hasta que esté conectado a kagent. Mientras tanto, no se ejecuta nada en este dispositivo ni en ningún otro lugar.&quot;,
++    &quot;ar&quot;: &quot;لا يمكن بدء أي جلسة وكيل في هذه المساحة حتى يتم ربطها بـ kagent. وفي هذه الأثناء لا يُشغَّل أي شيء على هذا الجهاز ولا في أي مكان آخر.&quot;,
++    &quot;fr&quot;: &quot;Aucune session d&#x27;agent ne peut démarrer dans cet espace tant qu&#x27;il n&#x27;est pas connecté à kagent. En attendant, rien ne s&#x27;exécute sur cet appareil ni ailleurs.&quot;,
++    &quot;tr&quot;: &quot;Bu alan kagent&#x27;e bağlanana kadar burada hiçbir ajan oturumu başlatılamaz. Bu arada bu cihazda veya başka bir yerde hiçbir şey çalışmaz.&quot;,
++    &quot;de&quot;: &quot;In diesem Bereich kann keine Agentensitzung starten, bis er mit kagent verbunden ist. Bis dahin läuft weder auf diesem Gerät noch anderswo etwas.&quot;,
++    &quot;uk&quot;: &quot;Доки цей простір не підключено до kagent, у ньому не можна запустити сеанс агента. Тим часом ні на цьому пристрої, ні деінде нічого не виконується.&quot;,
++    &quot;ca&quot;: &quot;No es pot iniciar cap sessió d&#x27;agent en aquest espai fins que estigui connectat a kagent. Mentrestant, no s&#x27;executa res en aquest dispositiu ni enlloc més.&quot;,
++    &quot;id&quot;: &quot;Tidak ada sesi agen yang dapat dimulai di ruang ini sampai terhubung ke kagent. Sementara itu, tidak ada yang berjalan di perangkat ini maupun di tempat lain.&quot;
+   }
+ }</pre></details></section>
+<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/root.tsx#L1">src/root.tsx:1</a><details><summary>Source changes · +21 −0</summary><pre>diff --git a/src/root.tsx b/src/root.tsx
+index fe18868..fd2182a 100644
+--- a/src/root.tsx
++++ b/src/root.tsx
+@@ -50,6 +50,7 @@ import { useRestoreMarsTunnels } from &quot;#/hooks/use-mars-tunnel-backend&quot;;
+ import { QUERY_KEYS } from &quot;#/hooks/query/query-keys&quot;;
+ import { AgentServerUIRoot } from &quot;#/components/providers&quot;;
+ import { TelemetryConsentBanner } from &quot;#/components/features/analytics/telemetry-consent-banner&quot;;
++import { isGatewayEnabled } from &quot;#/api/gateway/gateway-config&quot;;
+ import { buildAgentCanvasPath } from &quot;#/utils/base-path&quot;;
+ import { useOnboardingCompletion } from &quot;#/components/features/onboarding/use-onboarding-completion&quot;;
+ import {
+@@ -78,6 +79,10 @@ const ManageBackendsModal = React.lazy(() =&gt;
+   })),
+ );
+
++// Managed mode (VITE_GATEWAY_ENABLED=true) replaces the whole local Canvas app;
++// keep it out of the local bundle&#x27;s eager graph.
++const GatewayRoute = React.lazy(() =&gt; import(&quot;#/routes/gateway-app&quot;));
++
+ // Rendered when the backend returns 401 (public mode — user must paste key).
+ const ApiKeyEntryScreen = React.lazy(
+   () =&gt; import(&quot;#/components/features/backends/api-key-entry-screen&quot;),
+@@ -331,7 +336,23 @@ export const meta: MetaFunction = () =&gt; [
+   { name: &quot;description&quot;, content: &quot;Let&#x27;s Start Building!&quot; },
+ ];
+
++/**
++ * The separate managed mode serves only the gateway screens: the local
++ * backend registry, onboarding and Outlet below are never reached from it, and
++ * it never turns on by itself when it is disabled or the gateway is down.
++ */
+ export default function App() {
++  if (isGatewayEnabled()) {
++    return (
++      &lt;React.Suspense fallback={&lt;AgentServerBootstrapLoading /&gt;}&gt;
++        &lt;GatewayRoute /&gt;
++      &lt;/React.Suspense&gt;
++    );
++  }
++  return &lt;CanvasApp /&gt;;
++}
++
++function CanvasApp() {
+   // Flag-based gate: in public mode (VITE_AUTH_REQUIRED=true) with no
+   // session key yet, show the auth screen immediately — no network
+   // round-trip needed.</pre></details></section>
+<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/routes/gateway-app.tsx#L1">src/routes/gateway-app.tsx:1</a><details><summary>Source changes · +11 −0</summary><pre>diff --git a/src/routes/gateway-app.tsx b/src/routes/gateway-app.tsx
+new file mode 100644
+index 0000000..f297f04
+--- /dev/null
++++ b/src/routes/gateway-app.tsx
+@@ -0,0 +1,11 @@
++import { GatewayApp } from &quot;#/components/features/gateway/gateway-app&quot;;
++import { ReactRouterNavigationProvider } from &quot;./react-router-navigation-provider&quot;;
++
++/** Router entry of managed mode (`VITE_GATEWAY_ENABLED=true`). */
++export default function GatewayRoute() {
++  return (
++    &lt;ReactRouterNavigationProvider&gt;
++      &lt;GatewayApp /&gt;
++    &lt;/ReactRouterNavigationProvider&gt;
++  );
++}</pre></details></section>
+<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/utils/gateway-paths.ts#L1">src/utils/gateway-paths.ts:1</a><details><summary>Source changes · +28 −0</summary><pre>diff --git a/src/utils/gateway-paths.ts b/src/utils/gateway-paths.ts
+new file mode 100644
+index 0000000..4c528bd
+--- /dev/null
++++ b/src/utils/gateway-paths.ts
+@@ -0,0 +1,28 @@
++const SPACES_SEGMENT = &quot;spaces&quot;;
++
++export type GatewayLocation =
++  { kind: &quot;home&quot; } | { kind: &quot;space&quot;; tenantId: string } | { kind: &quot;unknown&quot; };
++
++/** App-relative path of one space; the URL is what a reload restores. */
++export function buildSpacePath(tenantId: string): string {
++  return `/${SPACES_SEGMENT}/${encodeURIComponent(tenantId)}`;
++}
++
++/**
++ * Reads the space out of an app-relative pathname. The id is normalised to
++ * lower case, the form the gateway serves; whether it is one the account may
++ * open is decided only by the gateway&#x27;s list.
++ */
++export function parseGatewayLocation(pathname: string): GatewayLocation {
++  const segments = pathname.split(&quot;/&quot;).filter(Boolean);
++  if (segments.length === 0) return { kind: &quot;home&quot; };
++  if (segments[0] !== SPACES_SEGMENT) return { kind: &quot;unknown&quot; };
++  if (segments.length === 1) return { kind: &quot;home&quot; };
++  let tenantId: string;
++  try {
++    tenantId = decodeURIComponent(segments[1]).toLowerCase();
++  } catch {
++    return { kind: &quot;space&quot;, tenantId: &quot;&quot; };
++  }
++  return { kind: &quot;space&quot;, tenantId };
++}</pre></details></section>
+<section id="f30"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/vite.config.ts#L1">vite.config.ts:1</a><details><summary>Source changes · +14 −0</summary><pre>diff --git a/vite.config.ts b/vite.config.ts
+index 93b87af..92e8801 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -109,6 +109,7 @@ const appBuildConfig = {
+
+ export default defineConfig(({ command, mode }) =&gt; {
+   const {
++    VITE_GATEWAY_ENABLED,
+     VITE_BACKEND_HOST = &quot;127.0.0.1:8000&quot;,
+     VITE_USE_TLS = &quot;false&quot;,
+     VITE_FRONTEND_PORT = &quot;3001&quot;,
+@@ -157,6 +158,19 @@ export default defineConfig(({ command, mode }) =&gt; {
+       ),
+     },
+     plugins: [
++      !isLibraryBuild &amp;&amp;
++        VITE_GATEWAY_ENABLED === &quot;true&quot; &amp;&amp; {
++          name: &quot;managed-system-fonts&quot;,
++          enforce: &quot;pre&quot;,
++          transform(css, id) {
++            if (id.split(&quot;?&quot;)[0] !== resolve(&quot;src/index.css&quot;)) return null;
++            // Managed Canvas uses the existing system font stack.
++            return css.replace(
++              /^@import url\(&quot;https:\/\/fonts\.googleapis\.com\/[^&quot;]*&quot;\);$/gm,
++              &quot;&quot;,
++            );
++          },
++        },
+       {
+         name: &quot;bundle-newsreader-license&quot;,
+         apply: &quot;build&quot;,</pre></details></section>
+</main>

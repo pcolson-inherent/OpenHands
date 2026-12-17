@@ -19,6 +19,7 @@ import { CloudOrganizationBoundary } from "#/components/features/backends/cloud-
 import { useHydrateFreeModels } from "#/hooks/query/use-free-models";
 import type { TelemetryConfig } from "#/services/telemetry";
 import type { FeaturePolicy } from "../../feature-policy/feature-policy";
+import { isGatewayEnabled } from "#/api/gateway/gateway-config";
 import { FeaturePolicyProvider } from "#/feature-policy/feature-policy-context";
 import { TelemetryProvider } from "./telemetry-provider";
 import {
@@ -123,7 +124,8 @@ export function AgentServerUIProviders({
   );
   const content = (
     <TelemetryProvider config={posthogConfig}>
-      <FreeModelsHydrator />
+      {/* Managed mode never reads model flags from a local or Cloud backend. */}
+      {!isGatewayEnabled() && <FreeModelsHydrator />}
       {resolveCloudOrganization ? (
         <CloudOrganizationBoundary>{gatedChildren}</CloudOrganizationBoundary>
       ) : (

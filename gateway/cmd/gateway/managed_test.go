@@ -91,6 +91,7 @@ func (g *testGateway) receivedCookie(name string) *http.Cookie {
 }
 
 type gatewayOptions struct {
+	canvas    http.Handler
 	provider  *fakeProvider
 	db        testDatabase
 	sessKey   []byte
@@ -105,6 +106,10 @@ func startGateway(t *testing.T, opts gatewayOptions) *testGateway {
 	}
 	var target atomic.Value
 	front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opts.canvas != nil && !strings.HasPrefix(r.URL.Path, "/auth/") && !strings.HasPrefix(r.URL.Path, "/v1/") {
+			opts.canvas.ServeHTTP(w, r)
+			return
+		}
 		addr, _ := target.Load().(string)
 		(&httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: "http", Host: addr})
