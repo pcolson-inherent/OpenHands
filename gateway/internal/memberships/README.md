@@ -237,7 +237,8 @@ memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
   il ne produit aucune entrée. Les refus 403 de la liste sont tracés.
 - `Config.Journal` non nul : le constructeur appelle `Journal.Ready` et échoue si
   `audit_events` ou `audit_denial_windows` est absente, ou si le rôle de la
-  gateway n'a pas `INSERT` sur la première ni `SELECT`, `INSERT` et `UPDATE` sur
+  gateway ne possède pas tous les droits requis, soit `SELECT` et `INSERT`
+  sur la première et `SELECT`, `INSERT` et `UPDATE` sur
   la seconde (voir `audit/README.md`). Le montage ne démarre donc pas sans
   pouvoir tracer. `AuditJournalOptions.Metrics` reçoit les refus écrits, les refus
   comptés et les écritures échouées, séparément.

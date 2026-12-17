@@ -108,12 +108,15 @@ func (j *AuditJournal) record(ctx context.Context, appender audit.Appender, outc
 // refusals exist in public and the current role may write them: INSERT into
 // audit_events, INSERT and UPDATE on the counters, which the upsert of a
 // refusal needs, and SELECT on both, which it reads. has_table_privilege
-// raises for a missing table, hence the guards.
+// raises for a missing table, hence the guards. A privilege list would accept any one grant.
 const readyQuery = `
 SELECT CASE WHEN to_regclass('public.audit_events') IS NULL
               OR to_regclass('public.audit_denial_windows') IS NULL THEN false
-            ELSE has_table_privilege(current_user, 'public.audit_events', 'INSERT')
-             AND has_table_privilege(current_user, 'public.audit_denial_windows', 'SELECT, INSERT, UPDATE') END`
+            ELSE has_table_privilege(current_user, 'public.audit_events', 'SELECT')
+             AND has_table_privilege(current_user, 'public.audit_events', 'INSERT')
+             AND has_table_privilege(current_user, 'public.audit_denial_windows', 'SELECT')
+             AND has_table_privilege(current_user, 'public.audit_denial_windows', 'INSERT')
+             AND has_table_privilege(current_user, 'public.audit_denial_windows', 'UPDATE') END`
 
 // Ready implements Journal: migrations 0027 and 0046 are applied and the role
 // of db may write the journal and its counters.
@@ -123,7 +126,7 @@ func (j *AuditJournal) Ready(ctx context.Context, db DBTX) error {
 		return errors.New("memberships: the audit journal could not be checked")
 	}
 	if !ok {
-		return errors.New("memberships: the audit journal is missing or not writable (migrations 0027 and 0046 applied, INSERT on audit_events, SELECT, INSERT and UPDATE on audit_denial_windows granted?)")
+		return errors.New("memberships: the audit journal is missing or not writable (migrations 0027 and 0046 applied, SELECT and INSERT on audit_events, SELECT, INSERT and UPDATE on audit_denial_windows granted?)")
 	}
 	return nil
 }

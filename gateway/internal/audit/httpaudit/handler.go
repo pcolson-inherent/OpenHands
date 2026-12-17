@@ -79,7 +79,9 @@ func Patterns() []string { return []string{Pattern} }
 const requestTimeout = 10 * time.Second
 
 // NewPostgres builds the audit handler mounted by the managed gateway.
-// Invalid configuration prevents construction.
+// This constructor validates configuration without dialing PostgreSQL.
+// The managed gateway checks both audit tables and their grants through
+// the shared journal before starting its listener.
 func NewPostgres(cfg Config) (http.Handler, error) {
 	switch {
 	case cfg.DB == nil:

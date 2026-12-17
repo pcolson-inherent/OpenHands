@@ -322,7 +322,7 @@ func TestAuditReadiness(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("the gateway role needs INSERT, and INSERT with SELECT is enough", func(t *testing.T) {
+	t.Run("each audit privilege is necessary", func(t *testing.T) {
 		admin := auditDB(t, 5)
 		role := "mbr_gw_" + randomHex(4)
 		var dbName string
@@ -359,6 +359,25 @@ func TestAuditReadiness(t *testing.T) {
 		}
 		if err := j.Ready(ctx, gw); err != nil {
 			t.Fatal(err)
+		}
+
+		for _, grant := range []string{
+			"SELECT ON audit_events",
+			"SELECT ON audit_denial_windows",
+			"INSERT ON audit_denial_windows",
+			"UPDATE ON audit_denial_windows",
+		} {
+			t.Run("missing "+grant, func(t *testing.T) {
+				if _, err := admin.Exec("REVOKE " + grant + " FROM " + role); err != nil {
+					t.Fatal(err)
+				}
+				if err := j.Ready(ctx, gw); err == nil {
+					t.Errorf("accepted role without %s", grant)
+				}
+				if _, err := admin.Exec("GRANT " + grant + " TO " + role); err != nil {
+					t.Fatal(err)
+				}
+			})
 		}
 
 		// And the whole service works with exactly that least privilege on the journal.

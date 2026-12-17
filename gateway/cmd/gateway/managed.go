@@ -202,6 +202,9 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	if err != nil {
 		return nil, err
 	}
+	// Both routes use m.db. The membership constructor checks the journal
+	// and counter grants before either handler is served. Personal-only
+	// deployments deny group audit access and need no audit tables.
 	var journal memberships.Journal
 	if cfg.Policy != provision.PolicyPersonal {
 		journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger, Metrics: &m.auditCounts})
