@@ -11,6 +11,15 @@
 // check and the write. Expected domain outcomes are returned as the package
 // sentinels; unknown/outage errors are left for the service to collapse into
 // groups.ErrUnavailable, so PostgreSQL details never reach clients.
+//
+// # Membership sources
+//
+// By default the store honors manual memberships only (the memberships table)
+// and does not need migration 0011. WithEffectiveMemberships switches every
+// read and authorization decision to the effective_memberships view of
+// migration 0011 (issue #11): manual rows plus non-expired synchronized rows,
+// strongest role wins, never a synchronized owner. Archiving stays reserved to
+// the manual owner membership. See README.md in this directory.
 package pgstore
 
 import (
@@ -26,18 +35,52 @@ import (
 
 // Store is a groups.Storage backed by PostgreSQL.
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	effective bool
 }
 
 var _ groups.Storage = (*Store)(nil)
 
+// Option configures a Store.
+type Option func(*Store)
+
+// WithEffectiveMemberships makes the store resolve roles through the
+// effective_memberships view of migration 0011, so that listing, consultation
+// and rename honor synchronized (OIDC group) roles, revocations and expiry.
+// Migration 0011 must be applied; without it every operation fails with an
+// outage error (never a permissive result). Archiving still requires a manual
+// owner membership.
+//
+// Without this option the store reads manual memberships only and ignores
+// synchronized rows, whether or not 0011 is installed.
+func WithEffectiveMemberships() Option {
+	return func(s *Store) { s.effective = true }
+}
+
 // New returns a Store using db. Migrations 0001 and 0002 must already be
-// applied.
-func New(db *sql.DB) (*Store, error) {
+// applied, plus 0011 when WithEffectiveMemberships is given.
+func New(db *sql.DB, opts ...Option) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("pgstore: nil database")
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("pgstore: nil option")
+		}
+		opt(s)
+	}
+	return s, nil
+}
+
+// membershipSource names the relation that answers "what role does this user
+// hold in this tenant". Both relations expose (tenant_id, user_id, role). The
+// value is a compile-time constant, never caller input.
+func (s *Store) membershipSource() string {
+	if s.effective {
+		return "effective_memberships"
+	}
+	return "memberships"
 }
 
 // CreateGroupWithOwner implements groups.Storage. The group tenant and its
@@ -105,10 +148,11 @@ func (s *Store) GetGroupForMember(ctx context.Context, groupID tenant.ID, member
 	if err := validateGroupID(groupID); err != nil {
 		return groups.Group{}, "", err
 	}
+	// One statement, so tenant, role and expiry come from a single snapshot.
 	group, role, err := scanGroupAndRole(s.db.QueryRowContext(ctx, `
 		SELECT t.id::text, t.kind, t.name, t.created_at, t.updated_at, t.archived_at, m.role
 		FROM tenants t
-		JOIN memberships m ON m.tenant_id = t.id
+		JOIN `+s.membershipSource()+` m ON m.tenant_id = t.id
 		JOIN external_references r ON r.user_id = m.user_id
 		WHERE t.id = $1::uuid
 		  AND t.kind = 'group'
@@ -170,11 +214,11 @@ func (s *Store) updateGroupName(ctx context.Context, groupID tenant.ID, actor gr
 	if err != nil {
 		return groups.Group{}, err
 	}
-	role, err := lockMembershipRole(ctx, tx, groupID, userID)
+	roles, err := s.lockActorRoles(ctx, tx, groupID, userID)
 	if err != nil {
 		return groups.Group{}, err
 	}
-	if !role.CanRenameGroup() {
+	if !roles.effective.CanRenameGroup() {
 		return groups.Group{}, groups.ErrForbidden
 	}
 	if group.Archived() {
@@ -234,11 +278,13 @@ func (s *Store) archiveGroup(ctx context.Context, groupID tenant.ID, actor group
 	if err != nil {
 		return groups.Group{}, err
 	}
-	role, err := lockMembershipRole(ctx, tx, groupID, userID)
+	roles, err := s.lockActorRoles(ctx, tx, groupID, userID)
 	if err != nil {
 		return groups.Group{}, err
 	}
-	if !role.CanArchiveGroup() {
+	// Archiving is reserved to the manual owner: a synchronized role, however
+	// strong, never archives.
+	if !roles.manual.CanArchiveGroup() {
 		return groups.Group{}, groups.ErrForbidden
 	}
 	if group.Archived() {
@@ -271,7 +317,7 @@ func (s *Store) archiveGroup(ctx context.Context, groupID tenant.ID, actor group
 func (s *Store) ListGroupsForMember(ctx context.Context, member groups.Identity) ([]groups.GroupMembership, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT t.id::text, t.kind, t.name, t.created_at, t.updated_at, t.archived_at, m.role
-		FROM memberships m
+		FROM `+s.membershipSource()+` m
 		JOIN tenants t ON t.id = m.tenant_id
 		JOIN external_references r ON r.user_id = m.user_id
 		WHERE r.issuer = $1
@@ -331,21 +377,66 @@ func lockGroup(ctx context.Context, tx *sql.Tx, groupID tenant.ID) (groups.Group
 	return group, err
 }
 
-func lockMembershipRole(ctx context.Context, tx *sql.Tx, groupID tenant.ID, userID string) (groups.Role, error) {
-	var raw string
+// actorRoles are the roles an actor holds in a group tenant. manual is the
+// role of the manual membership row ("" when none); effective is the role
+// access decisions use. Without WithEffectiveMemberships they are equal.
+type actorRoles struct {
+	manual    groups.Role
+	effective groups.Role
+}
+
+// lockActorRoles resolves the actor's roles while the caller already holds the
+// group tenant row FOR UPDATE.
+//
+// The manual membership row is locked FOR UPDATE exactly as before, so a
+// concurrent manual role change still serializes with the decision. Synchronized
+// rows are not row-locked: every write to synced_memberships first takes the
+// tenant row FOR NO KEY UPDATE (migration 0011 trigger), which conflicts with
+// the tenant lock held here. A synchronized change therefore either committed
+// before this transaction got the tenant lock (and is visible to the effective
+// read below, which runs as a fresh statement) or waits until this transaction
+// ends. Not locking those rows also avoids inverting the writer's
+// synced-row-then-tenant order. Expiry is evaluated by the view with
+// statement_timestamp().
+func (s *Store) lockActorRoles(ctx context.Context, tx *sql.Tx, groupID tenant.ID, userID string) (actorRoles, error) {
+	var roles actorRoles
+
+	var manual string
 	err := tx.QueryRowContext(ctx, `
 		SELECT role
 		FROM memberships
 		WHERE tenant_id = $1::uuid AND user_id = $2::uuid
 		FOR UPDATE`,
-		groupID.String(), userID).Scan(&raw)
+		groupID.String(), userID).Scan(&manual)
+	switch {
+	case err == nil:
+		roles.manual = groups.Role(manual)
+	case !errors.Is(err, sql.ErrNoRows):
+		return actorRoles{}, err
+	}
+
+	if !s.effective {
+		if roles.manual == "" {
+			return actorRoles{}, groups.ErrNotFound
+		}
+		roles.effective = roles.manual
+		return roles, nil
+	}
+
+	var effective string
+	err = tx.QueryRowContext(ctx, `
+		SELECT role
+		FROM effective_memberships
+		WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
+		groupID.String(), userID).Scan(&effective)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", groups.ErrNotFound
+		return actorRoles{}, groups.ErrNotFound
 	}
 	if err != nil {
-		return "", err
+		return actorRoles{}, err
 	}
-	return groups.Role(raw), nil
+	roles.effective = groups.Role(effective)
+	return roles, nil
 }
 
 type scanner interface {

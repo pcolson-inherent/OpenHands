@@ -156,3 +156,14 @@ func countWhere(t *testing.T, db *sql.DB, query string, args ...any) int {
 	}
 	return n
 }
+
+// seedSynced inserts a synchronized membership expiring at expiresAt.
+func seedSynced(t *testing.T, db *sql.DB, groupID tenant.ID, userID, role string, expiresAt time.Time) {
+	t.Helper()
+	if _, err := db.Exec(`
+		INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4)`,
+		groupID.String(), userID, role, expiresAt.UTC()); err != nil {
+		t.Fatalf("seed synced membership %s/%s: %v", groupID, userID, err)
+	}
+}

@@ -31,6 +31,7 @@ const (
 	migration0001Up   = "0001_identity_tenancy.up.sql"
 	migration0002Up   = "0002_groups.up.sql"
 	migration0002Down = "0002_groups.down.sql"
+	migration0011Up   = "0011_group_sync.up.sql"
 )
 
 var (
@@ -178,6 +179,15 @@ func openDB(t *testing.T) *sql.DB {
 	db := newDatabase(t, 12)
 	applyMigration(t, db, migration0001Up)
 	applyMigration(t, db, migration0002Up)
+	return db
+}
+
+// openSyncDB creates a database with migrations 0001, 0002 and 0011 applied,
+// the schema required by pgstore.WithEffectiveMemberships.
+func openSyncDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db := openDB(t)
+	applyMigration(t, db, migration0011Up)
 	return db
 }
 
