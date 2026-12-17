@@ -109,6 +109,7 @@ const appBuildConfig = {
 
 export default defineConfig(({ command, mode }) => {
   const {
+    VITE_GATEWAY_ENABLED,
     VITE_BACKEND_HOST = "127.0.0.1:8000",
     VITE_USE_TLS = "false",
     VITE_FRONTEND_PORT = "3001",
@@ -157,6 +158,19 @@ export default defineConfig(({ command, mode }) => {
       ),
     },
     plugins: [
+      !isLibraryBuild &&
+        VITE_GATEWAY_ENABLED === "true" && {
+          name: "managed-system-fonts",
+          enforce: "pre",
+          transform(css, id) {
+            if (id.split("?")[0] !== resolve("src/index.css")) return null;
+            // Managed Canvas uses the existing system font stack.
+            return css.replace(
+              /^@import url\("https:\/\/fonts\.googleapis\.com\/[^"]*"\);$/gm,
+              "",
+            );
+          },
+        },
       {
         name: "bundle-newsreader-license",
         apply: "build",

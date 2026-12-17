@@ -12,12 +12,20 @@ const context = await browser.newContext({
   locale: "en-US",
   recordVideo: dir ? { dir, size } : undefined,
 });
-const allowed = new Set([origin, new URL(issuer).origin]);
-await context.route("**/*", (route) =>
-  allowed.has(new URL(route.request().url()).origin)
-    ? route.continue()
-    : route.abort(),
-);
+const unexpected = new Set();
+const issuerOrigin = new URL(issuer).origin;
+await context.route("**/*", (route) => {
+  const url = new URL(route.request().url());
+  const appPath =
+    /^\/(?:$|assets\/|locales\/|spaces\/[a-f0-9-]+$|auth\/(?:session|login|callback|logout)$|v1\/tenants$|favicon\.(?:ico|svg)$)/;
+  if (
+    (url.origin === origin && appPath.test(url.pathname)) ||
+    (url.origin === issuerOrigin && url.pathname === "/auth")
+  )
+    return route.continue();
+  unexpected.add(url.origin === origin ? url.pathname : url.origin);
+  return route.abort();
+});
 const page = await context.newPage();
 const hold = async () => {
   if (dir) await page.waitForTimeout(1000);
@@ -54,10 +62,15 @@ try {
   await page.reload();
   await expect(page.getByTestId("gateway-space-unavailable")).toBeVisible();
   await expect(page.locator("body")).not.toContainText("Platform");
+  await other.reload();
+  await expect(other.getByTestId("gateway-space")).toBeVisible();
+  await expect(other.locator("body")).not.toContainText("Platform");
+  assert.equal(other.url(), personal);
   await hold();
   await page.getByTestId("gateway-header").getByRole("button").click();
   await expect(page.getByTestId("gateway-signed-out")).toBeVisible();
   await hold();
+  assert.deepEqual([...unexpected], []);
 } finally {
   await context.close();
   await browser.close();

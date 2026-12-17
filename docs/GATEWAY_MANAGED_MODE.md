@@ -25,8 +25,9 @@ analytics.
 | `/spaces/:tenantId` | The space, or "unavailable" when the account cannot open it |
 
 The URL is the only place the selected space lives. A reload, or a second tab,
-restores exactly the space in its own URL and nothing is stored in
-`localStorage` or `sessionStorage`. Each tab therefore keeps its own selection.
+restores exactly the space in its own URL without persisting account or space data in
+`localStorage` or `sessionStorage`. The language preference can persist separately.
+Managed builds use system fonts and do not request Google Fonts.
 
 A space the account cannot open (removed, archived, never granted, malformed id)
 gets one screen that shows no name, role or history. The same goes for an
