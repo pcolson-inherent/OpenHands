@@ -4,7 +4,7 @@
 //
 // It is independent of the router and of the database. It talks to storage
 // only through Store (a bounded MemoryStore ships for tests and single replica
-// setups; the durable one belongs to #4 and must pass
+// setups; pgstore provides durable storage and passes
 // sessiontest.RunStoreContract) and plugs into the other lots through the two
 // seams they already define: oidc.SessionCreator and httpapi.Authenticator.
 //
@@ -48,7 +48,7 @@
 // # Wiring
 //
 //	sessions, _ := session.New(session.Config{
-//		Store:          store,               // #4; session.NewMemoryStore(n) meanwhile
+//		Store:          store,               // pgstore.NewSessionStore
 //		TokenKey:       key,                 // 32 bytes from a secret, same on all replicas
 //		AllowedOrigins: []string{"https://canvas.example"},
 //	})

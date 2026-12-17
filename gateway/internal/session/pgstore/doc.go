@@ -57,15 +57,7 @@
 // ErrConflict, ErrFull, ErrStaleKey; oidc.ErrTransactionNotFound,
 // ErrStoreFull). Every other error is a storage failure, to be treated as
 // "unavailable" and never as "authenticated". Deadlocks and serialization
-// failures are not retried here; they cannot arise between the statements of
-// this package, which take row locks in one order (session row, then its keys).
-//
-// # Dependencies to add to gateway/go.mod at integration
-//
-// Only the tests import the driver. The gateway binary needs it when it opens
-// the database (provision/pgstore already documents the same set):
-//
-//	github.com/jackc/pgx/v5 v5.13.0
+// failures are not retried here; callers must fail closed on database errors.
 //
 // # Tests
 //

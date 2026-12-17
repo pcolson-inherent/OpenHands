@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
+	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
+	accounts "github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore"
 	"github.com/pcolson-inherent/openhands/gateway/internal/session"
 	"github.com/pcolson-inherent/openhands/gateway/internal/session/pgstore"
 )
@@ -27,7 +29,9 @@ const (
 // database never holds a token or a cookie value in clear.
 func TestManagerOnTheDurableStoreAcrossReplicas(t *testing.T) {
 	ctx := context.Background()
-	db := openDB(t, 20)
+	db := emptyDB(t, 20)
+	mustExec(t, db, readMigration(t, "0001_identity_tenancy.up.sql"))
+	mustExec(t, db, readMigration(t, "0003_sessions.up.sql"))
 	c := &clock{t: time.Now()}
 	tokenKey := bytes.Repeat([]byte{3}, 32)
 	newManager := func() *session.Manager {
@@ -44,14 +48,36 @@ func TestManagerOnTheDurableStoreAcrossReplicas(t *testing.T) {
 	}
 	a, b := newManager(), newManager()
 
-	// Login on replica A.
+	// Provision and open a session on replica A against the same database.
+	store, err := accounts.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := provision.New(store, provision.PolicyBoth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator, err := provision.NewSessionCreator(p, a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rr := httptest.NewRecorder()
-	err := a.CreateSession(ctx, rr, httptest.NewRequest("GET", "/auth/callback", nil), oidc.Login{
+	err = creator.CreateSession(ctx, rr, httptest.NewRequest("GET", "/auth/callback", nil), oidc.Login{
 		Identity: oidc.Identity{Issuer: issuer, Subject: "alice", Email: "alice@example.org"},
 		Tokens:   oidc.TokenSet{AccessToken: secretAccess, RefreshToken: secretRefresh, IDToken: secretID},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	var owner bool
+	err = db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM external_references e
+		JOIN tenants t ON t.personal_owner_user_id = e.user_id
+		JOIN memberships m ON m.tenant_id = t.id AND m.user_id = e.user_id
+		WHERE e.issuer = $1 AND e.subject = $2 AND t.kind = 'personal' AND m.role = 'owner'
+	)`, issuer, "alice").Scan(&owner)
+	if err != nil || !owner {
+		t.Fatalf("missing personal owner after login: %v", err)
 	}
 	cookies := rr.Result().Cookies()
 	if len(cookies) != 1 {
