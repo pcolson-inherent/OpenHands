@@ -1,10 +1,10 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Group lifecycle</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Group lifecycle</b><a href="#f0">gateway/README.md · +4 −2</a><a href="#f1">gateway/managed.go · +7 −4</a><a href="#f2">gateway/managed_refusal_test.go · +12 −0</a><a href="#f3">gateway/postgres_test.go · +2 −2</a><a href="#f4">config/auth.go · +32 −3</a><a href="#f5">config/config.go · +1 −0</a><a href="#f6">config/config_test.go · +33 −0</a><a href="#f7">groups/README.md · +218 −0</a><a href="#f8">groups/errors.go · +36 −0</a><a href="#f9">groups/http.go · +404 −0</a><a href="#f10">groups/http_test.go · +602 −0</a><a href="#f11">groups/id.go · +22 −0</a><a href="#f12">groups/id_test.go · +34 −0</a><a href="#f13">groups/model.go · +120 −0</a><a href="#f14">pgstore/fixtures_test.go · +158 −0</a><a href="#f15">pgstore/migration_test.go · +258 −0</a><a href="#f16">pgstore/postgres_test.go · +198 −0</a><a href="#f17">pgstore/store.go · +414 −0</a><a href="#f18">pgstore/store_test.go · +626 −0</a><a href="#f19">groups/service.go · +235 −0</a><a href="#f20">groups/service_test.go · +922 −0</a><a href="#f21">groups/storage.go · +78 −0</a><a href="#f22">sql/0002_groups.down.sql · +12 −0</a><a href="#f23">sql/0002_groups.up.sql · +38 −0</a></nav><main><h1>One group, one stable identifier</h1>
-<p>Migration 0001 recorded membership and ownership. <a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/migrations/sql/0002_groups.up.sql#L1">Migration 0002</a> gives each group a mutable name and archive timestamp. Personal tenants cannot acquire either field.</p>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Group lifecycle</b><a href="#f0">gateway/README.md · +4 −2</a><a href="#f1">gateway/managed.go · +7 −4</a><a href="#f2">gateway/managed_refusal_test.go · +12 −0</a><a href="#f3">gateway/postgres_test.go · +2 −2</a><a href="#f4">config/auth.go · +32 −3</a><a href="#f5">config/config.go · +1 −0</a><a href="#f6">config/config_test.go · +33 −0</a><a href="#f7">groups/README.md · +230 −0</a><a href="#f8">groups/errors.go · +36 −0</a><a href="#f9">groups/http.go · +412 −0</a><a href="#f10">groups/http_test.go · +610 −0</a><a href="#f11">groups/id.go · +22 −0</a><a href="#f12">groups/id_test.go · +34 −0</a><a href="#f13">groups/model.go · +120 −0</a><a href="#f14">pgstore/fixtures_test.go · +158 −0</a><a href="#f15">pgstore/migration_test.go · +299 −0</a><a href="#f16">pgstore/postgres_test.go · +198 −0</a><a href="#f17">pgstore/store.go · +414 −0</a><a href="#f18">pgstore/store_test.go · +626 −0</a><a href="#f19">groups/service.go · +235 −0</a><a href="#f20">groups/service_test.go · +922 −0</a><a href="#f21">groups/storage.go · +78 −0</a><a href="#f22">sql/0002_groups.down.sql · +13 −0</a><a href="#f23">sql/0002_groups.up.sql · +42 −0</a></nav><main><h1>One group, one stable identifier</h1>
+<p>Migration 0001 recorded membership and ownership. <a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/migrations/sql/0002_groups.up.sql#L1">Migration 0002</a> gives each group a mutable name and archive timestamp. Personal tenants cannot acquire either field.</p>
 <svg viewBox="0 0 760 170" role="img" aria-label="The owner creates, an admin or owner renames, and only the owner archives the same UUID"><path d="M120 85H640" stroke="#226085" stroke-width="3"/><g fill="#cbeadf"><rect x="5" y="52" width="210" height="66" rx="12"/><rect x="275" y="52" width="210" height="66" rx="12"/><rect x="545" y="52" width="210" height="66" rx="12" fill="#ffe1b8"/></g><text x="110" y="35">Explicit creation grant</text><text x="380" y="35">Owner or admin</text><text x="650" y="35">Owner</text><text x="110" y="90">Create + owner</text><text x="380" y="90">Rename</text><text x="650" y="90">Archive</text><text x="380" y="149">The UUID stays unchanged</text></svg>
-<p><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/service.go#L63">CreateGroup</a> checks the allowlist. <a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/store.go#L48">CreateGroupWithOwner</a> commits the group and initial owner together. A failed membership insert rolls both back.</p>
-<p><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/store.go#L321">Row locks</a> serialize lifecycle writes. The store rechecks the role before <a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/store.go#L208">archiving</a>. <a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/service.go#L214">EnsureActivityAllowed</a> rejects new activity after archival.</p>
-<aside>Review boundary. HTTP registration follows separately. Downgrading 0002 discards names and archive dates. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/store_test.go#L342">PostgreSQL lifecycle test</a> exercises the service independently of Canvas.</aside><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +4 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+<p><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/service.go#L63">CreateGroup</a> checks the allowlist. <a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/store.go#L48">CreateGroupWithOwner</a> commits the group and initial owner together. A failed membership insert rolls both back.</p>
+<p><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/store.go#L321">Row locks</a> serialize lifecycle writes. The store rechecks the role before <a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/store.go#L208">archiving</a>. <a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/service.go#L214">EnsureActivityAllowed</a> rejects new activity after archival.</p>
+<aside>Review boundary. HTTP registration follows separately. Downgrading 0002 discards names and archive dates. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/store_test.go#L342">PostgreSQL lifecycle test</a> exercises the service independently of Canvas.</aside><p><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/migrations/sql/0002_groups.up.sql#L3">Legacy zero identifiers</a> stop migration before backfill. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/http.go#L310">bounded request decoder</a> rejects invalid UTF-8 before decoding a group name.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +4 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
 index 1863ed3..5c2fd14 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
@@ -35,7 +35,7 @@ index 1863ed3..5c2fd14 100644
  positive capacity limits and the same secret key material across replicas.
  Schedule transaction cleanup with PurgeExpired and run the session manager
  with the server context. Changing the key invalidates pending logins.</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/cmd/gateway/managed.go#L67">gateway/cmd/gateway/managed.go:67</a><details><summary>Source changes · +7 −4</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/cmd/gateway/managed.go#L67">gateway/cmd/gateway/managed.go:67</a><details><summary>Source changes · +7 −4</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
 index 8d5586d..206b91e 100644
 --- a/gateway/cmd/gateway/managed.go
 +++ b/gateway/cmd/gateway/managed.go
@@ -83,7 +83,7 @@ index 8d5586d..206b91e 100644
  &#9;&#9;}
  &#9;}
  &#9;return nil</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +12 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +12 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
 index 4e710bc..388ef00 100644
 --- a/gateway/cmd/gateway/managed_refusal_test.go
 +++ b/gateway/cmd/gateway/managed_refusal_test.go
@@ -106,7 +106,7 @@ index 4e710bc..388ef00 100644
  &#9;t.Run(&quot;identity schema without the sessions schema&quot;, func(t *testing.T) {
  &#9;&#9;db := newDatabase(t, false)
  &#9;&#9;if _, err := db.DB.Exec(readMigration(t, &quot;0001_identity_tenancy.up.sql&quot;)); err != nil {</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/cmd/gateway/postgres_test.go#L39">gateway/cmd/gateway/postgres_test.go:39</a><details><summary>Source changes · +2 −2</summary><pre>diff --git a/gateway/cmd/gateway/postgres_test.go b/gateway/cmd/gateway/postgres_test.go
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/cmd/gateway/postgres_test.go#L39">gateway/cmd/gateway/postgres_test.go:39</a><details><summary>Source changes · +2 −2</summary><pre>diff --git a/gateway/cmd/gateway/postgres_test.go b/gateway/cmd/gateway/postgres_test.go
 index a80112a..a634972 100644
 --- a/gateway/cmd/gateway/postgres_test.go
 +++ b/gateway/cmd/gateway/postgres_test.go
@@ -128,7 +128,7 @@ index a80112a..a634972 100644
  &#9;&#9;&#9;if _, err := db.ExecContext(ctx, readMigration(t, m)); err != nil {
  &#9;&#9;&#9;&#9;t.Fatalf(&quot;apply %s: %v&quot;, m, err)
  &#9;&#9;&#9;}</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/config/auth.go#L51">gateway/internal/config/auth.go:51</a><details><summary>Source changes · +32 −3</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/config/auth.go#L51">gateway/internal/config/auth.go:51</a><details><summary>Source changes · +32 −3</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
 index 4c70748..6995549 100644
 --- a/gateway/internal/config/auth.go
 +++ b/gateway/internal/config/auth.go
@@ -206,7 +206,7 @@ index 4c70748..6995549 100644
 +&#9;// Keep the subject list out of configuration diagnostics.
 +&#9;return groups.CreationAuthorizerFunc(allow.AuthorizeGroupCreation), nil
 +}</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/config/config.go#L60">gateway/internal/config/config.go:60</a><details><summary>Source changes · +1 −0</summary><pre>diff --git a/gateway/internal/config/config.go b/gateway/internal/config/config.go
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/config/config.go#L60">gateway/internal/config/config.go:60</a><details><summary>Source changes · +1 −0</summary><pre>diff --git a/gateway/internal/config/config.go b/gateway/internal/config/config.go
 index 105eeb1..dc1c557 100644
 --- a/gateway/internal/config/config.go
 +++ b/gateway/internal/config/config.go
@@ -218,7 +218,7 @@ index 105eeb1..dc1c557 100644
  //&#9;GATEWAY_DATABASE_URL             PostgreSQL DSN (secret)
  //&#9;GATEWAY_SESSION_KEY              standard base64 of at least 32 random bytes (secret)
  //&#9;GATEWAY_MAX_SESSIONS             positive capacity of the shared session store</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/config/config_test.go#L17">gateway/internal/config/config_test.go:17</a><details><summary>Source changes · +33 −0</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/config/config_test.go#L17">gateway/internal/config/config_test.go:17</a><details><summary>Source changes · +33 −0</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
 index c3df85e..90c8543 100644
 --- a/gateway/internal/config/config_test.go
 +++ b/gateway/internal/config/config_test.go
@@ -266,12 +266,12 @@ index c3df85e..90c8543 100644
 +&#9;&#9;}
 +&#9;}
 +}</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/README.md#L1">gateway/internal/groups/README.md:1</a><details><summary>Source changes · +218 −0</summary><pre>diff --git a/gateway/internal/groups/README.md b/gateway/internal/groups/README.md
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/README.md#L1">gateway/internal/groups/README.md:1</a><details><summary>Source changes · +230 −0</summary><pre>diff --git a/gateway/internal/groups/README.md b/gateway/internal/groups/README.md
 new file mode 100644
-index 0000000..a2b5f52
+index 0000000..6aee242
 --- /dev/null
 +++ b/gateway/internal/groups/README.md
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,230 @@
 +# Group tenant lifecycle (issue #8 / T02)
 +
 +Managed-mode group creation, rename, listing and archive use verified
@@ -489,8 +489,20 @@ index 0000000..a2b5f52
 +cd gateway
 +go vet ./...
 +GROUPS_PG_REQUIRED=1 go test -race -count=1 ./internal/groups/...
-+```</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/errors.go#L20">gateway/internal/groups/errors.go:20</a><details><summary>Source changes · +36 −0</summary><pre>diff --git a/gateway/internal/groups/errors.go b/gateway/internal/groups/errors.go
++```
++
++## Contrôle avant la migration 0002
++
++Vérifier que cette requête ne renvoie aucune ligne avant la mise à niveau.
++
++```sql
++SELECT id, kind FROM tenants WHERE id = &#x27;00000000-0000-0000-0000-000000000000&#x27;;
++```
++
++La contrainte `tenants_nonzero_id` interrompt la migration si un identifiant
++est incompatible avec la gateway. Corriger les références concernées dans
++une opération dédiée avant de relancer 0002. La migration conserve les UUID.</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/errors.go#L20">gateway/internal/groups/errors.go:20</a><details><summary>Source changes · +36 −0</summary><pre>diff --git a/gateway/internal/groups/errors.go b/gateway/internal/groups/errors.go
 new file mode 100644
 index 0000000..8334e9c
 --- /dev/null
@@ -532,12 +544,12 @@ index 0000000..8334e9c
 +&#9;}
 +&#9;return ErrUnavailable
 +}</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/http.go#L33">gateway/internal/groups/http.go:33</a><details><summary>Source changes · +404 −0</summary><pre>diff --git a/gateway/internal/groups/http.go b/gateway/internal/groups/http.go
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/http.go#L34">gateway/internal/groups/http.go:34</a><details><summary>Source changes · +412 −0</summary><pre>diff --git a/gateway/internal/groups/http.go b/gateway/internal/groups/http.go
 new file mode 100644
-index 0000000..cd54bc9
+index 0000000..056f701
 --- /dev/null
 +++ b/gateway/internal/groups/http.go
-@@ -0,0 +1,404 @@
+@@ -0,0 +1,412 @@
 +package groups
 +
 +import (
@@ -553,6 +565,7 @@ index 0000000..cd54bc9
 +&#9;&quot;strconv&quot;
 +&#9;&quot;strings&quot;
 +&#9;&quot;time&quot;
++&#9;&quot;unicode/utf8&quot;
 +
 +&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
 +)
@@ -852,7 +865,14 @@ index 0000000..cd54bc9
 +&#9;&#9;return errors.New(&quot;content type must be application/json&quot;)
 +&#9;}
 +&#9;r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-+&#9;dec := json.NewDecoder(r.Body)
++&#9;body, err := io.ReadAll(r.Body)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if !utf8.Valid(body) {
++&#9;&#9;return errors.New(&quot;request body must be valid UTF-8&quot;)
++&#9;}
++&#9;dec := json.NewDecoder(bytes.NewReader(body))
 +&#9;dec.DisallowUnknownFields()
 +&#9;if err := dec.Decode(dst); err != nil {
 +&#9;&#9;return err
@@ -942,12 +962,12 @@ index 0000000..cd54bc9
 +
 +// Unwrap lets http.ResponseController reach the underlying writer.
 +func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/http_test.go#L21">gateway/internal/groups/http_test.go:21</a><details><summary>Source changes · +602 −0</summary><pre>diff --git a/gateway/internal/groups/http_test.go b/gateway/internal/groups/http_test.go
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/http_test.go#L21">gateway/internal/groups/http_test.go:21</a><details><summary>Source changes · +610 −0</summary><pre>diff --git a/gateway/internal/groups/http_test.go b/gateway/internal/groups/http_test.go
 new file mode 100644
-index 0000000..cef6b32
+index 0000000..c4732e7
 --- /dev/null
 +++ b/gateway/internal/groups/http_test.go
-@@ -0,0 +1,602 @@
+@@ -0,0 +1,610 @@
 +package groups_test
 +
 +import (
@@ -1491,6 +1511,14 @@ index 0000000..cef6b32
 +&#9;&#9;}
 +&#9;})
 +
++&#9;t.Run(&quot;invalid UTF-8 is rejected before JSON replacement&quot;, func(t *testing.T) {
++&#9;&#9;body := `{&quot;name&quot;:&quot;a` + &quot;\xff&quot; + `b&quot;}`
++&#9;&#9;for method, path := range map[string]string{&quot;POST&quot;: &quot;/v1/groups&quot;, &quot;PATCH&quot;: &quot;/v1/groups/&quot; + groupID} {
++&#9;&#9;&#9;t.Run(method, func(t *testing.T) {
++&#9;&#9;&#9;&#9;assertProblem(t, doRequest(t, f.handler, method, path, body, aliceHeaders), http.StatusBadRequest, &quot;invalid_request&quot;)
++&#9;&#9;&#9;})
++&#9;&#9;}
++&#9;})
 +&#9;t.Run(&quot;invalid names&quot;, func(t *testing.T) {
 +&#9;&#9;for _, body := range []string{`{&quot;name&quot;:&quot;&quot;}`, `{&quot;name&quot;:&quot;   &quot;}`, `{&quot;name&quot;:` + `&quot;` + strings.Repeat(&quot;a&quot;, 101) + `&quot;` + `}`} {
 +&#9;&#9;&#9;res := doRequest(t, f.handler, http.MethodPost, &quot;/v1/groups&quot;, body, aliceHeaders)
@@ -1550,7 +1578,7 @@ index 0000000..cef6b32
 +&#9;&#9;t.Fatalf(&quot;registered route status = %d body=%s&quot;, res.status, res.body)
 +&#9;}
 +}</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/id.go#L12">gateway/internal/groups/id.go:12</a><details><summary>Source changes · +22 −0</summary><pre>diff --git a/gateway/internal/groups/id.go b/gateway/internal/groups/id.go
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/id.go#L12">gateway/internal/groups/id.go:12</a><details><summary>Source changes · +22 −0</summary><pre>diff --git a/gateway/internal/groups/id.go b/gateway/internal/groups/id.go
 new file mode 100644
 index 0000000..9fc0af8
 --- /dev/null
@@ -1578,7 +1606,7 @@ index 0000000..9fc0af8
 +&#9;raw := h[0:8] + &quot;-&quot; + h[8:12] + &quot;-&quot; + h[12:16] + &quot;-&quot; + h[16:20] + &quot;-&quot; + h[20:32]
 +&#9;return tenant.Parse(raw)
 +}</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/id_test.go#L9">gateway/internal/groups/id_test.go:9</a><details><summary>Source changes · +34 −0</summary><pre>diff --git a/gateway/internal/groups/id_test.go b/gateway/internal/groups/id_test.go
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/id_test.go#L9">gateway/internal/groups/id_test.go:9</a><details><summary>Source changes · +34 −0</summary><pre>diff --git a/gateway/internal/groups/id_test.go b/gateway/internal/groups/id_test.go
 new file mode 100644
 index 0000000..9752635
 --- /dev/null
@@ -1618,7 +1646,7 @@ index 0000000..9752635
 +&#9;&#9;seen[raw] = struct{}{}
 +&#9;}
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/model.go#L33">gateway/internal/groups/model.go:33</a><details><summary>Source changes · +120 −0</summary><pre>diff --git a/gateway/internal/groups/model.go b/gateway/internal/groups/model.go
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/model.go#L33">gateway/internal/groups/model.go:33</a><details><summary>Source changes · +120 −0</summary><pre>diff --git a/gateway/internal/groups/model.go b/gateway/internal/groups/model.go
 new file mode 100644
 index 0000000..2fc0428
 --- /dev/null
@@ -1744,7 +1772,7 @@ index 0000000..2fc0428
 +&#9;}
 +&#9;return name, nil
 +}</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/fixtures_test.go#L47">gateway/internal/groups/pgstore/fixtures_test.go:47</a><details><summary>Source changes · +158 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/fixtures_test.go b/gateway/internal/groups/pgstore/fixtures_test.go
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/fixtures_test.go#L47">gateway/internal/groups/pgstore/fixtures_test.go:47</a><details><summary>Source changes · +158 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/fixtures_test.go b/gateway/internal/groups/pgstore/fixtures_test.go
 new file mode 100644
 index 0000000..91a038b
 --- /dev/null
@@ -1908,17 +1936,20 @@ index 0000000..91a038b
 +&#9;}
 +&#9;return n
 +}</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/migration_test.go#L13">gateway/internal/groups/pgstore/migration_test.go:13</a><details><summary>Source changes · +258 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/migration_test.go b/gateway/internal/groups/pgstore/migration_test.go
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/migration_test.go#L16">gateway/internal/groups/pgstore/migration_test.go:16</a><details><summary>Source changes · +299 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/migration_test.go b/gateway/internal/groups/pgstore/migration_test.go
 new file mode 100644
-index 0000000..ef6d382
+index 0000000..5a4c762
 --- /dev/null
 +++ b/gateway/internal/groups/pgstore/migration_test.go
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,299 @@
 +package pgstore_test
 +
 +import (
 +&#9;&quot;context&quot;
 +&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;github.com/jackc/pgx/v5/pgconn&quot;
++&#9;&quot;os&quot;
 +&#9;&quot;testing&quot;
 +&#9;&quot;time&quot;
 +
@@ -2128,7 +2159,7 @@ index 0000000..ef6d382
 +&#9;&#9;&#9;t.Fatalf(&quot;rollback left tenants.%s behind&quot;, col)
 +&#9;&#9;}
 +&#9;}
-+&#9;for _, name := range []string{&quot;tenants_name_kind_check&quot;, &quot;tenants_personal_not_archived_check&quot;} {
++&#9;for _, name := range []string{&quot;tenants_nonzero_id&quot;, &quot;tenants_name_kind_check&quot;, &quot;tenants_personal_not_archived_check&quot;} {
 +&#9;&#9;if constraintExists(t, db, name) {
 +&#9;&#9;&#9;t.Fatalf(&quot;rollback left constraint %s behind&quot;, name)
 +&#9;&#9;}
@@ -2171,8 +2202,46 @@ index 0000000..ef6d382
 +&#9;if err == nil || sqlStateOf(err) != &quot;23514&quot; {
 +&#9;&#9;t.Fatalf(&quot;re-applied constraints accepted a personal tenant name: %v&quot;, err)
 +&#9;}
++}
++
++func TestMigrationRejectsZeroTenantIDs(t *testing.T) {
++&#9;const seed = `WITH team AS (INSERT INTO tenants(id,kind) VALUES (&#x27;00000000-0000-0000-0000-000000000000&#x27;,&#x27;group&#x27;) RETURNING id)
++ INSERT INTO memberships(tenant_id,user_id,role) SELECT id,$1,&#x27;owner&#x27; FROM team`
++&#9;db := openDBAt0001(t)
++&#9;seedAccount(t, db, aliceUserID, &quot;alice&quot;)
++&#9;seedLegacyTenant(t, db, mustTenantID(t, groupAID), &quot;group&quot;, aliceUserID, baseTime)
++&#9;if _, err := db.Exec(seed, aliceUserID); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;up, err := os.ReadFile(migrationPath(migration0002Up))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;conn, err := db.Conn(t.Context())
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer conn.Close()
++&#9;_, err = conn.ExecContext(t.Context(), string(up))
++&#9;_, rollbackErr := conn.ExecContext(t.Context(), &quot;ROLLBACK&quot;)
++&#9;var pg *pgconn.PgError
++&#9;if rollbackErr != nil || !errors.As(err, &amp;pg) || pg.Code != &quot;23514&quot; || pg.ConstraintName != &quot;tenants_nonzero_id&quot; {
++&#9;&#9;t.Fatalf(&quot;expected nonzero constraint, got %v&quot;, err)
++&#9;}
++&#9;var count int
++&#9;if err := conn.QueryRowContext(t.Context(), &quot;SELECT count(*) FROM tenants&quot;).Scan(&amp;count); err != nil || count != 2 || columnExists(t, db, &quot;name&quot;) {
++&#9;&#9;t.Fatal(&quot;failed upgrade changed legacy schema or rows&quot;)
++&#9;}
++}
++func TestNewTenantRejectsZeroID(t *testing.T) {
++&#9;db := openDB(t)
++&#9;_, err := db.Exec(&quot;INSERT INTO tenants(id,kind,name) VALUES (&#x27;00000000-0000-0000-0000-000000000000&#x27;,&#x27;group&#x27;,&#x27;Zero&#x27;)&quot;)
++&#9;var pg *pgconn.PgError
++&#9;if !errors.As(err, &amp;pg) || pg.ConstraintName != &quot;tenants_nonzero_id&quot; {
++&#9;&#9;t.Fatalf(&quot;unexpected result: %v&quot;, err)
++&#9;}
 +}</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/postgres_test.go#L42">gateway/internal/groups/pgstore/postgres_test.go:42</a><details><summary>Source changes · +198 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/postgres_test.go b/gateway/internal/groups/pgstore/postgres_test.go
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/postgres_test.go#L42">gateway/internal/groups/pgstore/postgres_test.go:42</a><details><summary>Source changes · +198 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/postgres_test.go b/gateway/internal/groups/pgstore/postgres_test.go
 new file mode 100644
 index 0000000..bc68477
 --- /dev/null
@@ -2376,7 +2445,7 @@ index 0000000..bc68477
 +&#9;}
 +&#9;return &quot;&quot;
 +}</pre></details></section>
-<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/store.go#L36">gateway/internal/groups/pgstore/store.go:36</a><details><summary>Source changes · +414 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/store.go b/gateway/internal/groups/pgstore/store.go
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/store.go#L36">gateway/internal/groups/pgstore/store.go:36</a><details><summary>Source changes · +414 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/store.go b/gateway/internal/groups/pgstore/store.go
 new file mode 100644
 index 0000000..2ad3c3a
 --- /dev/null
@@ -2796,7 +2865,7 @@ index 0000000..2ad3c3a
 +&#9;}
 +&#9;return t.UTC()
 +}</pre></details></section>
-<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/pgstore/store_test.go#L15">gateway/internal/groups/pgstore/store_test.go:15</a><details><summary>Source changes · +626 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/store_test.go b/gateway/internal/groups/pgstore/store_test.go
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/pgstore/store_test.go#L15">gateway/internal/groups/pgstore/store_test.go:15</a><details><summary>Source changes · +626 −0</summary><pre>diff --git a/gateway/internal/groups/pgstore/store_test.go b/gateway/internal/groups/pgstore/store_test.go
 new file mode 100644
 index 0000000..3fbd5a8
 --- /dev/null
@@ -3428,7 +3497,7 @@ index 0000000..3fbd5a8
 +&#9;}
 +&#9;assertGroupRow(t, db, groupA, &quot;Platform&quot;, laterTime, true)
 +}</pre></details></section>
-<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/service.go#L29">gateway/internal/groups/service.go:29</a><details><summary>Source changes · +235 −0</summary><pre>diff --git a/gateway/internal/groups/service.go b/gateway/internal/groups/service.go
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/service.go#L29">gateway/internal/groups/service.go:29</a><details><summary>Source changes · +235 −0</summary><pre>diff --git a/gateway/internal/groups/service.go b/gateway/internal/groups/service.go
 new file mode 100644
 index 0000000..4e474ee
 --- /dev/null
@@ -3669,7 +3738,7 @@ index 0000000..4e474ee
 +&#9;}
 +&#9;return nil
 +}</pre></details></section>
-<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/service_test.go#L34">gateway/internal/groups/service_test.go:34</a><details><summary>Source changes · +922 −0</summary><pre>diff --git a/gateway/internal/groups/service_test.go b/gateway/internal/groups/service_test.go
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/service_test.go#L34">gateway/internal/groups/service_test.go:34</a><details><summary>Source changes · +922 −0</summary><pre>diff --git a/gateway/internal/groups/service_test.go b/gateway/internal/groups/service_test.go
 new file mode 100644
 index 0000000..c5d8364
 --- /dev/null
@@ -4597,7 +4666,7 @@ index 0000000..c5d8364
 +&#9;&#9;})
 +&#9;}
 +}</pre></details></section>
-<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/internal/groups/storage.go#L47">gateway/internal/groups/storage.go:47</a><details><summary>Source changes · +78 −0</summary><pre>diff --git a/gateway/internal/groups/storage.go b/gateway/internal/groups/storage.go
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/internal/groups/storage.go#L47">gateway/internal/groups/storage.go:47</a><details><summary>Source changes · +78 −0</summary><pre>diff --git a/gateway/internal/groups/storage.go b/gateway/internal/groups/storage.go
 new file mode 100644
 index 0000000..f412fd5
 --- /dev/null
@@ -4681,15 +4750,16 @@ index 0000000..f412fd5
 +&#9;}
 +&#9;return ErrForbidden
 +}</pre></details></section>
-<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/migrations/sql/0002_groups.down.sql#L3">gateway/migrations/sql/0002_groups.down.sql:3</a><details><summary>Source changes · +12 −0</summary><pre>diff --git a/gateway/migrations/sql/0002_groups.down.sql b/gateway/migrations/sql/0002_groups.down.sql
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/migrations/sql/0002_groups.down.sql#L3">gateway/migrations/sql/0002_groups.down.sql:3</a><details><summary>Source changes · +13 −0</summary><pre>diff --git a/gateway/migrations/sql/0002_groups.down.sql b/gateway/migrations/sql/0002_groups.down.sql
 new file mode 100644
-index 0000000..9c23bd4
+index 0000000..db79bf0
 --- /dev/null
 +++ b/gateway/migrations/sql/0002_groups.down.sql
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,13 @@
 +BEGIN;
 +
 +ALTER TABLE tenants
++    DROP CONSTRAINT IF EXISTS tenants_nonzero_id,
 +    DROP CONSTRAINT IF EXISTS tenants_name_kind_check,
 +    DROP CONSTRAINT IF EXISTS tenants_personal_not_archived_check;
 +
@@ -4699,13 +4769,17 @@ index 0000000..9c23bd4
 +    DROP COLUMN IF EXISTS name;
 +
 +COMMIT;</pre></details></section>
-<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e32a54e80e36011f64be28a369d5c79af48ac18b/gateway/migrations/sql/0002_groups.up.sql#L3">gateway/migrations/sql/0002_groups.up.sql:3</a><details><summary>Source changes · +38 −0</summary><pre>diff --git a/gateway/migrations/sql/0002_groups.up.sql b/gateway/migrations/sql/0002_groups.up.sql
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ef7fe43dc46c72d86dd47e24e8eb5b0e1c003e3c/gateway/migrations/sql/0002_groups.up.sql#L4">gateway/migrations/sql/0002_groups.up.sql:4</a><details><summary>Source changes · +42 −0</summary><pre>diff --git a/gateway/migrations/sql/0002_groups.up.sql b/gateway/migrations/sql/0002_groups.up.sql
 new file mode 100644
-index 0000000..8fdf7d2
+index 0000000..b610130
 --- /dev/null
 +++ b/gateway/migrations/sql/0002_groups.up.sql
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,42 @@
 +BEGIN;
++
++-- Validate legacy identifiers before backfill. Never silently re-key existing links.
++ALTER TABLE tenants ADD CONSTRAINT tenants_nonzero_id
++    CHECK (id &lt;&gt; &#x27;00000000-0000-0000-0000-000000000000&#x27;::uuid);
 +
 +ALTER TABLE tenants
 +    ADD COLUMN name text,
