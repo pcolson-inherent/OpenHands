@@ -26,11 +26,15 @@
 // need the membership source or synchronized expiry (for example the groupsync
 // store itself) read the underlying tables through Store/Tx.
 //
+// The replacement needs SELECT, INSERT and DELETE on synced_memberships.
+// The account lock requires SELECT on users.id and UPDATE on at least one
+// users column. The managed gateway also requires UPDATE on tenants.lock_version.
+//
 // # Transactions and concurrency
 //
 // InTx runs at READ COMMITTED. ReplaceSyncedMemberships validates every grant
 // and target before changing rows, then locks the user row with SELECT ... FOR
-// UPDATE to serialize concurrent replacements for the same account; manual
+// NO KEY UPDATE to serialize concurrent replacements for the same account; manual
 // rows are never touched. A failed callback or cancellation rolls back every
 // write. Serialization failures and deadlocks (SQLSTATE 40001, 40P01) are
 // reported as groupsync.ErrRetry with the driver cause reachable via

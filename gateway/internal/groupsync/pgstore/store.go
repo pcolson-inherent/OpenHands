@@ -110,10 +110,10 @@ func (t *pgTx) ReplaceSyncedMemberships(ctx context.Context, userID access.UserI
 
 	// Serialize replacements for one account so concurrent transactions cannot
 	// interleave delete/insert and leave a mixture of grants or unique
-	// conflicts. FOR UPDATE also reports an unknown account as not found.
+	// conflicts. FOR NO KEY UPDATE also reports an unknown account as not found.
 	var locked string
 	err := t.tx.QueryRowContext(ctx,
-		`SELECT id::text FROM users WHERE id = $1::uuid FOR UPDATE`,
+		`SELECT id::text FROM users WHERE id = $1::uuid FOR NO KEY UPDATE`,
 		rawUserID).Scan(&locked)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -149,11 +149,9 @@ func (t *pgTx) ReplaceSyncedMemberships(ctx context.Context, userID access.UserI
 		expires := g.ExpiresAt.UTC().Truncate(time.Microsecond)
 		if _, err := t.tx.ExecContext(ctx, `
 			INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
-			VALUES ($1::uuid, $2::uuid, $3, $4::timestamptz)
-			ON CONFLICT (tenant_id, user_id) DO UPDATE
-			   SET role = EXCLUDED.role, expires_at = EXCLUDED.expires_at`,
+			VALUES ($1::uuid, $2::uuid, $3, $4::timestamptz)`,
 			g.TenantID.String(), rawUserID, string(g.Role), expires); err != nil {
-			return fmt.Errorf("pgstore: upsert synchronized membership: %w", err)
+			return fmt.Errorf("pgstore: insert synchronized membership: %w", err)
 		}
 	}
 	return nil

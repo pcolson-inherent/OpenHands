@@ -33,7 +33,9 @@ func withGroupSync(ctx context.Context, db *sql.DB, table *groupsync.MappingTabl
 	var ready bool
 	if err := db.QueryRowContext(ctx, `SELECT has_table_privilege('synced_memberships','SELECT')
  AND has_table_privilege('synced_memberships','INSERT') AND has_table_privilege('synced_memberships','DELETE')
- AND has_table_privilege('effective_memberships','SELECT')`).Scan(&ready); err != nil || !ready {
+ AND has_table_privilege('effective_memberships','SELECT')
+ AND has_column_privilege('users','id','SELECT') AND has_any_column_privilege('users','UPDATE')
+ AND has_column_privilege('tenants','lock_version','UPDATE')`).Scan(&ready); err != nil || !ready {
 		return nil, errors.New("group synchronization requires migration 0011 and database privileges")
 	}
 	store, err := pgstore.New(db)

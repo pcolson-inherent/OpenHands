@@ -399,3 +399,32 @@ func TestEngineReconcilePersistsAndRevokesSyncedMemberships(t *testing.T) {
 			ms, manualKept, adminRevoked, readerSynced)
 	}
 }
+
+func TestReplaceWithRestrictedSyncRole(t *testing.T) {
+	db := openDB(t, 1)
+	f := newFixture(t, db)
+	user, team := testUser(t, 1), testTenant(t, 10)
+	if err := f.SeedAccount(fixtureIssuer, "alice", user); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SeedTenant(team, access.KindGroup); err != nil {
+		t.Fatal(err)
+	}
+	roleName := "sync_writer_" + randomHex(6)
+	if _, err := db.Exec(fmt.Sprintf(`CREATE ROLE %[1]s;
+ GRANT SELECT, INSERT, DELETE ON synced_memberships TO %[1]s;
+ GRANT SELECT, UPDATE(id) ON users TO %[1]s;
+ GRANT SELECT, UPDATE(lock_version) ON tenants TO %[1]s;
+ SET ROLE %[1]s`, roleName)); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []access.Role{access.RoleMember, access.RoleReader} {
+		if err := replaceMemberships(f, user, []groupsync.Grant{{TenantID: team, Role: role, ExpiresAt: time.Now().Add(time.Minute)}}); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := db.QueryRow("SELECT role FROM synced_memberships WHERE user_id=$1", user.String()).Scan(&got); err != nil || got != string(role) {
+			t.Fatalf("role = %s, error %v", got, err)
+		}
+	}
+}
