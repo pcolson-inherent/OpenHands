@@ -1,7 +1,7 @@
 // A/B bench entry point.
 //   node integration/kagent/bench/run.mjs --target local-model [--mode M] [--authorizer P] [--out file]
 //   node integration/kagent/bench/run.mjs --target live [--out file] [--capture dir]
-// Exit codes: 0 gate passed (possibly with obligations), 2 gate BLOCKED, 3 refusal or usage error.
+// Exit codes: 0 gate passed, 2 gate BLOCKED, 3 refusal or usage error.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -57,12 +57,11 @@ export async function main(argv, env, io = { stdout: console.log, stderr: consol
     io.stdout(`evidence: ${report.evidenceClass}`);
     io.stdout(`gate: ${report.verdict.gate}`);
     if (report.verdict.blockers.length) io.stdout(`blockers: ${report.verdict.blockers.join(", ")}`);
-    for (const o of report.verdict.obligations) io.stdout(`obligation: ${o}`);
     if (opts.out) writeFileSync(opts.out, `${JSON.stringify(report, null, 2)}\n`);
     if (opts.capture) {
-      mkdirSync(opts.capture, { recursive: true });
+      mkdirSync(opts.capture, { recursive: true, mode: 0o700 });
       // Raw capture: may contain message content. Anonymize before sharing (docs/runbook-live.md).
-      writeFileSync(path.join(opts.capture, "raw-exchanges.json"), `${JSON.stringify(exchanges, null, 2)}\n`, { mode: 0o600 });
+      writeFileSync(path.join(opts.capture, "raw-exchanges.json"), `${JSON.stringify(exchanges, null, 2)}\n`, { flag: "wx", mode: 0o600 });
     }
     return report.verdict.gate === "BLOCKED" ? 2 : 0;
   } finally {

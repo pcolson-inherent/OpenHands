@@ -73,7 +73,7 @@ export class A2AClient {
 
   async agentCard() {
     const res = await this.fetchImpl(`${this.baseUrl}${this.path}/.well-known/agent-card.json`, {
-      redirect: "error", headers: this.#headers(),
+      signal: AbortSignal.timeout(15000), redirect: "error", headers: this.#headers(),
     });
     await this.#throwIfHttpError(res);
     return res.json();
@@ -110,7 +110,7 @@ export class A2AClient {
   #request(method, params, extensions) {
     const body = { jsonrpc: "2.0", id: randomUUID(), method, params };
     const extra = extensions?.length ? { "a2a-extensions": extensions.join(",") } : {};
-    return { body, init: { redirect: "error", method: "POST", headers: this.#headers(extra), body: JSON.stringify(body) } };
+    return { body, init: { signal: AbortSignal.timeout(15000), redirect: "error", method: "POST", headers: this.#headers(extra), body: JSON.stringify(body) } };
   }
 
   #rpcError(payload, status) {
@@ -141,7 +141,7 @@ export class A2AClient {
     const res = await this.fetchImpl(`${this.baseUrl}${this.path}`, {
       ...init,
       headers: { ...init.headers, accept: "text/event-stream" },
-      signal,
+      signal: signal ? AbortSignal.any([signal, init.signal]) : init.signal,
     });
     const exchange = { kind: "a2a", method, request: body, status: res.status, events: [] };
     try {

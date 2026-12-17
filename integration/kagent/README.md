@@ -10,7 +10,7 @@ Livrable de l'issue [#2](https://github.com/pcolson-inherent/OpenHands/issues/2)
 | Appels gRPC (sessions) et A2A (messages, flux, approbations, annulation) documentés | Faits, avec source par ligne | **lecture de code** v1.0.2 |
 | Délégation OIDC sans administrateur partagé | Supportée sur le papier : la gateway relaie le bearer de l'utilisateur, mode `trusted-proxy` | **lecture de code**, non prouvée en live |
 | A démarre, reçoit un événement, reprend | Scénario écrit, vert sur le modèle local | **test local** (modèle), pas kagent |
-| B ne peut ni lire ni modifier la session de A | Scénario écrit, vert sur le modèle local, rouge sur 3 témoins négatifs | **test local** (modèle), pas kagent |
+| B ne peut ni lire ni modifier la session de A | Le modèle par défaut révèle des métadonnées et bloque la validation. La variante avec refus de `all_creators` passe. | **test local** (modèle), pas kagent |
 | Fixtures anonymisées | 6 fichiers, scan de résidus automatisé | **synthétiques** (pas des captures) |
 
 **Le critère de passage de K01 n'est pas établi.** Il exige une exécution réelle avec deux identités OIDC. Le sandbox de cette tâche n'a ni cluster, ni `kubectl`, ni `helm`, ni Go. Le banc est prêt pour cette exécution (`docs/runbook-live.md`) et refuse de tourner hors d'un périmètre explicitement autorisé.
@@ -60,8 +60,8 @@ AGENTS.md                 consignes locales pour la suite
 # tests (modèle local, aucun réseau, aucun cluster)
 node --test 'integration/kagent/test/*.test.mjs'
 
-# banc A/B local, rapport lisible, code retour 0/2/3
-node integration/kagent/bench/run.mjs --target local-model [--out rapport.json]
+# modèle par défaut, code 2 attendu pour la fuite de métadonnées
+node integration/kagent/bench/run.mjs --target local-model --out rapport.json
 
 # témoins négatifs : doivent sortir en code 2
 node integration/kagent/bench/run.mjs --target local-model --mode insecure-header-identity
@@ -80,7 +80,7 @@ node integration/kagent/bench/record-fixtures.mjs --write
 
 Test de compatibilité avec un vrai grpcurl (ignoré sans binaire) : `KAGENT_TEST_GRPCURL=/chemin/grpcurl node --test 'integration/kagent/test/*.test.mjs'`.
 
-Résultat de référence au commit de livraison : 47 tests verts avec `KAGENT_TEST_GRPCURL` (45 verts et 2 ignorés sans) ; banc local `PASS_WITH_OBLIGATIONS` (obligation `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
+Résultat de référence au commit de livraison : 49 tests verts avec `KAGENT_TEST_GRPCURL` (47 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
 
 ## Limites
 

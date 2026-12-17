@@ -1,5 +1,5 @@
 // A/B scenario run against the local reference model of kagent v1.0.2
-// semantics. The faithful model must pass the gate; each negative control
+// semantics. The default model must fail the gate; each negative control
 // must make the scenario BLOCK, which proves the bench can detect the
 // violations it is meant to detect.
 import { test } from "node:test";
@@ -20,11 +20,11 @@ async function run(options) {
 const byId = (report) => Object.fromEntries(report.checks.map((c) => [c.id, c]));
 const failed = (report) => report.checks.filter((c) => c.status === "fail").map((c) => c.id);
 
-test("faithful model: A creates, streams and resumes; B is isolated (with the all_creators obligation)", async () => {
+test("the default model blocks acceptance when all_creators exposes A", async () => {
   const report = await run({});
   assert.equal(report.evidenceClass, "local-model");
-  assert.deepEqual(failed(report), []);
-  assert.equal(report.verdict.gate, "PASS_WITH_OBLIGATIONS");
+  assert.deepEqual(failed(report), ["b.list_all_creators_hidden"]);
+  assert.equal(report.verdict.gate, "BLOCKED");
   const checks = byId(report);
   for (const id of [
     "a.create_session",
@@ -46,8 +46,6 @@ test("faithful model: A creates, streams and resumes; B is isolated (with the al
   ]) {
     assert.equal(checks[id]?.status, "pass", id);
   }
-  assert.equal(checks["b.list_all_creators_hidden"].status, "obligation");
-  assert.match(report.verdict.obligations.join(" "), /all_creators/);
 });
 
 test("faithful model with an authorizer that denies all_creators passes without obligations", async () => {
@@ -108,6 +106,24 @@ test("transport failures cannot establish isolation or expose upstream errors", 
       assert.ok(failed(report).includes(id), id);
     }
     assert.ok(!JSON.stringify(report).includes("private-upstream-detail"));
+  } finally {
+    await fake.close();
+  }
+});
+
+test("blanket 403 for B fails the positive control even when all_creators is blocked", async () => {
+  const fake = await startFakeKagent({ authorizer: "deny-all-creators" });
+  try {
+    const target = fake.target();
+    const clients = target.clients.bind(target);
+    target.clients = (user, options) => {
+      const pair = clients(user, options);
+      if (user === "B") pair.a2a.fetchImpl = async () => new Response(null, { status: 403 });
+      return pair;
+    };
+    const report = await runScenario({ target });
+    assert.equal(report.verdict.gate, "BLOCKED");
+    assert.ok(failed(report).includes("control.b_own_session"));
   } finally {
     await fake.close();
   }

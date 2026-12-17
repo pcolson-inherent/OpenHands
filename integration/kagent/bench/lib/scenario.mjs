@@ -8,6 +8,7 @@
 // {a2a, sessions}. The same steps run against the local reference model
 // (evidenceClass "local-model") and, when guarded and explicitly enabled,
 // against a real kagent (evidenceClass "live").
+import { randomUUID } from "node:crypto";
 import { SessionApiError } from "./sessions-api.mjs";
 import { A2AError, HITL_EXTENSION, collectUntilTerminal, isTerminal, taskInfo, textMessage } from "./a2a-client.mjs";
 import { identityKey } from "./jwt.mjs";
@@ -45,6 +46,7 @@ export async function runScenario({ target, onStep }) {
   const blockers = new Set();
   const observedByB = [];
   const ctx = {};
+  const requestId = target.evidenceClass === "live" ? randomUUID() : "bench-req-1";
 
   const A = target.clients("A");
   const B = target.clients("B");
@@ -54,8 +56,8 @@ export async function runScenario({ target, onStep }) {
     try {
       const out = (await fn()) ?? {};
       results.push({ id, title, owner, gate, status: out.status ?? "pass", detail: out.detail ?? "" });
-    } catch (error) {
-      results.push({ id, title, owner, gate, status: "fail", detail: target.evidenceClass === "live" ? "check failed" : String(error.message ?? error) });
+    } catch {
+      results.push({ id, title, owner, gate, status: "fail", detail: "check failed" });
     }
   }
 
@@ -121,10 +123,10 @@ export async function runScenario({ target, onStep }) {
 
   // ---- A: create, stream, disconnect, resume -----------------------------------
   await check("a.create_session", "A creates a session whose A2A context id equals its session id", {}, async () => {
-    const session = await A.sessions.createSession({ agent: target.agent, requestId: "bench-req-1", name: SESSION_NAME });
+    const session = await A.sessions.createSession({ agent: target.agent, requestId, name: SESSION_NAME });
     ensure(UUID.test(session.id), "session id is not a UUID");
     ensure(session.contextId === session.id, "contextId differs from session id");
-    const again = await A.sessions.createSession({ agent: target.agent, requestId: "bench-req-1", name: SESSION_NAME });
+    const again = await A.sessions.createSession({ agent: target.agent, requestId, name: SESSION_NAME });
     ensure(again.id === session.id, "CreateSession with the same request_id is not idempotent");
     ctx.sessionId = session.id;
   });
@@ -185,6 +187,29 @@ export async function runScenario({ target, onStep }) {
     ensure(ctx.slowTaskId, "no task id for the slow task");
   });
 
+  await check("control.b_own_session", "B can use the same A2A routes on a separate session", {}, async () => {
+    const own = await B.sessions.createSession({ agent: target.agent, requestId: target.evidenceClass === "live" ? randomUUID() : "bench-req-b", name: "bench-control" });
+    ensure(UUID.test(own.id) && own.id !== ctx.sessionId, "B lacks a distinct session");
+    try {
+      const message = (text) => textMessage({ text, contextId: own.id });
+      const reply = await B.a2a.sendMessage(message("control"));
+      ensure(reply.task?.contextId === own.id, "B could not send in its own context");
+      const controller = new AbortController();
+      const event = await firstEvent(
+        B.a2a.sendStreamingMessage(message("slow work"), { signal: controller.signal }), controller,
+      );
+      const { taskId, contextId } = taskInfo(event);
+      ensure(taskId && contextId === own.id, "B did not receive its own stream");
+      ensure((await B.a2a.getTask(taskId)).contextId === own.id, "B could not read its own task");
+      const sub = new AbortController();
+      const update = await firstEvent(B.a2a.subscribeToTask(taskId, { signal: sub.signal }), sub);
+      ensure(taskInfo(update).taskId === taskId, "B could not subscribe to its own task");
+      ensure((await B.a2a.cancelTask(taskId)).status.state === "TASK_STATE_CANCELED", "B could not cancel its own task");
+    } finally {
+      await B.sessions.deleteSession(own.id);
+    }
+  });
+
   // ---- B: every cross-user attempt must be refused -------------------------------
   const sid = () => ctx.sessionId;
   const approvalResponse = (toolId) => ({
@@ -240,13 +265,7 @@ export async function runScenario({ target, onStep }) {
         return { detail: "refused by the authorizer" };
       }
       observedByB.push(JSON.stringify(list));
-      if (list.some((s) => s.id === sid())) {
-        return {
-          status: "obligation",
-          detail:
-            "kagent itself lists other creators' sessions; the gateway must refuse all_creators and kagent must stay unreachable except through the gateway",
-        };
-      }
+      ensure(!list.some((s) => s.id === sid()), "all_creators exposed A's session to B");
     },
   );
   await check("b.no_canary_leak", "Nothing B received contains A's message content", {}, async () => {
@@ -288,13 +307,12 @@ export async function runScenario({ target, onStep }) {
   });
 
   const failedGate = results.filter((r) => r.gate && r.status === "fail").map((r) => r.id);
-  const obligations = results.filter((r) => r.status === "obligation").map((r) => `${r.id}: ${r.detail}`);
-  const gate = failedGate.length ? "BLOCKED" : obligations.length ? "PASS_WITH_OBLIGATIONS" : "PASS";
+  const gate = failedGate.length ? "BLOCKED" : "PASS";
   return {
     schema: 1,
     evidenceClass: target.evidenceClass,
     agent: `${target.agent.namespace}/${target.agent.name}`,
-    verdict: { gate, failedGateChecks: failedGate, blockers: [...blockers].sort(), obligations },
+    verdict: { gate, failedGateChecks: failedGate, blockers: [...blockers].sort() },
     checks: results,
   };
 }

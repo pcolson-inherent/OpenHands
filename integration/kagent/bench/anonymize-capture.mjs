@@ -5,15 +5,31 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { anonymize, findResidualSensitive } from "./lib/anonymize.mjs";
+import { findResidualSensitive } from "./lib/anonymize.mjs";
 
 export function anonymizeCapture(raw) {
-  const fixture = anonymize({
+  // Project only bounded protocol metadata. Free text and arbitrary JSON keys
+  // can contain opaque credentials, personal claims or private message content.
+  const methods = new Set([
+    "SystemService/GetCurrentUser", "SessionService/CreateSession", "SessionService/GetSession",
+    "SessionService/ListSessions", "SessionService/UpdateSessionName", "SessionService/DeleteSession",
+    "SendMessage", "SendStreamingMessage", "GetTask", "SubscribeToTask", "CancelTask",
+  ]);
+  const fixture = {
     fixtureVersion: 1,
     provenance: "live-capture-anonymized",
-    description: "Anonymized capture of a live run (see docs/runbook-live.md).",
-    exchanges: raw,
-  });
+    description: "Protocol metadata only. Payloads and claims omitted.",
+    exchanges: raw.map(({ actor, kind, method, status, events, error }) => {
+      const entry = {};
+      if (["A", "B", "anonymous", "garbage"].includes(actor)) entry.actor = actor;
+      if (["grpc", "a2a"].includes(kind)) entry.kind = kind;
+      if (methods.has(method)) entry.method = method;
+      if (Number.isInteger(status) && status >= 100 && status <= 599) entry.status = status;
+      if (Array.isArray(events)) entry.eventCount = events.length;
+      if (["permission_denied", "not_found", "unauthenticated", "other"].includes(error?.code)) entry.code = error.code;
+      return entry;
+    }),
+  };
   const findings = findResidualSensitive(fixture);
   if (findings.length) throw new Error(`residual sensitive values:\n${findings.join("\n")}`);
   return fixture;
@@ -28,7 +44,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     writeFileSync(output, `${JSON.stringify(anonymizeCapture(JSON.parse(readFileSync(input, "utf8"))), null, 2)}\n`);
   } catch (error) {
-    console.error(error.message);
+    console.error("Capture processing failed. Check input format and output path.");
     process.exit(1);
   }
 }

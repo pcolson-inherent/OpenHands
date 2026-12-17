@@ -72,27 +72,29 @@ La garde refuse : opt-in absent, hôte hors liste, http hors boucle locale, jeto
 node integration/kagent/bench/run.mjs --target live --out rapport-live.json --capture capture-live/
 ```
 
-Codes retour : `0` verdict `PASS` ou `PASS_WITH_OBLIGATIONS` ; `2` `BLOCKED` ; `3` refus de la garde ou erreur d'usage.
+Le processus renvoie 0 pour `PASS`, 2 pour `BLOCKED` et 3 si la garde ou les arguments empêchent le démarrage.
+Les requêtes HTTP, les flux et les appels gRPC ont une échéance de 15 secondes. Le banc arrête le processus grpcurl après 20 secondes au plus.
+Un refus global de B ou la visibilité de la session de A via `all_creators` bloque la validation.
+B doit pouvoir envoyer des messages, lire un flux, consulter une tâche, s’abonner et annuler sa propre tâche.
 
 ## 5. Lire le résultat
 
 | Verdict | Décision |
 |---|---|
-| `PASS` | K01 validé pour ce déploiement. Joindre `rapport-live.json` à la PR. |
-| `PASS_WITH_OBLIGATIONS` | K01 validé **avec** l'obligation `all_creators` reportée sur la gateway (#3) et la NetworkPolicy (#29). |
+| `PASS` | Joindre le rapport après vérification. Un essai direct du contrôleur ne suffit pas pour valider #2. Rejouer les contrôles avec les deux comptes via la gateway prévue et vérifier les refus réels avant de clôturer le ticket. |
 | `BLOCKED` | Ne pas brancher de sessions réelles. Si `blockers` contient `shared_admin_required` ou `header_identity_accepted`, la délégation impose un administrateur partagé ou un en-tête d'identité : résoudre ce point avant #5 à #31. |
 
 Le rapport porte `evidenceClass: "live"` uniquement pour cette cible.
 
 ## 6. Capturer des fixtures anonymisées
 
-`capture-live/raw-exchanges.json` peut contenir le contenu des messages et des identifiants réels : droits `0600`, ne pas le versionner.
+`capture-live/raw-exchanges.json` peut contenir le contenu des messages et des identifiants réels : utiliser un dossier privé neuf. Le fichier est créé en mode `0600` et le banc refuse de remplacer un fichier existant. Ne pas le versionner.
 
 ```sh
 node integration/kagent/bench/anonymize-capture.mjs capture-live/raw-exchanges.json integration/kagent/fixtures/live-<date>.json
 ```
 
-La commande échoue sans rien écrire si un jeton, un mail, un hôte, une IP ou un UUID non remplacé subsiste. Relire le fichier avant de le committer.
+L’export ne conserve que les métadonnées autorisées (acteur de test, protocole, méthode, statut, nombre d’événements et classe d’erreur). Les messages, identifiants, claims et jetons sont omis. Relire le fichier avant de le committer.
 
 ## 7. Points à mesurer en plus (non automatisés)
 

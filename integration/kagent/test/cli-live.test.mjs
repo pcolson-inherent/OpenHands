@@ -1,3 +1,7 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -50,13 +54,13 @@ test("live target: is labelled live and uses per-user bearer tokens", () => {
   assert.equal(target.clients("anonymous").a2a.token, undefined);
 });
 
-test("cli: local-model run exits 0 and prints a summary labelled local-model", async () => {
+test("cli: metadata disclosure exits 2 and prints a summary labelled local-model", async () => {
   const sink = io();
   const code = await main(["--target", "local-model"], {}, sink);
-  assert.equal(code, 0);
+  assert.equal(code, 2);
   const text = sink.out.join("\n");
   assert.match(text, /evidence: local-model/);
-  assert.match(text, /PASS_WITH_OBLIGATIONS/);
+  assert.match(text, /BLOCKED/);
 });
 
 test("cli: a negative control exits 2", async () => {
@@ -75,4 +79,16 @@ test("cli: live without opt-in exits 3 and says why, without leaking tokens", as
 
 test("cli: unknown options are a usage error", async () => {
   assert.equal(await main(["--nope"], {}, io()), 3);
+});
+
+test("capture refuses to overwrite an existing raw file", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "kagent-capture-"));
+  const file = path.join(dir, "raw-exchanges.json");
+  try {
+    writeFileSync(file, "existing");
+    await assert.rejects(main(["--target", "local-model", "--capture", dir], {}, io()), { code: "EEXIST" });
+    assert.equal(readFileSync(file, "utf8"), "existing");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -30,13 +30,13 @@ Chaque énoncé du livrable, sa classe de preuve et sa source. Classes : **live*
 | Prérequis Kubernetes : feature gates `ClusterTrustBundle`, `ClusterTrustBundleProjection`, `PodCertificateRequest`, API `certificates.k8s.io/v1beta1`, PostgreSQL préparé, étiquette `ate.dev/api-access=true`, `ingressAllowedSPIFFEIDs` | `helm/README.md` ; `kagent-dev/substrate` `charts/substrate/README.md` à v1.0.0 |
 | Valeurs par défaut du chart : `runAsNonRoot`, `readOnlyRootFilesystem`, `drop ALL` | `helm/kagent/values.yaml` lignes 78-92 |
 
-## Testé en local (modèle de référence et serveur gRPC factice, 47 tests)
+## Testé en local (modèle de référence et serveur gRPC factice, 49 tests)
 
 | Énoncé | Test |
 |---|---|
 | Le scénario A/B est cohérent : A crée, reçoit un événement, se déconnecte, reprend ; B est refusé sur 9 opérations (lecture, envoi, flux, tâche, annulation, abonnement, approbation, renommage, suppression) et ne voit pas la session dans les listes par défaut | `test/scenario.test.mjs` |
 | Le banc détecte une identité par en-tête, un administrateur partagé, des sessions sans partition (3 témoins négatifs, verdict `BLOCKED`) | idem |
-| Le verdict est déterministe d'une exécution à l'autre | idem |
+| Le refus global de B et la visibilité via `all_creators` bloquent le verdict. Le verdict est déterministe d'une exécution à l'autre | idem |
 | La garde live refuse : sans opt-in, hôte hors liste, http hors boucle locale, identité partagée, jeton machine, jeton expiré ; aucun appel réseau ni processus avant refus | `test/lib-basics.test.mjs`, `test/cli-live.test.mjs` |
 | L'adaptateur `grpcurl` construit les bons arguments, classe les erreurs, ne met aucun jeton dans argv, les échanges ni les erreurs, donne à chaque appel un environnement réduit au jeton de son identité, refuse un en-tête contenant `${` et un grpcurl sans `-expand-headers` | `test/adapters.test.mjs` |
 | grpcurl v1.9.4 envoie le jeton en en-tête `authorization` via `-expand-headers` sans qu'il apparaisse dans `/proc/*/cmdline` (serveur gRPC factice sur 127.0.0.1, pas kagent ; test ignoré sans binaire) | `test/grpcurl-compat.test.mjs` |

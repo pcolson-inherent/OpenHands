@@ -28,9 +28,11 @@ export const GRPCURL_TOKEN_ENV = "KAGENT_BENCH_GRPC_TOKEN";
 const PASSTHROUGH_ENV = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
 
 export function classifyGrpcurlError(stderr) {
-  if (/Code:\s*Unauthenticated/i.test(stderr)) return "unauthenticated";
-  if (/Code:\s*PermissionDenied/i.test(stderr)) return "permission_denied";
-  if (/Code:\s*NotFound/i.test(stderr)) return "not_found";
+  // Only the leading gRPC status is authoritative. Diagnostics may quote other codes.
+  const status = /^(?:ERROR:\r?\n)?[ \t]*Code:[ \t]*(\w+)[ \t]*(?:\r?\n|$)/.exec(stderr)?.[1];
+  if (status === "Unauthenticated") return "unauthenticated";
+  if (status === "PermissionDenied") return "permission_denied";
+  if (status === "NotFound") return "not_found";
   return "other";
 }
 
@@ -43,7 +45,7 @@ export function buildGrpcurlArgs({ endpoint, protoset, method, body, token, head
   const url = new URL(endpoint);
   const loopbackHttp = url.protocol === "http:";
   const port = url.port || (loopbackHttp ? "80" : "443");
-  const args = [];
+  const args = ["-max-time", "15"];
   if (loopbackHttp) args.push("-plaintext");
   args.push("-protoset", protoset, "-format", "json");
   if (token) args.push("-expand-headers", "-H", `authorization: Bearer \${${GRPCURL_TOKEN_ENV}}`);
@@ -79,7 +81,7 @@ function resolveBinary(bin, parentEnv = process.env) {
 
 export function defaultExec(args, { env = {}, bin = "grpcurl" } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(resolveBinary(bin), args, { stdio: ["ignore", "pipe", "pipe"], env });
+    const child = spawn(resolveBinary(bin), args, { stdio: ["ignore", "pipe", "pipe"], env, timeout: 20000, killSignal: "SIGKILL" });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));

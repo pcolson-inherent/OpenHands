@@ -81,6 +81,7 @@ test("grpcurl errors map onto the bench's denial classes", () => {
   assert.equal(classifyGrpcurlError("ERROR:\n  Code: PermissionDenied\n  Message: x"), "permission_denied");
   assert.equal(classifyGrpcurlError("Code: NotFound"), "not_found");
   assert.equal(classifyGrpcurlError("Code: Unauthenticated"), "unauthenticated");
+  assert.equal(classifyGrpcurlError("ERROR:\n  Code: Unavailable\n  Message: nested Code: PermissionDenied"), "other");
   assert.equal(classifyGrpcurlError("boom"), "other");
 });
 
@@ -176,9 +177,9 @@ test("residual scan flags what anonymization must not leave behind", () => {
 import { anonymizeCapture } from "../bench/anonymize-capture.mjs";
 
 test("anonymizeCapture: marks live provenance and scrubs the captured exchanges", () => {
-  const out = anonymizeCapture([{ kind: "a2a", request: { to: "carol@corp.example" } }]);
+  const out = anonymizeCapture([{ kind: "a2a", method: "GetTask", status: 403, request: { shareToken: "opaque", claims: {name: "Carol"}, "carol@corp.example": true } }]);
   assert.equal(out.provenance, "live-capture-anonymized");
-  assert.equal(out.exchanges[0].request.to, "user-1@example.invalid");
+  assert.deepEqual(out.exchanges, [{kind: "a2a", method: "GetTask", status: 403}]);
   assert.deepEqual(findResidualSensitive(out), []);
 });
 
