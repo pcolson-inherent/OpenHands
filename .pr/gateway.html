@@ -1,13 +1,13 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · HTTP v1</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Gateway · 13 new files</b><a href="#f0">README.md · +64</a><a href="#f1">api/openapi.json · +156</a><a href="#f2">api/spec.go · +9</a><a href="#f3">cmd/gateway/main.go · +90</a><a href="#f4">cmd/gateway/main_test.go · +99</a><a href="#f5">go.mod · +3</a><a href="#f6">internal/config/config.go · +87</a><a href="#f7">internal/config/config_test.go · +68</a><a href="#f8">internal/httpapi/contract_test.go · +158</a><a href="#f9">internal/httpapi/httpapi.go · +301</a><a href="#f10">internal/httpapi/httpapi_test.go · +447</a><a href="#f11">internal/tenant/id.go · +30</a><a href="#f12">internal/tenant/id_test.go · +40</a></nav><main><small>MANAGED CANVAS / 01</small><h1>Who can list a tenant’s agents?</h1>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Gateway · 13 new files</b><a href="#f0">README.md · +68</a><a href="#f1">api/openapi.json · +163</a><a href="#f2">api/spec.go · +9</a><a href="#f3">cmd/gateway/main.go · +90</a><a href="#f4">cmd/gateway/main_test.go · +99</a><a href="#f5">go.mod · +3</a><a href="#f6">internal/config/config.go · +87</a><a href="#f7">internal/config/config_test.go · +68</a><a href="#f8">internal/httpapi/contract_test.go · +193</a><a href="#f9">internal/httpapi/httpapi.go · +302</a><a href="#f10">internal/httpapi/httpapi_test.go · +447</a><a href="#f11">internal/tenant/id.go · +30</a><a href="#f12">internal/tenant/id_test.go · +40</a></nav><main><small>MANAGED CANVAS / 01</small><h1>Who can list a tenant’s agents?</h1>
 <p>The new Go process adds an HTTP v1 contract alongside existing local Canvas. GET /v1/tenants/{tenant_id}/agents requires a server-verified identity and a positive tenant decision.</p>
 <aside>★ The binary currently returns 503 for the catalogue and readiness. <a href="#f3">run</a> installs Unwired dependencies. Only the handler tests exercise successful access.</aside>
-<svg viewBox="0 0 760 145" role="img" aria-label="Failure responses at each step of listAgents"><path d="M95 50H665" stroke="#285190" stroke-width="2"/><g transform="translate(95 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Authenticate</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">401 · no session</text></g><g transform="translate(285 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">tenant.Parse</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">400 · invalid ID</text></g><g transform="translate(475 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Authorize</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">403 · denied</text></g><g transform="translate(665 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Catalog</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">503 · unavailable</text></g></svg><p><a href="#f9">listAgents</a> also maps unexpected dependency errors to 503. The gateway has no alternative execution target.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/README.md#L6">gateway/README.md:6</a><p>Managed routes and configuration examples live separately from local Canvas.</p><details><summary>Added source · 64 lines</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+<svg viewBox="0 0 760 145" role="img" aria-label="Failure responses at each step of listAgents"><path d="M95 50H665" stroke="#285190" stroke-width="2"/><g transform="translate(95 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Authenticate</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">401 · no session</text></g><g transform="translate(285 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">tenant.Parse</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">400 · invalid ID</text></g><g transform="translate(475 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Authorize</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">403 · denied</text></g><g transform="translate(665 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Catalog</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">503 · unavailable</text></g></svg><p><a href="#f9">listAgents</a> also maps unexpected dependency errors to 503. The gateway has no alternative execution target.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5260e3b0d115eebd648d5e44875c5908f921d92a/gateway/README.md#L6">gateway/README.md:6</a><p>Managed routes and configuration examples live separately from local Canvas.</p><details><summary>Added source · 68 lines</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
 new file mode 100644
-index 0000000..584b040
+index 0000000..dc2f815
 --- /dev/null
 +++ b/gateway/README.md
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,68 @@
 +# Managed-mode gateway
 +
 +Go module that fronts Agent Canvas in the multi-user (managed) deployment.
@@ -28,7 +28,11 @@ index 0000000..584b040
 +| `GET /healthz` | Liveness. No dependency check. |
 +| `GET /readyz` | 200 only when every dependency is usable, else 503 listing failing check names. |
 +| `GET /v1/openapi.json` | The contract. |
-+| `GET /v1/tenants/{tenant_id}/agents` | Business route. `tenant_id` is a canonical lowercase UUID, never defaulted. |
++| `GET /v1/tenants/{tenant_id}/agents` | Business route. `tenant_id` is a nonzero canonical lowercase UUID, never defaulted. |
++
++Readiness informs the orchestrator. Each request independently checks the
++dependencies it uses. A 401 carries the private `Session realm=&quot;canvas&quot;`
++challenge for clients to initiate web login and obtain a session cookie.
 +
 +Business routes evaluate, in order: authentication (401), tenant syntax (400),
 +tenant authorization (403), kagent (503 when unavailable). Errors are RFC 9457
@@ -71,12 +75,12 @@ index 0000000..584b040
 +`internal/httpapi/contract_test.go` drives the real handler and checks that
 +every response documented in `openapi.json` is produced, that nothing
 +undocumented is returned, and that the `Problem.code` enum matches the codes
-+emitted (401, 403, 503 and 400 included).</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/api/openapi.json#L57">gateway/api/openapi.json:57</a><p>GET /v1/tenants/{tenant_id}/agents defines the catalogue and its four failure outcomes.</p><details><summary>Added source · 156 lines</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
++emitted (401, 403, 503 and 400 included).</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5260e3b0d115eebd648d5e44875c5908f921d92a/gateway/api/openapi.json#L57">gateway/api/openapi.json:57</a><p>GET /v1/tenants/{tenant_id}/agents defines the catalogue and its four failure outcomes.</p><details><summary>Added source · 163 lines</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
 new file mode 100644
-index 0000000..d78febe
+index 0000000..ff7d801
 --- /dev/null
 +++ b/gateway/api/openapi.json
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,163 @@
 +{
 +  &quot;openapi&quot;: &quot;3.1.0&quot;,
 +  &quot;info&quot;: {
@@ -104,7 +108,7 @@ index 0000000..d78febe
 +      &quot;get&quot;: {
 +        &quot;operationId&quot;: &quot;getReadiness&quot;,
 +        &quot;summary&quot;: &quot;Readiness probe&quot;,
-+        &quot;description&quot;: &quot;Ready only when every dependency required to serve business routes is usable. Until then business routes answer 503.&quot;,
++        &quot;description&quot;: &quot;Ready only when every dependency required to serve business routes is usable. This probe informs the orchestrator. Each business request checks its own dependencies and returns 503 if one it needs is unavailable.&quot;,
 +        &quot;security&quot;: [],
 +        &quot;responses&quot;: {
 +          &quot;200&quot;: {
@@ -165,8 +169,8 @@ index 0000000..d78febe
 +        &quot;name&quot;: &quot;tenant_id&quot;,
 +        &quot;in&quot;: &quot;path&quot;,
 +        &quot;required&quot;: true,
-+        &quot;description&quot;: &quot;Explicit tenant selection. Canonical lowercase UUID, never inferred or defaulted by the gateway.&quot;,
-+        &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot; }
++        &quot;description&quot;: &quot;Explicit tenant selection. Nonzero canonical lowercase UUID, never inferred or defaulted by the gateway.&quot;,
++        &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: { &quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot; }, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot; }
 +      }
 +    },
 +    &quot;responses&quot;: {
@@ -176,6 +180,13 @@ index 0000000..d78febe
 +      },
 +      &quot;Unauthenticated&quot;: {
 +        &quot;description&quot;: &quot;No valid server-verified identity.&quot;,
++        &quot;headers&quot;: {
++          &quot;WWW-Authenticate&quot;: {
++            &quot;required&quot;: true,
++            &quot;description&quot;: &quot;Private Session challenge. Sign in through the web login flow to obtain the webSession cookie.&quot;,
++            &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;const&quot;: &quot;Session realm=\&quot;canvas\&quot;&quot; }
++          }
++        },
 +        &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
 +      },
 +      &quot;Forbidden&quot;: {
@@ -618,12 +629,12 @@ index 0000000..6689bf6
 +			}
 +		})
 +	}
-+}</pre></details></section><section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/internal/httpapi/contract_test.go#L87">gateway/internal/httpapi/contract_test.go:87</a><p>The contract test compares documented responses with real handler results.</p><details><summary>Added source · 158 lines</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
++}</pre></details></section><section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5260e3b0d115eebd648d5e44875c5908f921d92a/gateway/internal/httpapi/contract_test.go#L102">gateway/internal/httpapi/contract_test.go:102</a><p>The contract test compares documented responses with real handler results.</p><details><summary>Added source · 193 lines</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
 new file mode 100644
-index 0000000..1c7429d
+index 0000000..32ddcf4
 --- /dev/null
 +++ b/gateway/internal/httpapi/contract_test.go
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,193 @@
 +package httpapi_test
 +
 +import (
@@ -651,6 +662,21 @@ index 0000000..1c7429d
 +		} `json:&quot;responses&quot;`
 +	} `json:&quot;paths&quot;`
 +	Components struct {
++		Parameters struct {
++			TenantID struct {
++				Schema struct {
++					Not struct{ Const string }
++				}
++			} `json:&quot;TenantId&quot;`
++		}
++		Responses struct {
++			Unauthenticated struct {
++				Headers map[string]struct {
++					Required bool
++					Schema   struct{ Const string }
++				}
++			}
++		}
 +		Schemas struct {
 +			Problem struct {
 +				Properties struct {
@@ -781,12 +807,32 @@ index 0000000..1c7429d
 +			t.Errorf(&quot;no documented scenario produced problem code %q&quot;, want)
 +		}
 +	}
-+}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/internal/httpapi/httpapi.go#L216">gateway/internal/httpapi/httpapi.go:216</a><p>Authentication precedes UUID validation and tenant authorization. Only an authorized request reaches Catalog.</p><details><summary>Added source · 301 lines</summary><pre>diff --git a/gateway/internal/httpapi/httpapi.go b/gateway/internal/httpapi/httpapi.go
++}
++
++func TestSessionChallengeMatchesContract(t *testing.T) {
++	challenge := loadSpec(t).Components.Responses.Unauthenticated.Headers[&quot;WWW-Authenticate&quot;]
++	res := do(t, newFixture().handler(t), http.MethodGet, agentsPath(tenantA), nil)
++	got := res.header.Get(&quot;WWW-Authenticate&quot;)
++	if res.status != http.StatusUnauthorized || !challenge.Required || got == &quot;&quot; || got != challenge.Schema.Const {
++		t.Fatalf(&quot;status %d, challenge %q, contract %+v&quot;, res.status, got, challenge)
++	}
++}
++
++func TestNilTenantRejectedByContractAndRoute(t *testing.T) {
++	const nilID = &quot;00000000-0000-0000-0000-000000000000&quot;
++	if loadSpec(t).Components.Parameters.TenantID.Schema.Not.Const != nilID {
++		t.Error(&quot;tenant parameter must exclude the nil UUID&quot;)
++	}
++	res := do(t, newFixture().handler(t), http.MethodGet, agentsPath(nilID), asAlice)
++	if res.status != http.StatusBadRequest || res.problem.Code != &quot;invalid_tenant&quot; {
++		t.Fatalf(&quot;nil tenant returned %d %q&quot;, res.status, res.problem.Code)
++	}
++}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5260e3b0d115eebd648d5e44875c5908f921d92a/gateway/internal/httpapi/httpapi.go#L216">gateway/internal/httpapi/httpapi.go:216</a><p>Authentication precedes UUID validation and tenant authorization. Only an authorized request reaches Catalog.</p><details><summary>Added source · 302 lines</summary><pre>diff --git a/gateway/internal/httpapi/httpapi.go b/gateway/internal/httpapi/httpapi.go
 new file mode 100644
-index 0000000..26b4732
+index 0000000..515c73b
 --- /dev/null
 +++ b/gateway/internal/httpapi/httpapi.go
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,302 @@
 +// Package httpapi implements the managed-mode gateway HTTP contract described
 +// by api/openapi.json.
 +//
@@ -1006,6 +1052,7 @@ index 0000000..26b4732
 +	id, err := s.deps.Authenticator.Authenticate(r)
 +	if err != nil {
 +		if errors.Is(err, ErrUnauthenticated) {
++			w.Header().Set(&quot;WWW-Authenticate&quot;, `Session realm=&quot;canvas&quot;`)
 +			writeProblem(w, http.StatusUnauthorized, &quot;unauthenticated&quot;)
 +			return
 +		}
