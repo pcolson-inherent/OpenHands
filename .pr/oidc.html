@@ -1,0 +1,1992 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OIDC · Login</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Gateway · OIDC</b><a href="#f0">README.md · +20 −2</a><a href="#f1">go.mod · +7 −1</a><a href="#f2">go.sum · +6 −0</a><a href="#f3">authenticator.go · +453 −0</a><a href="#f4">authenticator_test.go · +746 −0</a><a href="#f5">config.go · +160 −0</a><a href="#f6">doc.go · +42 −0</a><a href="#f7">fakeprovider_test.go · +237 −0</a><a href="#f8">store.go · +97 −0</a><a href="#f9">store_test.go · +62 −0</a><a href="#f10">types.go · +78 −0</a></nav><main><small>MANAGED CANVAS / 02</small><h1>From a browser redirect to a verified login</h1>
+<p>The gateway previously had only an authentication interface. This package adds GET /auth/login and GET /auth/callback handlers. The existing catalogue contract stays unchanged.</p>
+<aside>★ The browser receives a short-lived binding cookie. Only <a href="#f10">SessionCreator</a> receives the verified login and tokens. The executable still needs #6 to mount the handlers.</aside>
+<svg viewBox="0 0 760 145" role="img" aria-label="OIDC code flow"><path d="M95 50H665" stroke="#285190" stroke-width="2"/><g transform="translate(95 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">LoginHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">state + nonce</text></g><g transform="translate(285 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Provider</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">PKCE S256</text></g><g transform="translate(475 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CallbackHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">verify ID token</text></g><g transform="translate(665 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CreateSession</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">server only</text></g></svg><p><a href="#f8">MemoryStore</a> is process-local. A restart loses pending logins. Tests use a <a href="#f7">simulated provider</a>.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f300b8a5a12a20dffbc637f2747e08da2cd77a7a/gateway/README.md#L56">gateway/README.md:56</a><p>Login stays disabled in the executable pending session creation.</p><a href="https://github.com/pcolson-inherent/OpenHands/blob/67c2645dee147e640b54ed238992d333ca3e1065/gateway/README.md">Previous version</a><details><summary>Diff · +20 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index dc2f815..be63693 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -5,7 +5,7 @@ It is separate from the local mode, which is untouched.
+
+ Scope of this lot (issue #3): versioned HTTP contract, probes, explicit tenant
+ selection and fail-closed behaviour. Out of scope and not implemented yet:
+-OIDC login and sessions, tenant membership storage and migrations
++mounting the OIDC handlers and creating web sessions, tenant membership storage and migrations
+ (`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
+
+ ## Contract
+@@ -53,6 +53,25 @@ listener. Until the identity, tenant and kagent adapters exist they are wired
+ to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
+ business route answers 503.
+
++## OIDC login
++
++The handlers in [internal/oidc](internal/oidc/doc.go) implement Authorization
++Code with PKCE. The executable keeps login disabled until a session creator
++is available (#6). Configure the exact Keycloak realm issuer, client ID and
++public HTTPS callback URL. The default login transaction store supports one
++replica only. Use a shared atomic transaction store before scaling out.
++
++Configure Keycloak to issue ID tokens with the gateway client as the sole
++audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)
++and 800 overall (LoginStartsTotal) per fixed minute. Excess requests return
++429 before discovery or storage. The default store caps pending transactions at 10,000.
++Slow provider discovery can delay reservations across windows. If the
++store fills after recovery, new logins receive 503 until space is available.
++Adjust both limits for custom TTLs, store capacity and replica count.
++Behind a reverse proxy all clients sharing its address share this budget.
++Apply per-client limits at the ingress and size the shared budget before
++rollout. Browser forwarding headers do not determine the peer.
++
+ ## Tests
+
+ ```sh
+@@ -61,7 +80,7 @@ go vet ./...
+ go test -race -count=1 ./...
+ ```
+
+-The standard library is the only dependency (`go.mod` has no `require`).
++Go 1.26 or later is required. The OIDC package uses go-oidc and oauth2.
+ `internal/httpapi/contract_test.go` drives the real handler and checks that
+ every response documented in `openapi.json` is produced, that nothing
+ undocumented is returned, and that the `Problem.code` enum matches the codes</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/go.mod#L3">gateway/go.mod:3</a><p>Go 1.24 → 1.26 for the OIDC dependencies.</p><a href="https://github.com/pcolson-inherent/OpenHands/blob/67c2645dee147e640b54ed238992d333ca3e1065/gateway/go.mod">Previous version</a><details><summary>Diff · +7 −1</summary><pre>diff --git a/gateway/go.mod b/gateway/go.mod
+index d207efa..a7985e5 100644
+--- a/gateway/go.mod
++++ b/gateway/go.mod
+@@ -1,3 +1,9 @@
+ module github.com/pcolson-inherent/openhands/gateway
+
+-go 1.24
++go 1.26.0
++
++require (
++	github.com/coreos/go-oidc/v3 v3.22.0
++	github.com/go-jose/go-jose/v4 v4.1.9
++	golang.org/x/oauth2 v0.38.0
++)</pre></details></section><section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/go.sum#L1">gateway/go.sum:1</a><p>Module checksums pin the resolved libraries.</p><details><summary>Diff · +6 −0</summary><pre>diff --git a/gateway/go.sum b/gateway/go.sum
+new file mode 100644
+index 0000000..762924c
+--- /dev/null
++++ b/gateway/go.sum
+@@ -0,0 +1,6 @@
++github.com/coreos/go-oidc/v3 v3.22.0 h1:y8M77qLxyngarwgF2GyM8BNksxlcvofh5o/47cZNA+s=
++github.com/coreos/go-oidc/v3 v3.22.0/go.mod h1:hXahH/nlbP1Mi2E5FvVsIQVa6ZM2UlLSDizduhbtoDw=
++github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
++github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
++golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=
++golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/fe4843bbf4f9e4646c84937342a459f58d96a6b0/gateway/internal/oidc/authenticator.go#L167">gateway/internal/oidc/authenticator.go:167</a><p>Login starts are limited by default to 60 per socket peer and 800 overall per minute per replica. Only the gateway audience is accepted. The callback consumes the transaction, checks the browser cookie and verifies the ID token before calling CreateSession.</p><details><summary>Diff · +453 −0</summary><pre>diff --git a/gateway/internal/oidc/authenticator.go b/gateway/internal/oidc/authenticator.go
+new file mode 100644
+index 0000000..bf0c81f
+--- /dev/null
++++ b/gateway/internal/oidc/authenticator.go
+@@ -0,0 +1,453 @@
++package oidc
++
++import (
++	&quot;context&quot;
++	&quot;crypto/rand&quot;
++	&quot;crypto/sha256&quot;
++	&quot;crypto/subtle&quot;
++	&quot;encoding/base64&quot;
++	&quot;encoding/hex&quot;
++	&quot;errors&quot;
++	&quot;fmt&quot;
++	&quot;net/http&quot;
++	&quot;net/netip&quot;
++	&quot;net/url&quot;
++	&quot;sync&quot;
++	&quot;time&quot;
++
++	gooidc &quot;github.com/coreos/go-oidc/v3/oidc&quot;
++	&quot;golang.org/x/oauth2&quot;
++)
++
++// stateLen is the length of a base64url encoded 32 byte random value.
++const stateLen = 43
++
++// Authenticator runs the Authorization Code flow with PKCE against Keycloak
++// (or any OpenID Provider) and hands verified logins to a SessionCreator.
++type Authenticator struct {
++	cfg          Config
++	callbackPath string
++
++	mu       sync.Mutex
++	provider *provider
++	starts   loginWindow
++}
++
++type provider struct {
++	oauth    *oauth2.Config
++	verifier *gooidc.IDTokenVerifier
++}
++
++// New validates cfg and returns an Authenticator. It does not contact the
++// provider: discovery happens lazily on the first login, and is retried until
++// it succeeds, so the gateway can start while Keycloak is down (logins then
++// answer 503).
++func New(cfg Config) (*Authenticator, error) {
++	cfg.applyDefaults()
++	if err := cfg.validate(); err != nil {
++		return nil, err
++	}
++	ru, _ := url.Parse(cfg.RedirectURL)
++	return &amp;Authenticator{cfg: cfg, callbackPath: ru.Path}, nil
++}
++
++// LoginHandler starts a login: GET only, optional ?return_to=/local/path.
++func (a *Authenticator) LoginHandler() http.Handler { return http.HandlerFunc(a.login) }
++
++// CallbackHandler completes a login. It must be served at Config.RedirectURL.
++func (a *Authenticator) CallbackHandler() http.Handler { return http.HandlerFunc(a.callback) }
++
++func (a *Authenticator) discover() (*provider, error) {
++	a.mu.Lock()
++	defer a.mu.Unlock()
++	if a.provider != nil {
++		return a.provider, nil
++	}
++	// Not the request context: go-oidc keeps this context for its JWKS cache.
++	ctx := gooidc.ClientContext(context.Background(), a.cfg.HTTPClient)
++	p, err := gooidc.NewProvider(ctx, a.cfg.Issuer)
++	if err != nil {
++		return nil, err
++	}
++	a.provider = &amp;provider{
++		oauth: &amp;oauth2.Config{
++			ClientID:     a.cfg.ClientID,
++			ClientSecret: a.cfg.ClientSecret,
++			RedirectURL:  a.cfg.RedirectURL,
++			Endpoint:     p.Endpoint(),
++			Scopes:       a.cfg.Scopes,
++		},
++		// Signature, issuer, expiry and audience (= ClientID) are checked by
++		// the library; nonce, azp and at_hash are checked in verifyIDToken.
++		verifier: p.Verifier(&amp;gooidc.Config{
++			ClientID:             a.cfg.ClientID,
++			SupportedSigningAlgs: a.cfg.SigningAlgs,
++			Now:                  a.cfg.Now,
++		}),
++	}
++	return a.provider, nil
++}
++
++// Limit starts before discovery or transaction allocation. Use the socket
++// peer, never forwarding headers provided by the browser. The fixed window
++// bounds both memory and the lifetime of stored peer addresses.
++type loginWindow struct {
++	mu     sync.Mutex
++	until  time.Time
++	total  int
++	counts map[netip.Addr]int
++}
++
++func (l *loginWindow) allow(remote string, now time.Time, perPeer, total int) bool {
++	peer, err := netip.ParseAddrPort(remote)
++	if err != nil {
++		return false
++	}
++	ip := peer.Addr().Unmap()
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if !now.Before(l.until) {
++		l.until = now.Add(time.Minute)
++		l.total = 0
++		l.counts = make(map[netip.Addr]int)
++	}
++	n := l.counts[ip]
++	if n &gt;= perPeer || l.total &gt;= total {
++		return false
++	}
++	l.total++
++	l.counts[ip] = n + 1
++	return true
++}
++
++// ---- /login ----------------------------------------------------------------
++
++func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
++	secureHeaders(w)
++	if r.Method != http.MethodGet {
++		methodNotAllowed(w)
++		return
++	}
++	if !a.starts.allow(r.RemoteAddr, a.cfg.Now(), a.cfg.LoginStartsPerPeer, a.cfg.LoginStartsTotal) {
++		w.Header().Set(&quot;Retry-After&quot;, &quot;60&quot;)
++		http.Error(w, &quot;too many login attempts&quot;, http.StatusTooManyRequests)
++		return
++	}
++	p, err := a.discover()
++	if err != nil {
++		a.cfg.Logger.Error(&quot;oidc: provider discovery failed&quot;)
++		http.Error(w, &quot;identity provider unavailable&quot;, http.StatusServiceUnavailable)
++		return
++	}
++
++	state, nonce, binding := randomToken(), randomToken(), randomToken()
++	verifier := oauth2.GenerateVerifier()
++	tx := Transaction{
++		Nonce:        nonce,
++		CodeVerifier: verifier,
++		ReturnTo:     a.returnTo(r.URL.Query().Get(&quot;return_to&quot;)),
++		BindingHash:  sha256.Sum256([]byte(binding)),
++		ExpiresAt:    a.cfg.Now().Add(a.cfg.TransactionTTL),
++	}
++	if err := a.cfg.Store.Save(r.Context(), storeKey(state), tx); err != nil {
++		a.cfg.Logger.Error(&quot;oidc: cannot save login transaction&quot;)
++		http.Error(w, &quot;too many pending logins&quot;, http.StatusServiceUnavailable)
++		return
++	}
++
++	http.SetCookie(w, a.cookie(state, binding, int(a.cfg.TransactionTTL/time.Second)))
++	http.Redirect(w, r, p.oauth.AuthCodeURL(state,
++		oauth2.S256ChallengeOption(verifier),
++		oauth2.SetAuthURLParam(&quot;nonce&quot;, nonce),
++	), http.StatusFound)
++}
++
++// ---- /callback -------------------------------------------------------------
++
++func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
++	secureHeaders(w)
++	if r.Method != http.MethodGet {
++		methodNotAllowed(w)
++		return
++	}
++	q := r.URL.Query()
++
++	// 1. The state must look like ours and the browser must hold the matching
++	//    cookie. Junk is refused without touching any pending login.
++	state := q.Get(&quot;state&quot;)
++	if !validState(state) {
++		a.reject(w, http.StatusBadRequest, &quot;invalid state&quot;)
++		return
++	}
++	binding, err := r.Cookie(a.cookieName(state))
++	if err != nil || binding.Value == &quot;&quot; {
++		a.reject(w, http.StatusBadRequest, &quot;login not started in this browser&quot;)
++		return
++	}
++	providerError := q.Get(&quot;error&quot;)
++	code := q.Get(&quot;code&quot;)
++	if providerError == &quot;&quot; &amp;&amp; code == &quot;&quot; {
++		a.reject(w, http.StatusBadRequest, &quot;missing code&quot;)
++		return
++	}
++
++	// 2. Consume the transaction: atomic and single use. From here on the
++	//    state is burned whatever the outcome.
++	tx, err := a.cfg.Store.Take(r.Context(), storeKey(state))
++	http.SetCookie(w, a.cookie(state, &quot;&quot;, -1))
++	if err != nil {
++		if !errors.Is(err, ErrTransactionNotFound) {
++			a.cfg.Logger.Error(&quot;oidc: transaction store failure&quot;)
++			http.Error(w, &quot;internal error&quot;, http.StatusInternalServerError)
++			return
++		}
++		a.reject(w, http.StatusBadRequest, &quot;unknown or already used state&quot;)
++		return
++	}
++	got := sha256.Sum256([]byte(binding.Value))
++	if subtle.ConstantTimeCompare(got[:], tx.BindingHash[:]) != 1 {
++		a.reject(w, http.StatusBadRequest, &quot;state not bound to this browser&quot;)
++		return
++	}
++	if !tx.ExpiresAt.After(a.cfg.Now()) {
++		a.reject(w, http.StatusBadRequest, &quot;login expired&quot;)
++		return
++	}
++	if providerError != &quot;&quot; {
++		a.reject(w, http.StatusUnauthorized, &quot;authentication refused&quot;)
++		return
++	}
++	// RFC 9207: when the provider identifies itself, it must be ours.
++	if iss := q.Get(&quot;iss&quot;); iss != &quot;&quot; &amp;&amp; iss != a.cfg.Issuer {
++		a.reject(w, http.StatusUnauthorized, &quot;authentication failed&quot;)
++		return
++	}
++
++	p, err := a.discover()
++	if err != nil {
++		a.cfg.Logger.Error(&quot;oidc: provider discovery failed&quot;)
++		http.Error(w, &quot;identity provider unavailable&quot;, http.StatusServiceUnavailable)
++		return
++	}
++
++	// 3. Exchange the code, proving possession of the PKCE verifier.
++	ctx := gooidc.ClientContext(r.Context(), a.cfg.HTTPClient)
++	token, err := p.oauth.Exchange(ctx, code, oauth2.VerifierOption(tx.CodeVerifier))
++	if err != nil {
++		var re *oauth2.RetrieveError
++		if errors.As(err, &amp;re) {
++			a.reject(w, http.StatusUnauthorized, &quot;authentication failed&quot;)
++			return
++		}
++		a.cfg.Logger.Error(&quot;oidc: token exchange failed&quot;)
++		http.Error(w, &quot;identity provider unavailable&quot;, http.StatusBadGateway)
++		return
++	}
++
++	// 4. Verify the ID token.
++	id, rawID, err := a.verifyIDToken(ctx, p, token, tx.Nonce)
++	if err != nil {
++		a.reject(w, http.StatusUnauthorized, &quot;authentication failed&quot;)
++		return
++	}
++
++	// 5. Optional authorisation, then the session layer.
++	if a.cfg.Policy != nil {
++		if err := a.cfg.Policy(r.Context(), id); err != nil {
++			a.reject(w, http.StatusForbidden, &quot;access denied&quot;)
++			return
++		}
++	}
++	login := Login{
++		Identity: id,
++		Tokens: TokenSet{
++			AccessToken:  token.AccessToken,
++			RefreshToken: token.RefreshToken,
++			IDToken:      rawID,
++			Expiry:       token.Expiry,
++		},
++		ReturnTo: tx.ReturnTo,
++	}
++	if scope, ok := token.Extra(&quot;scope&quot;).(string); ok {
++		login.Tokens.Scope = scope
++	}
++	if err := a.cfg.Sessions.CreateSession(r.Context(), w, r, login); err != nil {
++		a.cfg.Logger.Error(&quot;oidc: session creation failed&quot;)
++		// Drop anything the session layer may have put on the response.
++		w.Header().Del(&quot;Set-Cookie&quot;)
++		http.SetCookie(w, a.cookie(state, &quot;&quot;, -1))
++		http.Error(w, &quot;internal error&quot;, http.StatusInternalServerError)
++		return
++	}
++	http.Redirect(w, r, tx.ReturnTo, http.StatusFound)
++}
++
++type idClaims struct {
++	AuthorizedParty   string   `json:&quot;azp&quot;`
++	AtHash            string   `json:&quot;at_hash&quot;`
++	AuthTime          int64    `json:&quot;auth_time&quot;`
++	SessionID         string   `json:&quot;sid&quot;`
++	Email             string   `json:&quot;email&quot;`
++	EmailVerified     bool     `json:&quot;email_verified&quot;`
++	Name              string   `json:&quot;name&quot;`
++	PreferredUsername string   `json:&quot;preferred_username&quot;`
++	Groups            []string `json:&quot;groups&quot;`
++	RealmAccess       struct {
++		Roles []string `json:&quot;roles&quot;`
++	} `json:&quot;realm_access&quot;`
++}
++
++// verifyIDToken checks what go-oidc does not: nonce, subject, azp and at_hash.
++// Signature, issuer, audience and expiry are checked by Verify.
++func (a *Authenticator) verifyIDToken(ctx context.Context, p *provider, token *oauth2.Token, nonce string) (Identity, string, error) {
++	raw, _ := token.Extra(&quot;id_token&quot;).(string)
++	if raw == &quot;&quot; {
++		return Identity{}, &quot;&quot;, errors.New(&quot;token response has no id_token&quot;)
++	}
++	idt, err := p.verifier.Verify(ctx, raw)
++	if err != nil {
++		return Identity{}, &quot;&quot;, fmt.Errorf(&quot;id token rejected: %w&quot;, err)
++	}
++	if nonce == &quot;&quot; || subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(nonce)) != 1 {
++		return Identity{}, &quot;&quot;, errors.New(&quot;id token nonce mismatch&quot;)
++	}
++	if idt.Subject == &quot;&quot; {
++		return Identity{}, &quot;&quot;, errors.New(&quot;id token has no subject&quot;)
++	}
++	var c idClaims
++	if err := idt.Claims(&amp;c); err != nil {
++		return Identity{}, &quot;&quot;, fmt.Errorf(&quot;id token claims: %w&quot;, err)
++	}
++	// Verify already requires ClientID. No additional audience is trusted.
++	if len(idt.Audience) != 1 {
++		return Identity{}, &quot;&quot;, errors.New(&quot;id token must have exactly one audience&quot;)
++	}
++	if c.AuthorizedParty != &quot;&quot; &amp;&amp; c.AuthorizedParty != a.cfg.ClientID {
++		return Identity{}, &quot;&quot;, errors.New(&quot;id token azp does not match the client&quot;)
++	}
++	if c.AtHash != &quot;&quot; {
++		if err := idt.VerifyAccessToken(token.AccessToken); err != nil {
++			return Identity{}, &quot;&quot;, fmt.Errorf(&quot;access token: %w&quot;, err)
++		}
++	}
++	var all map[string]any
++	if err := idt.Claims(&amp;all); err != nil {
++		return Identity{}, &quot;&quot;, fmt.Errorf(&quot;id token claims: %w&quot;, err)
++	}
++	id := Identity{
++		Issuer:            idt.Issuer,
++		Subject:           idt.Subject,
++		Email:             c.Email,
++		EmailVerified:     c.EmailVerified,
++		Name:              c.Name,
++		PreferredUsername: c.PreferredUsername,
++		Groups:            c.Groups,
++		RealmRoles:        c.RealmAccess.Roles,
++		SessionID:         c.SessionID,
++		ExpiresAt:         idt.Expiry,
++		Claims:            all,
++	}
++	if c.AuthTime &gt; 0 {
++		id.AuthTime = time.Unix(c.AuthTime, 0)
++	}
++	return id, raw, nil
++}
++
++// ---- helpers ---------------------------------------------------------------
++
++// Only log static reasons. Provider and session errors may contain secrets.
++func (a *Authenticator) reject(w http.ResponseWriter, status int, public string) {
++	if status == http.StatusUnauthorized {
++		w.Header().Set(&quot;WWW-Authenticate&quot;, `Session realm=&quot;canvas&quot;`)
++	}
++	a.cfg.Logger.Warn(&quot;oidc: callback rejected&quot;, &quot;status&quot;, status, &quot;reason&quot;, public)
++	http.Error(w, public, status)
++}
++
++func secureHeaders(w http.ResponseWriter) {
++	h := w.Header()
++	h.Set(&quot;Cache-Control&quot;, &quot;no-store&quot;)
++	h.Set(&quot;Pragma&quot;, &quot;no-cache&quot;)
++	h.Set(&quot;Referrer-Policy&quot;, &quot;no-referrer&quot;)
++	h.Set(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)
++}
++
++func methodNotAllowed(w http.ResponseWriter) {
++	w.Header().Set(&quot;Allow&quot;, http.MethodGet)
++	http.Error(w, &quot;method not allowed&quot;, http.StatusMethodNotAllowed)
++}
++
++// cookieName is per state so that two tabs can log in concurrently. The state
++// is not a secret from its own browser.
++func (a *Authenticator) cookieName(state string) string {
++	name := &quot;oidc-tx-&quot; + state[:16]
++	if !a.cfg.AllowInsecureCookies {
++		name = &quot;__Secure-&quot; + name
++	}
++	return name
++}
++
++// cookie holds the browser binding secret. SameSite=Lax is required: the
++// callback is a cross-site top-level navigation coming from Keycloak.
++func (a *Authenticator) cookie(state, value string, maxAge int) *http.Cookie {
++	if maxAge &lt; 0 {
++		maxAge = -1
++	}
++	return &amp;http.Cookie{
++		Name:     a.cookieName(state),
++		Value:    value,
++		Path:     a.callbackPath,
++		MaxAge:   maxAge,
++		HttpOnly: true,
++		Secure:   !a.cfg.AllowInsecureCookies,
++		SameSite: http.SameSiteLaxMode,
++	}
++}
++
++func (a *Authenticator) returnTo(raw string) string {
++	if raw != &quot;&quot; &amp;&amp; isLocalPath(raw) {
++		return raw
++	}
++	return a.cfg.DefaultReturnTo
++}
++
++// isLocalPath accepts only absolute paths on this origin: no scheme, no host,
++// no protocol-relative &quot;//&quot;, no backslash and no control characters.
++func isLocalPath(p string) bool {
++	if len(p) == 0 || p[0] != &#x27;/&#x27; || (len(p) &gt; 1 &amp;&amp; (p[1] == &#x27;/&#x27; || p[1] == &#x27;\\&#x27;)) {
++		return false
++	}
++	for i := 0; i &lt; len(p); i++ {
++		if p[i] &lt; 0x20 || p[i] == 0x7f || p[i] == &#x27;\\&#x27; {
++			return false
++		}
++	}
++	u, err := url.Parse(p)
++	return err == nil &amp;&amp; u.Scheme == &quot;&quot; &amp;&amp; u.Host == &quot;&quot;
++}
++
++func randomToken() string {
++	b := make([]byte, 32)
++	if _, err := rand.Read(b); err != nil {
++		panic(&quot;oidc: crypto/rand unavailable: &quot; + err.Error())
++	}
++	return base64.RawURLEncoding.EncodeToString(b)
++}
++
++func validState(s string) bool {
++	if len(s) != stateLen {
++		return false
++	}
++	for i := 0; i &lt; len(s); i++ {
++		c := s[i]
++		if !(c &gt;= &#x27;a&#x27; &amp;&amp; c &lt;= &#x27;z&#x27; || c &gt;= &#x27;A&#x27; &amp;&amp; c &lt;= &#x27;Z&#x27; || c &gt;= &#x27;0&#x27; &amp;&amp; c &lt;= &#x27;9&#x27; || c == &#x27;-&#x27; || c == &#x27;_&#x27;) {
++			return false
++		}
++	}
++	return true
++}
++
++func storeKey(state string) string {
++	sum := sha256.Sum256([]byte(state))
++	return hex.EncodeToString(sum[:])
++}</pre></details></section><section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/fe4843bbf4f9e4646c84937342a459f58d96a6b0/gateway/internal/oidc/authenticator_test.go#L246">gateway/internal/oidc/authenticator_test.go:246</a><p>A local browser client follows redirects and records server-side token delivery.</p><details><summary>Diff · +746 −0</summary><pre>diff --git a/gateway/internal/oidc/authenticator_test.go b/gateway/internal/oidc/authenticator_test.go
+new file mode 100644
+index 0000000..e219462
+--- /dev/null
++++ b/gateway/internal/oidc/authenticator_test.go
+@@ -0,0 +1,746 @@
++package oidc
++
++import (
++	&quot;context&quot;
++	&quot;crypto/rand&quot;
++	&quot;crypto/rsa&quot;
++	&quot;errors&quot;
++	&quot;io&quot;
++	&quot;log/slog&quot;
++	&quot;net/http&quot;
++	&quot;net/http/cookiejar&quot;
++	&quot;net/http/httptest&quot;
++	&quot;net/url&quot;
++	&quot;strings&quot;
++	&quot;sync&quot;
++	&quot;testing&quot;
++	&quot;time&quot;
++)
++
++// ---- harness ---------------------------------------------------------------
++
++type recordingSessions struct {
++	mu     sync.Mutex
++	logins []Login
++	err    error
++}
++
++func (s *recordingSessions) CreateSession(_ context.Context, w http.ResponseWriter, _ *http.Request, l Login) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.err != nil {
++		return s.err
++	}
++	s.logins = append(s.logins, l)
++	// Stand-in for #6: an opaque session id is the only thing the browser gets.
++	http.SetCookie(w, &amp;http.Cookie{Name: &quot;gw_session&quot;, Value: &quot;opaque-session-id&quot;, Path: &quot;/&quot;, HttpOnly: true})
++	return nil
++}
++
++func (s *recordingSessions) count() int {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return len(s.logins)
++}
++
++func (s *recordingSessions) last() Login {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.logins[len(s.logins)-1]
++}
++
++type clock struct {
++	mu sync.Mutex
++	t  time.Time
++}
++
++func (c *clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
++func (c *clock) Advance(d time.Duration) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.t = c.t.Add(d)
++}
++
++type env struct {
++	t        *testing.T
++	idp      *fakeProvider
++	gateway  *httptest.Server
++	sessions *recordingSessions
++	clock    *clock
++	auth     *Authenticator
++}
++
++func (e *env) loginURL(returnTo string) string {
++	u := e.gateway.URL + &quot;/auth/login&quot;
++	if returnTo != &quot;&quot; {
++		u += &quot;?return_to=&quot; + url.QueryEscape(returnTo)
++	}
++	return u
++}
++
++func newEnv(t *testing.T, mutate ...func(*Config)) *env {
++	t.Helper()
++	e := &amp;env{t: t, idp: newFakeProvider(t), sessions: &amp;recordingSessions{}, clock: &amp;clock{t: time.Now()}}
++
++	var handler http.Handler
++	e.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
++	t.Cleanup(e.gateway.Close)
++
++	cfg := Config{
++		Issuer:               e.idp.issuer(),
++		ClientID:             testClientID,
++		ClientSecret:         &quot;client-secret&quot;,
++		RedirectURL:          e.gateway.URL + &quot;/auth/callback&quot;,
++		Sessions:             e.sessions,
++		AllowInsecureCookies: true,
++		Now:                  e.clock.Now,
++	}
++	for _, m := range mutate {
++		m(&amp;cfg)
++	}
++	auth, err := New(cfg)
++	if err != nil {
++		t.Fatalf(&quot;New: %v&quot;, err)
++	}
++	e.auth = auth
++	mux := http.NewServeMux()
++	mux.Handle(&quot;/auth/login&quot;, auth.LoginHandler())
++	mux.Handle(&quot;/auth/callback&quot;, auth.CallbackHandler())
++	handler = mux
++	return e
++}
++
++// browser is an HTTP client with a cookie jar that never follows redirects on
++// its own, so tests can look at every hop like a real user agent would.
++type browser struct {
++	t      *testing.T
++	client *http.Client
++}
++
++func newBrowser(t *testing.T) *browser {
++	jar, _ := cookiejar.New(nil)
++	return &amp;browser{t: t, client: &amp;http.Client{
++		Jar:           jar,
++		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
++	}}
++}
++
++func (b *browser) get(rawURL string) *http.Response {
++	b.t.Helper()
++	resp, err := b.client.Get(rawURL)
++	if err != nil {
++		b.t.Fatal(err)
++	}
++	b.t.Cleanup(func() { _ = resp.Body.Close() })
++	return resp
++}
++
++func body(t *testing.T, r *http.Response) string {
++	t.Helper()
++	b, err := io.ReadAll(r.Body)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(b)
++}
++
++// startLogin performs /login and the provider&#x27;s authorize hop, and returns the
++// callback URL the provider sent the browser back to.
++func (b *browser) startLogin(e *env, returnTo string) string {
++	b.t.Helper()
++	r1 := b.get(e.loginURL(returnTo))
++	if r1.StatusCode != http.StatusFound {
++		b.t.Fatalf(&quot;login status = %d, body %q&quot;, r1.StatusCode, body(b.t, r1))
++	}
++	r2 := b.get(r1.Header.Get(&quot;Location&quot;))
++	if r2.StatusCode != http.StatusFound {
++		b.t.Fatalf(&quot;authorize status = %d&quot;, r2.StatusCode)
++	}
++	return r2.Header.Get(&quot;Location&quot;)
++}
++
++func assertRejected(t *testing.T, e *env, resp *http.Response, wantStatus int) {
++	t.Helper()
++	if resp.StatusCode != wantStatus {
++		t.Fatalf(&quot;status = %d, want %d&quot;, resp.StatusCode, wantStatus)
++	}
++	if n := e.sessions.count(); n != 0 {
++		t.Fatalf(&quot;%d session(s) created, want 0&quot;, n)
++	}
++	for _, c := range resp.Cookies() {
++		if c.Name == &quot;gw_session&quot; {
++			t.Fatalf(&quot;session cookie set on a rejected callback&quot;)
++		}
++	}
++	if loc := resp.Header.Get(&quot;Location&quot;); loc != &quot;&quot; {
++		t.Fatalf(&quot;rejected callback redirected to %q&quot;, loc)
++	}
++}
++
++// ---- happy path ------------------------------------------------------------
++
++func TestLoginRedirectsWithPKCEStateAndNonce(t *testing.T) {
++	e := newEnv(t)
++	resp := newBrowser(t).get(e.loginURL(&quot;&quot;))
++
++	if resp.StatusCode != http.StatusFound {
++		t.Fatalf(&quot;status = %d&quot;, resp.StatusCode)
++	}
++	loc, err := url.Parse(resp.Header.Get(&quot;Location&quot;))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !strings.HasPrefix(loc.String(), e.idp.issuer()+&quot;/protocol/openid-connect/auth&quot;) {
++		t.Fatalf(&quot;redirected to %s&quot;, loc)
++	}
++	q := loc.Query()
++	want := map[string]string{
++		&quot;response_type&quot;:         &quot;code&quot;,
++		&quot;client_id&quot;:             testClientID,
++		&quot;redirect_uri&quot;:          e.gateway.URL + &quot;/auth/callback&quot;,
++		&quot;code_challenge_method&quot;: &quot;S256&quot;,
++	}
++	for k, v := range want {
++		if q.Get(k) != v {
++			t.Errorf(&quot;%s = %q, want %q&quot;, k, q.Get(k), v)
++		}
++	}
++	for _, k := range []string{&quot;state&quot;, &quot;nonce&quot;, &quot;code_challenge&quot;} {
++		if len(q.Get(k)) &lt; 32 {
++			t.Errorf(&quot;%s = %q, want a high-entropy value&quot;, k, q.Get(k))
++		}
++	}
++	if q.Get(&quot;state&quot;) == q.Get(&quot;nonce&quot;) {
++		t.Error(&quot;state and nonce must be independent&quot;)
++	}
++	if !strings.Contains(&quot; &quot;+q.Get(&quot;scope&quot;)+&quot; &quot;, &quot; openid &quot;) {
++		t.Errorf(&quot;scope %q lacks openid&quot;, q.Get(&quot;scope&quot;))
++	}
++	if cc := resp.Header.Get(&quot;Cache-Control&quot;); !strings.Contains(cc, &quot;no-store&quot;) {
++		t.Errorf(&quot;Cache-Control = %q&quot;, cc)
++	}
++}
++
++func TestLoginTransactionCookieIsHardened(t *testing.T) {
++	e := newEnv(t, func(c *Config) { c.AllowInsecureCookies = false })
++	resp := newBrowser(t).get(e.loginURL(&quot;&quot;))
++
++	var tx *http.Cookie
++	for _, c := range resp.Cookies() {
++		tx = c
++	}
++	if tx == nil {
++		t.Fatal(&quot;no transaction cookie&quot;)
++	}
++	if !tx.Secure || !tx.HttpOnly || tx.SameSite != http.SameSiteLaxMode {
++		t.Errorf(&quot;cookie flags secure=%v httpOnly=%v sameSite=%v&quot;, tx.Secure, tx.HttpOnly, tx.SameSite)
++	}
++	if tx.Path != &quot;/auth/callback&quot; || tx.MaxAge &lt;= 0 {
++		t.Errorf(&quot;cookie path=%q maxAge=%d&quot;, tx.Path, tx.MaxAge)
++	}
++	if !strings.HasPrefix(tx.Name, &quot;__Secure-&quot;) {
++		t.Errorf(&quot;cookie name %q lacks __Secure- prefix&quot;, tx.Name)
++	}
++}
++
++func TestCallbackCompletesFlowAndHandsTokensToSessionsOnly(t *testing.T) {
++	e := newEnv(t)
++	b := newBrowser(t)
++	cb := b.startLogin(e, &quot;/conversations/42?tab=chat&quot;)
++
++	resp := b.get(cb)
++
++	if resp.StatusCode != http.StatusFound || resp.Header.Get(&quot;Location&quot;) != &quot;/conversations/42?tab=chat&quot; {
++		t.Fatalf(&quot;status = %d, location = %q&quot;, resp.StatusCode, resp.Header.Get(&quot;Location&quot;))
++	}
++	if e.sessions.count() != 1 {
++		t.Fatalf(&quot;sessions = %d&quot;, e.sessions.count())
++	}
++	l := e.sessions.last()
++	if l.Identity.Issuer != e.idp.issuer() || l.Identity.Subject != &quot;user-1234&quot; {
++		t.Errorf(&quot;identity = %+v&quot;, l.Identity)
++	}
++	if l.Identity.Email != &quot;alice@example.org&quot; || !l.Identity.EmailVerified || l.Identity.PreferredUsername != &quot;alice&quot; {
++		t.Errorf(&quot;identity = %+v&quot;, l.Identity)
++	}
++	if len(l.Identity.Groups) != 1 || l.Identity.Groups[0] != &quot;/tenant-a&quot; || len(l.Identity.RealmRoles) != 1 || l.Identity.RealmRoles[0] != &quot;developer&quot; {
++		t.Errorf(&quot;groups/roles = %v / %v&quot;, l.Identity.Groups, l.Identity.RealmRoles)
++	}
++	if l.Identity.ExpiresAt.IsZero() {
++		t.Error(&quot;identity expiry missing&quot;)
++	}
++	if l.Tokens.AccessToken != e.idp.accessToken || l.Tokens.RefreshToken != &quot;refresh-token-secret-value&quot; || l.Tokens.IDToken == &quot;&quot; {
++		t.Errorf(&quot;tokens were not forwarded to the session creator: %+v&quot;, l.Tokens)
++	}
++	if l.ReturnTo != &quot;/conversations/42?tab=chat&quot; {
++		t.Errorf(&quot;ReturnTo = %q&quot;, l.ReturnTo)
++	}
++
++	// Tokens must never reach the browser: not in headers, cookies or body.
++	secrets := []string{l.Tokens.AccessToken, l.Tokens.RefreshToken, l.Tokens.IDToken}
++	dump := body(t, resp)
++	for k, vs := range resp.Header {
++		dump += k + &quot;: &quot; + strings.Join(vs, &quot;,&quot;) + &quot;\n&quot;
++	}
++	for _, s := range secrets {
++		if strings.Contains(dump, s) {
++			t.Errorf(&quot;token leaked to the browser: %.12s…&quot;, s)
++		}
++	}
++	if !strings.Contains(resp.Header.Get(&quot;Cache-Control&quot;), &quot;no-store&quot;) || resp.Header.Get(&quot;Referrer-Policy&quot;) != &quot;no-referrer&quot; {
++		t.Errorf(&quot;missing no-store / no-referrer headers: %v&quot;, resp.Header)
++	}
++
++	// The transaction cookie is cleared once consumed.
++	var cleared bool
++	for _, c := range resp.Cookies() {
++		if strings.Contains(c.Name, &quot;oidc&quot;) &amp;&amp; c.MaxAge &lt; 0 {
++			cleared = true
++		}
++	}
++	if !cleared {
++		t.Error(&quot;transaction cookie not cleared&quot;)
++	}
++}
++
++func TestReturnToIsLimitedToLocalPaths(t *testing.T) {
++	for _, evil := range []string{&quot;https://evil.example/x&quot;, &quot;//evil.example/x&quot;, &quot;/\\evil.example&quot;, &quot;javascript:alert(1)&quot;, &quot;relative/path&quot;, &quot;/ok\nSet-Cookie: x=y&quot;} {
++		t.Run(evil, func(t *testing.T) {
++			e := newEnv(t)
++			b := newBrowser(t)
++			resp := b.get(b.startLogin(e, evil))
++			if resp.StatusCode != http.StatusFound || resp.Header.Get(&quot;Location&quot;) != &quot;/&quot; {
++				t.Fatalf(&quot;status %d location %q, want redirect to /&quot;, resp.StatusCode, resp.Header.Get(&quot;Location&quot;))
++			}
++		})
++	}
++}
++
++func TestConcurrentLoginsInTwoTabsBothComplete(t *testing.T) {
++	e := newEnv(t)
++	b := newBrowser(t)
++	cb1 := b.startLogin(e, &quot;/one&quot;)
++	cb2 := b.startLogin(e, &quot;/two&quot;)
++
++	if r := b.get(cb1); r.Header.Get(&quot;Location&quot;) != &quot;/one&quot; {
++		t.Fatalf(&quot;first tab: status %d location %q&quot;, r.StatusCode, r.Header.Get(&quot;Location&quot;))
++	}
++	if r := b.get(cb2); r.Header.Get(&quot;Location&quot;) != &quot;/two&quot; {
++		t.Fatalf(&quot;second tab: status %d location %q&quot;, r.StatusCode, r.Header.Get(&quot;Location&quot;))
++	}
++}
++
++// ---- replay, state and browser binding -------------------------------------
++
++func TestReplayedCallbackCreatesNoSecondSession(t *testing.T) {
++	e := newEnv(t)
++	b := newBrowser(t)
++	cb := b.startLogin(e, &quot;&quot;)
++	if r := b.get(cb); r.StatusCode != http.StatusFound {
++		t.Fatalf(&quot;first callback status = %d&quot;, r.StatusCode)
++	}
++
++	replay := b.get(cb)
++
++	if replay.StatusCode != http.StatusBadRequest || replay.Header.Get(&quot;Location&quot;) != &quot;&quot; {
++		t.Fatalf(&quot;replay: status %d, location %q&quot;, replay.StatusCode, replay.Header.Get(&quot;Location&quot;))
++	}
++	if n := e.sessions.count(); n != 1 {
++		t.Fatalf(&quot;sessions = %d, want exactly the first one&quot;, n)
++	}
++	if n := e.idp.tokenEndpointCalls(); n != 1 {
++		t.Fatalf(&quot;token endpoint calls = %d, replay must not reach the provider&quot;, n)
++	}
++}
++
++func TestCallbackReplayedFromAnotherBrowserIsRejected(t *testing.T) {
++	// The attacker captured the callback URL (history, proxy log, referer)
++	// but does not hold the victim&#x27;s binding cookie.
++	e := newEnv(t)
++	victim := newBrowser(t)
++	cb := victim.startLogin(e, &quot;&quot;)
++
++	assertRejected(t, e, newBrowser(t).get(cb), http.StatusBadRequest)
++	if e.idp.tokenEndpointCalls() != 0 {
++		t.Error(&quot;code was exchanged for a browser that did not start the login&quot;)
++	}
++	// Without the cookie nothing was consumed: the real user can still finish.
++	if r := victim.get(cb); r.StatusCode != http.StatusFound || e.sessions.count() != 1 {
++		t.Fatalf(&quot;victim: status %d, sessions %d&quot;, r.StatusCode, e.sessions.count())
++	}
++}
++
++func TestCallbackWithForgedBindingCookieIsRejectedAndBurnsTheState(t *testing.T) {
++	e := newEnv(t)
++	victim := newBrowser(t)
++	cb := victim.startLogin(e, &quot;&quot;)
++	cbURL, _ := url.Parse(cb)
++	attacker := newBrowser(t)
++	for _, c := range victim.client.Jar.Cookies(cbURL) {
++		attacker.client.Jar.SetCookies(cbURL, []*http.Cookie{{Name: c.Name, Value: &quot;forged-&quot; + c.Value, Path: &quot;/&quot;}})
++	}
++
++	assertRejected(t, e, attacker.get(cb), http.StatusBadRequest)
++	if e.idp.tokenEndpointCalls() != 0 {
++		t.Error(&quot;code was exchanged despite a forged binding&quot;)
++	}
++	// Fail closed: the state is single use even when presented wrongly.
++	assertRejected(t, e, victim.get(cb), http.StatusBadRequest)
++}
++
++func TestCallbackWithoutOrWithForeignStateIsRejected(t *testing.T) {
++	e := newEnv(t)
++	b := newBrowser(t)
++	cb, _ := url.Parse(b.startLogin(e, &quot;&quot;))
++
++	cases := map[string]func(url.Values){
++		&quot;missing state&quot;: func(q url.Values) { q.Del(&quot;state&quot;) },
++		&quot;unknown state&quot;: func(q url.Values) { q.Set(&quot;state&quot;, &quot;AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&quot;) },
++		&quot;garbage state&quot;: func(q url.Values) { q.Set(&quot;state&quot;, &quot;../../etc/passwd; x&quot;) },
++		&quot;missing code&quot;:  func(q url.Values) { q.Del(&quot;code&quot;) },
++	}
++	for name, mutate := range cases {
++		t.Run(name, func(t *testing.T) {
++			u := *cb
++			q := u.Query()
++			mutate(q)
++			u.RawQuery = q.Encode()
++			assertRejected(t, e, b.get(u.String()), http.StatusBadRequest)
++		})
++	}
++	// None of the above consumed the legitimate transaction.
++	if r := b.get(cb.String()); r.StatusCode != http.StatusFound || e.sessions.count() != 1 {
++		t.Fatalf(&quot;legit callback after junk attempts: status %d, sessions %d&quot;, r.StatusCode, e.sessions.count())
++	}
++}
++
++func TestExpiredTransactionIsRejectedBeforeAnyExchange(t *testing.T) {
++	e := newEnv(t)
++	b := newBrowser(t)
++	cb := b.startLogin(e, &quot;&quot;)
++
++	e.clock.Advance(11 * time.Minute)
++
++	assertRejected(t, e, b.get(cb), http.StatusBadRequest)
++	if e.idp.tokenEndpointCalls() != 0 {
++		t.Error(&quot;token endpoint called for an expired transaction&quot;)
++	}
++}
++
++// lenientStore never expires anything: the Authenticator must enforce the TTL
++// itself and not trust every TransactionStore to do it.
++type lenientStore struct {
++	mu sync.Mutex
++	m  map[string]Transaction
++}
++
++func (s *lenientStore) Save(_ context.Context, k string, tx Transaction) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.m[k] = tx
++	return nil
++}
++
++func (s *lenientStore) Take(_ context.Context, k string) (Transaction, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	tx, ok := s.m[k]
++	if !ok {
++		return Transaction{}, ErrTransactionNotFound
++	}
++	delete(s.m, k)
++	return tx, nil
++}
++
++func TestAuthenticatorEnforcesTTLEvenWithAStoreThatDoesNot(t *testing.T) {
++	e := newEnv(t, func(c *Config) { c.Store = &amp;lenientStore{m: map[string]Transaction{}} })
++	b := newBrowser(t)
++	cb := b.startLogin(e, &quot;&quot;)
++
++	e.clock.Advance(11 * time.Minute)
++
++	assertRejected(t, e, b.get(cb), http.StatusBadRequest)
++	if e.idp.tokenEndpointCalls() != 0 {
++		t.Error(&quot;token endpoint called for an expired transaction&quot;)
++	}
++}
++
++func TestCallbackFromAnotherIssuerIsRejected(t *testing.T) {
++	// RFC 9207 mix-up defence: the &quot;iss&quot; returned with the code must be ours.
++	e := newEnv(t)
++	b := newBrowser(t)
++	cb, _ := url.Parse(b.startLogin(e, &quot;&quot;))
++	q := cb.Query()
++	q.Set(&quot;iss&quot;, &quot;https://evil.example/realms/x&quot;)
++	cb.RawQuery = q.Encode()
++
++	assertRejected(t, e, b.get(cb.String()), http.StatusUnauthorized)
++	if e.idp.tokenEndpointCalls() != 0 {
++		t.Error(&quot;code sent to the token endpoint despite an issuer mismatch&quot;)
++	}
++}
++
++func TestProviderErrorResponseCreatesNoSessionAndBurnsState(t *testing.T) {
++	e := newEnv(t)
++	b := newBrowser(t)
++	cb, _ := url.Parse(b.startLogin(e, &quot;&quot;))
++	q := cb.Query()
++	denied := url.Values{&quot;error&quot;: {&quot;access_denied&quot;}, &quot;error_description&quot;: {&quot;nope&quot;}, &quot;state&quot;: {q.Get(&quot;state&quot;)}}
++
++	assertRejected(t, e, b.get(e.gateway.URL+&quot;/auth/callback?&quot;+denied.Encode()), http.StatusUnauthorized)
++	assertRejected(t, e, b.get(cb.String()), http.StatusBadRequest) // state already burned
++	if e.idp.tokenEndpointCalls() != 0 {
++		t.Error(&quot;token endpoint called after an error response&quot;)
++	}
++}
++
++// ---- token validation ------------------------------------------------------
++
++func TestInvalidIDTokensCreateNoSession(t *testing.T) {
++	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
++	if err != nil {
++		t.Fatal(err)
++	}
++	cases := map[string]func(req mintRequest, c map[string]any) (*rsa.PrivateKey, string){
++		&quot;wrong issuer&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;iss&quot;] = &quot;https://evil.example/realms/x&quot;
++			return nil, &quot;&quot;
++		},
++		&quot;wrong audience&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;aud&quot;] = &quot;another-client&quot;
++			delete(c, &quot;azp&quot;)
++			return nil, &quot;&quot;
++		},
++		&quot;audience list missing our client&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;aud&quot;] = []string{&quot;a&quot;, &quot;b&quot;}
++			return nil, &quot;&quot;
++		},
++		&quot;untrusted extra audience with correct azp&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;aud&quot;] = []string{testClientID, &quot;other&quot;}
++			c[&quot;azp&quot;] = testClientID
++			return nil, &quot;&quot;
++		},
++		&quot;foreign azp&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;azp&quot;] = &quot;other&quot;
++			return nil, &quot;&quot;
++		},
++		&quot;multiple audiences without azp&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;aud&quot;] = []string{testClientID, &quot;other&quot;}
++			delete(c, &quot;azp&quot;)
++			return nil, &quot;&quot;
++		},
++		&quot;signed with another key&quot;: func(_ mintRequest, _ map[string]any) (*rsa.PrivateKey, string) {
++			return otherKey, &quot;RS256&quot;
++		},
++		&quot;expired&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;exp&quot;] = time.Now().Add(-time.Hour).Unix()
++			return nil, &quot;&quot;
++		},
++		&quot;nonce mismatch&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;nonce&quot;] = &quot;nonce-of-another-login&quot;
++			return nil, &quot;&quot;
++		},
++		&quot;nonce missing&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			delete(c, &quot;nonce&quot;)
++			return nil, &quot;&quot;
++		},
++		&quot;missing subject&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			delete(c, &quot;sub&quot;)
++			return nil, &quot;&quot;
++		},
++		&quot;wrong at_hash&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;at_hash&quot;] = atHash(&quot;some-other-access-token&quot;)
++			return nil, &quot;&quot;
++		},
++		&quot;unsupported algorithm&quot;: func(_ mintRequest, _ map[string]any) (*rsa.PrivateKey, string) {
++			return nil, &quot;PS256&quot; // right key, but only RS256 is allowed by default
++		},
++		&quot;no id_token in token response&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++			c[&quot;__omit_id_token&quot;] = true
++			return nil, &quot;&quot;
++		},
++	}
++	for name, mint := range cases {
++		t.Run(name, func(t *testing.T) {
++			e := newEnv(t)
++			e.idp.setMint(mint)
++			b := newBrowser(t)
++
++			assertRejected(t, e, b.get(b.startLogin(e, &quot;&quot;)), http.StatusUnauthorized)
++		})
++	}
++}
++
++func TestMatchingAtHashAndAzpAreAccepted(t *testing.T) {
++	e := newEnv(t)
++	e.idp.setMint(func(req mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++		c[&quot;at_hash&quot;] = atHash(req.AccessToken)
++		c[&quot;azp&quot;] = testClientID
++		return nil, &quot;&quot;
++	})
++	b := newBrowser(t)
++
++	if r := b.get(b.startLogin(e, &quot;&quot;)); r.StatusCode != http.StatusFound || e.sessions.count() != 1 {
++		t.Fatalf(&quot;status %d, sessions %d&quot;, r.StatusCode, e.sessions.count())
++	}
++}
++
++func TestExchangeWithWrongPKCEVerifierFails(t *testing.T) {
++	// A provider-side guarantee we rely on: if the verifier the gateway sends
++	// does not match the challenge, no token is issued and no session exists.
++	e := newEnv(t)
++	b := newBrowser(t)
++	cb, _ := url.Parse(b.startLogin(e, &quot;&quot;))
++	e.idp.mu.Lock()
++	for _, c := range e.idp.codes {
++		c.challenge = &quot;tampered-challenge&quot;
++	}
++	e.idp.mu.Unlock()
++
++	assertRejected(t, e, b.get(cb.String()), http.StatusUnauthorized)
++}
++
++// ---- policy, sessions, availability ----------------------------------------
++
++func TestPolicyDenialCreatesNoSession(t *testing.T) {
++	e := newEnv(t, func(c *Config) {
++		c.Policy = func(_ context.Context, id Identity) error {
++			for _, g := range id.Groups {
++				if g == &quot;/tenant-b&quot; {
++					return nil
++				}
++			}
++			return errors.New(&quot;not in the authorized tenant&quot;)
++		}
++	})
++	b := newBrowser(t)
++
++	resp := b.get(b.startLogin(e, &quot;&quot;))
++
++	assertRejected(t, e, resp, http.StatusForbidden)
++	if strings.Contains(body(t, resp), &quot;tenant&quot;) {
++		t.Error(&quot;policy reason leaked to the browser&quot;)
++	}
++}
++
++func TestSessionCreatorFailureDoesNotRedirectAsLoggedIn(t *testing.T) {
++	var logs strings.Builder
++	e := newEnv(t, func(c *Config) { c.Logger = slog.New(slog.NewTextHandler(&amp;logs, nil)) })
++	e.sessions.err = errors.New(&quot;sensitive-session-detail&quot;)
++	b := newBrowser(t)
++
++	assertRejected(t, e, b.get(b.startLogin(e, &quot;&quot;)), http.StatusInternalServerError)
++	if strings.Contains(logs.String(), e.sessions.err.Error()) {
++		t.Error(&quot;session error leaked to logs&quot;)
++	}
++}
++
++func TestProviderUnavailableAtLoginIsServiceUnavailable(t *testing.T) {
++	e := newEnv(t)
++	e.idp.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, &quot;down&quot;, 500) })
++	b := newBrowser(t)
++
++	if r := b.get(e.loginURL(&quot;&quot;)); r.StatusCode != http.StatusServiceUnavailable {
++		t.Fatalf(&quot;status = %d&quot;, r.StatusCode)
++	}
++}
++
++func TestOnlyGETIsAccepted(t *testing.T) {
++	e := newEnv(t)
++	for _, path := range []string{&quot;/auth/login&quot;, &quot;/auth/callback&quot;} {
++		resp, err := http.Post(e.gateway.URL+path, &quot;application/x-www-form-urlencoded&quot;, strings.NewReader(&quot;a=b&quot;))
++		if err != nil {
++			t.Fatal(err)
++		}
++		_ = resp.Body.Close()
++		if resp.StatusCode != http.StatusMethodNotAllowed {
++			t.Errorf(&quot;POST %s = %d&quot;, path, resp.StatusCode)
++		}
++	}
++}
++
++// ---- configuration ---------------------------------------------------------
++
++func TestNewValidatesConfiguration(t *testing.T) {
++	good := Config{
++		Issuer:      &quot;https://keycloak.example/realms/openhands&quot;,
++		ClientID:    &quot;gw&quot;,
++		RedirectURL: &quot;https://gateway.example/auth/callback&quot;,
++		Sessions:    &amp;recordingSessions{},
++	}
++	if _, err := New(good); err != nil {
++		t.Fatalf(&quot;good config rejected: %v&quot;, err)
++	}
++	cases := map[string]func(*Config){
++		&quot;insecure production cookie&quot;: func(c *Config) { c.AllowInsecureCookies = true },
++		&quot;no issuer&quot;:                  func(c *Config) { c.Issuer = &quot;&quot; },
++		&quot;no client id&quot;:               func(c *Config) { c.ClientID = &quot;&quot; },
++		&quot;no redirect&quot;:                func(c *Config) { c.RedirectURL = &quot;&quot; },
++		&quot;no session creator&quot;:         func(c *Config) { c.Sessions = nil },
++		&quot;http issuer&quot;:                func(c *Config) { c.Issuer = &quot;http://keycloak.example/realms/x&quot; },
++		&quot;http redirect&quot;:              func(c *Config) { c.RedirectURL = &quot;http://gateway.example/auth/callback&quot; },
++		&quot;redirect with query&quot;:        func(c *Config) { c.RedirectURL = &quot;https://gateway.example/cb?x=1&quot; },
++		&quot;symmetric algorithms&quot;:       func(c *Config) { c.SigningAlgs = []string{&quot;HS256&quot;} },
++		&quot;alg none&quot;:                   func(c *Config) { c.SigningAlgs = []string{&quot;none&quot;} },
++	}
++	for name, mutate := range cases {
++		t.Run(name, func(t *testing.T) {
++			c := good
++			mutate(&amp;c)
++			if _, err := New(c); err == nil {
++				t.Fatal(&quot;expected an error&quot;)
++			}
++		})
++	}
++	loopback := good
++	loopback.Issuer = &quot;http://127.0.0.1:8080/realms/dev&quot;
++	loopback.RedirectURL = &quot;http://localhost:3000/auth/callback&quot;
++	if _, err := New(loopback); err != nil {
++		t.Fatalf(&quot;loopback http should be allowed for development: %v&quot;, err)
++	}
++}
++
++func TestLoginLimitIsPerPeerAndExpires(t *testing.T) {
++	e := newEnv(t, func(c *Config) { c.Store = NewMemoryStore(c.Now, 63) })
++	login := func(peer string, want int) {
++		t.Helper()
++		r := httptest.NewRequest(http.MethodGet, e.loginURL(&quot;&quot;), nil)
++		r.RemoteAddr = peer
++		r.Header.Set(&quot;X-Forwarded-For&quot;, randomToken())
++		w := httptest.NewRecorder()
++		e.auth.LoginHandler().ServeHTTP(w, r)
++		if w.Code != want {
++			t.Fatalf(&quot;peer %s received %d, want %d&quot;, peer, w.Code, want)
++		}
++		if want == http.StatusTooManyRequests &amp;&amp; len(w.Result().Cookies()) != 0 {
++			t.Fatal(&quot;limited login set a transaction cookie&quot;)
++		}
++	}
++	for range 60 {
++		login(&quot;192.0.2.1:1234&quot;, http.StatusFound)
++	}
++	for range 4 {
++		login(&quot;192.0.2.1:5678&quot;, http.StatusTooManyRequests)
++	}
++	login(&quot;192.0.2.2:1234&quot;, http.StatusFound)
++	e.clock.Advance(time.Minute)
++	login(&quot;192.0.2.1:5678&quot;, http.StatusFound)
++}
++
++func TestLoginBudgetAcrossPeers(t *testing.T) {
++	e := newEnv(t, func(c *Config) { c.LoginStartsPerPeer = 1; c.LoginStartsTotal = 2 })
++	for i, tc := range []struct {
++		peer string
++		want int
++	}{
++		{&quot;192.0.2.1:123&quot;, 302}, {&quot;192.0.2.1:123&quot;, 429}, {&quot;192.0.2.2:123&quot;, 302}, {&quot;192.0.2.3:123&quot;, 429},
++	} {
++		r := httptest.NewRequest(http.MethodGet, e.loginURL(&quot;&quot;), nil)
++		r.RemoteAddr = tc.peer
++		w := httptest.NewRecorder()
++		e.auth.LoginHandler().ServeHTTP(w, r)
++		if w.Code != tc.want {
++			t.Fatalf(&quot;request %d got %d want %d&quot;, i, w.Code, tc.want)
++		}
++	}
++}</pre></details></section><section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/fe4843bbf4f9e4646c84937342a459f58d96a6b0/gateway/internal/oidc/config.go#L95">gateway/internal/oidc/config.go:95</a><p>The callback needs a dedicated path. Only loopback HTTP permits insecure cookies.</p><details><summary>Diff · +160 −0</summary><pre>diff --git a/gateway/internal/oidc/config.go b/gateway/internal/oidc/config.go
+new file mode 100644
+index 0000000..1cd5172
+--- /dev/null
++++ b/gateway/internal/oidc/config.go
+@@ -0,0 +1,160 @@
++package oidc
++
++import (
++	&quot;errors&quot;
++	&quot;fmt&quot;
++	&quot;log/slog&quot;
++	&quot;net&quot;
++	&quot;net/http&quot;
++	&quot;net/url&quot;
++	&quot;slices&quot;
++	&quot;time&quot;
++)
++
++// Config configures an Authenticator.
++type Config struct {
++	// Issuer is the Keycloak realm URL, e.g. https://sso.example/realms/openhands.
++	// It must be exactly the &quot;iss&quot; Keycloak puts in tokens.
++	Issuer   string
++	ClientID string
++	// ClientSecret is empty for a public client (PKCE only).
++	ClientSecret string
++	// RedirectURL is the public URL of the callback handler registered in
++	// Keycloak. Its path scopes the transaction cookie.
++	RedirectURL string
++	// Scopes defaults to openid, profile, email. &quot;openid&quot; is always requested.
++	Scopes []string
++	// SigningAlgs lists accepted ID token signature algorithms (asymmetric
++	// only). Defaults to RS256, Keycloak&#x27;s default.
++	SigningAlgs []string
++
++	// Sessions receives every verified login. Required.
++	Sessions SessionCreator
++	// Policy optionally vetoes a verified identity (tenant check).
++	Policy Policy
++
++	// DefaultReturnTo is where users go when no valid return_to was given. Defaults to &quot;/&quot;.
++	DefaultReturnTo string
++	// TransactionTTL bounds the time between /login and /callback. Defaults to 10 minutes.
++	TransactionTTL time.Duration
++	// Login budgets per minute per replica. Zero selects the defaults.
++	LoginStartsPerPeer int
++	LoginStartsTotal   int
++	// Store defaults to an in-memory store (single replica only).
++	Store TransactionStore
++	// AllowInsecureCookies drops the Secure attribute and the __Secure- prefix
++	// of the transaction cookie. For plain http local development only.
++	AllowInsecureCookies bool
++
++	// HTTPClient is used for discovery, JWKS and the token endpoint. Defaults
++	// to a client with a 10 second timeout.
++	HTTPClient *http.Client
++	// Now defaults to time.Now.
++	Now    func() time.Time
++	Logger *slog.Logger
++}
++
++var allowedAlgs = []string{&quot;RS256&quot;, &quot;RS384&quot;, &quot;RS512&quot;, &quot;ES256&quot;, &quot;ES384&quot;, &quot;ES512&quot;, &quot;PS256&quot;, &quot;PS384&quot;, &quot;PS512&quot;, &quot;EdDSA&quot;}
++
++func (c *Config) applyDefaults() {
++	if len(c.Scopes) == 0 {
++		c.Scopes = []string{&quot;profile&quot;, &quot;email&quot;}
++	}
++	if !slices.Contains(c.Scopes, &quot;openid&quot;) {
++		c.Scopes = append([]string{&quot;openid&quot;}, c.Scopes...)
++	}
++	if len(c.SigningAlgs) == 0 {
++		c.SigningAlgs = []string{&quot;RS256&quot;}
++	}
++	if c.DefaultReturnTo == &quot;&quot; {
++		c.DefaultReturnTo = &quot;/&quot;
++	}
++	if c.TransactionTTL &lt;= 0 {
++		c.TransactionTTL = 10 * time.Minute
++	}
++	if c.LoginStartsPerPeer == 0 {
++		c.LoginStartsPerPeer = 60
++	}
++	if c.LoginStartsTotal == 0 {
++		c.LoginStartsTotal = 800
++	}
++	if c.HTTPClient == nil {
++		c.HTTPClient = &amp;http.Client{Timeout: 10 * time.Second}
++	}
++	if c.Now == nil {
++		c.Now = time.Now
++	}
++	if c.Logger == nil {
++		c.Logger = slog.Default()
++	}
++	if c.Store == nil {
++		c.Store = NewMemoryStore(c.Now, 10000)
++	}
++}
++
++func (c *Config) validate() error {
++	if c.LoginStartsPerPeer &lt; 1 || c.LoginStartsTotal &lt; c.LoginStartsPerPeer {
++		return errors.New(&quot;oidc: login limits require 0 &lt; per-peer &lt;= total&quot;)
++	}
++	if c.ClientID == &quot;&quot; {
++		return errors.New(&quot;oidc: ClientID is required&quot;)
++	}
++	if c.Sessions == nil {
++		return errors.New(&quot;oidc: Sessions is required: a verified login must go somewhere&quot;)
++	}
++	if _, err := checkURL(&quot;Issuer&quot;, c.Issuer, false); err != nil {
++		return err
++	}
++	ru, err := checkURL(&quot;RedirectURL&quot;, c.RedirectURL, false)
++	if err != nil {
++		return err
++	}
++	if c.AllowInsecureCookies &amp;&amp; (ru.Scheme != &quot;http&quot; || !isLoopback(ru.Hostname())) {
++		return errors.New(&quot;oidc: insecure cookies require a loopback HTTP callback&quot;)
++	}
++	if ru.Path == &quot;&quot; || ru.Path == &quot;/&quot; {
++		return errors.New(&quot;oidc: RedirectURL must have a dedicated path&quot;)
++	}
++	if !isLocalPath(c.DefaultReturnTo) {
++		return errors.New(&quot;oidc: DefaultReturnTo must be a local path&quot;)
++	}
++	for _, a := range c.SigningAlgs {
++		if !slices.Contains(allowedAlgs, a) {
++			return fmt.Errorf(&quot;oidc: signature algorithm %q is not allowed (asymmetric algorithms only)&quot;, a)
++		}
++	}
++	return nil
++}
++
++// checkURL requires an absolute https URL; plain http is accepted for loopback
++// hosts only (local development against a local Keycloak).
++func checkURL(name, raw string, allowQuery bool) (*url.URL, error) {
++	if raw == &quot;&quot; {
++		return nil, fmt.Errorf(&quot;oidc: %s is required&quot;, name)
++	}
++	u, err := url.Parse(raw)
++	if err != nil || u.Host == &quot;&quot; {
++		return nil, fmt.Errorf(&quot;oidc: %s is not an absolute URL&quot;, name)
++	}
++	if u.Fragment != &quot;&quot; || (!allowQuery &amp;&amp; u.RawQuery != &quot;&quot;) || u.User != nil {
++		return nil, fmt.Errorf(&quot;oidc: %s must not carry credentials, query or fragment&quot;, name)
++	}
++	switch u.Scheme {
++	case &quot;https&quot;:
++	case &quot;http&quot;:
++		if !isLoopback(u.Hostname()) {
++			return nil, fmt.Errorf(&quot;oidc: %s must use https (http is only accepted for loopback)&quot;, name)
++		}
++	default:
++		return nil, fmt.Errorf(&quot;oidc: %s must use https&quot;, name)
++	}
++	return u, nil
++}
++
++func isLoopback(host string) bool {
++	if host == &quot;localhost&quot; {
++		return true
++	}
++	ip := net.ParseIP(host)
++	return ip != nil &amp;&amp; ip.IsLoopback()
++}</pre></details></section><section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e6a30ec0eeeff4d4d26f0472eb242ce984b429dd/gateway/internal/oidc/doc.go#L28">gateway/internal/oidc/doc.go:28</a><p>LoginHandler and CallbackHandler plug into a managed router.</p><details><summary>Diff · +42 −0</summary><pre>diff --git a/gateway/internal/oidc/doc.go b/gateway/internal/oidc/doc.go
+new file mode 100644
+index 0000000..0871585
+--- /dev/null
++++ b/gateway/internal/oidc/doc.go
+@@ -0,0 +1,42 @@
++// Package oidc implements the gateway side of the Keycloak login (issue #5):
++// Authorization Code flow with PKCE, state and nonce, and strict ID token
++// verification. It is independent of the gateway router and of the session
++// layer; it only needs the standard library, go-oidc and x/oauth2.
++//
++// # Flow
++//
++//	GET /auth/login?return_to=/x   -&gt; 302 to Keycloak (code_challenge S256, state, nonce)
++//	GET /auth/callback?code&amp;state  -&gt; exchange code, verify ID token,
++//	                                  Sessions.CreateSession, 302 to return_to
++//
++// # Guarantees
++//
++//   - state and nonce are 256 bit random values, stored server side (keyed by
++//     the SHA-256 of the state) and consumed atomically: a callback can be used
++//     once, whatever its outcome.
++//   - a per login secret in an HttpOnly, Secure, SameSite=Lax cookie binds the
++//     transaction to the browser that started it; a replayed callback URL from
++//     another browser is refused before the code is exchanged.
++//   - the ID token must carry the configured issuer, the client ID as sole audience
++//     (and matching azp when present), a valid asymmetric signature from the
++//     provider&#x27;s JWKS, an unexpired &quot;exp&quot;, the transaction&#x27;s nonce and, when
++//     present, a matching at_hash.
++//   - access, refresh and ID tokens only go to Config.Sessions. They are never
++//     written to cookies, headers, bodies or logs.
++//   - any failure answers with a generic status and creates no session.
++//
++// # Wiring (router agnostic)
++//
++//	auth, err := oidc.New(oidc.Config{
++//		Issuer:      &quot;https://sso.example/realms/openhands&quot;,
++//		ClientID:    &quot;openhands-gateway&quot;,
++//		RedirectURL: &quot;https://gateway.example/auth/callback&quot;,
++//		Sessions:    sessionService, // #6: implements oidc.SessionCreator
++//		Policy:      tenantPolicy,   // optional: refuse users outside the tenant
++//	})
++//	mux.Handle(&quot;GET /auth/login&quot;, auth.LoginHandler())
++//	mux.Handle(&quot;GET /auth/callback&quot;, auth.CallbackHandler())
++//
++// This package does not start, bypass or configure kagent and does not touch
++// the local (non managed) mode: it is only mounted by the managed gateway.
++package oidc</pre></details></section><section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/internal/oidc/fakeprovider_test.go#L131">gateway/internal/oidc/fakeprovider_test.go:131</a><p>The HTTP test provider checks PKCE and exchanges single-use codes.</p><details><summary>Diff · +237 −0</summary><pre>diff --git a/gateway/internal/oidc/fakeprovider_test.go b/gateway/internal/oidc/fakeprovider_test.go
+new file mode 100644
+index 0000000..b7a4e77
+--- /dev/null
++++ b/gateway/internal/oidc/fakeprovider_test.go
+@@ -0,0 +1,237 @@
++package oidc
++
++import (
++	&quot;crypto/rand&quot;
++	&quot;crypto/rsa&quot;
++	&quot;crypto/sha256&quot;
++	&quot;encoding/base64&quot;
++	&quot;encoding/json&quot;
++	&quot;net/http&quot;
++	&quot;net/http/httptest&quot;
++	&quot;net/url&quot;
++	&quot;sync&quot;
++	&quot;testing&quot;
++	&quot;time&quot;
++
++	&quot;github.com/go-jose/go-jose/v4&quot;
++	&quot;github.com/go-jose/go-jose/v4/jwt&quot;
++)
++
++const testClientID = &quot;openhands-gateway&quot;
++
++// fakeProvider is a local OpenID Provider good enough to run the complete
++// Authorization Code + PKCE flow: discovery, JWKS, authorize and token
++// endpoints. The token endpoint enforces PKCE (S256) and single-use codes the
++// way Keycloak does, and every claim of the issued ID token can be tampered
++// with per test through mint.
++type fakeProvider struct {
++	t      *testing.T
++	server *httptest.Server
++	key    *rsa.PrivateKey
++	kid    string
++
++	mu    sync.Mutex
++	codes map[string]*issuedCode
++	// mint lets a test tweak the claims of the next ID tokens, and return a
++	// non-empty alg (and optionally another key) to change how they are signed.
++	// nil means &quot;well-formed token&quot;.
++	mint func(req mintRequest, claims map[string]any) (signWith *rsa.PrivateKey, alg string)
++	// accessToken is returned by the token endpoint.
++	accessToken string
++	// tokenCalls counts hits on the token endpoint.
++	tokenCalls int
++}
++
++type issuedCode struct {
++	clientID      string
++	redirectURI   string
++	challenge     string
++	nonce         string
++	used          bool
++	authorizeSeen url.Values
++}
++
++type mintRequest struct {
++	Nonce       string
++	AccessToken string
++}
++
++func newFakeProvider(t *testing.T) *fakeProvider {
++	t.Helper()
++	key, err := rsa.GenerateKey(rand.Reader, 2048)
++	if err != nil {
++		t.Fatal(err)
++	}
++	p := &amp;fakeProvider{
++		t:           t,
++		key:         key,
++		kid:         &quot;key-1&quot;,
++		codes:       map[string]*issuedCode{},
++		accessToken: &quot;access-token-secret-value&quot;,
++	}
++	mux := http.NewServeMux()
++	mux.HandleFunc(&quot;/.well-known/openid-configuration&quot;, p.discovery)
++	mux.HandleFunc(&quot;/protocol/openid-connect/certs&quot;, p.jwks)
++	mux.HandleFunc(&quot;/protocol/openid-connect/auth&quot;, p.authorize)
++	mux.HandleFunc(&quot;/protocol/openid-connect/token&quot;, p.token)
++	p.server = httptest.NewServer(mux)
++	t.Cleanup(p.server.Close)
++	return p
++}
++
++func (p *fakeProvider) issuer() string { return p.server.URL }
++
++func (p *fakeProvider) discovery(w http.ResponseWriter, _ *http.Request) {
++	w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++	_ = json.NewEncoder(w).Encode(map[string]any{
++		&quot;issuer&quot;:                                p.issuer(),
++		&quot;authorization_endpoint&quot;:                p.issuer() + &quot;/protocol/openid-connect/auth&quot;,
++		&quot;token_endpoint&quot;:                        p.issuer() + &quot;/protocol/openid-connect/token&quot;,
++		&quot;jwks_uri&quot;:                              p.issuer() + &quot;/protocol/openid-connect/certs&quot;,
++		&quot;id_token_signing_alg_values_supported&quot;: []string{&quot;RS256&quot;},
++		&quot;code_challenge_methods_supported&quot;:      []string{&quot;S256&quot;},
++	})
++}
++
++func (p *fakeProvider) jwks(w http.ResponseWriter, _ *http.Request) {
++	set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{
++		Key: &amp;p.key.PublicKey, KeyID: p.kid, Algorithm: &quot;RS256&quot;, Use: &quot;sig&quot;,
++	}}}
++	w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++	_ = json.NewEncoder(w).Encode(set)
++}
++
++// authorize plays the user: it immediately &quot;authenticates&quot; and redirects to
++// the client&#x27;s redirect_uri with a code and the untouched state.
++func (p *fakeProvider) authorize(w http.ResponseWriter, r *http.Request) {
++	q := r.URL.Query()
++	if q.Get(&quot;response_type&quot;) != &quot;code&quot; || q.Get(&quot;code_challenge&quot;) == &quot;&quot; || q.Get(&quot;code_challenge_method&quot;) != &quot;S256&quot; {
++		http.Error(w, &quot;invalid_request&quot;, http.StatusBadRequest)
++		return
++	}
++	code := randString()
++	p.mu.Lock()
++	p.codes[code] = &amp;issuedCode{
++		clientID:      q.Get(&quot;client_id&quot;),
++		redirectURI:   q.Get(&quot;redirect_uri&quot;),
++		challenge:     q.Get(&quot;code_challenge&quot;),
++		nonce:         q.Get(&quot;nonce&quot;),
++		authorizeSeen: q,
++	}
++	p.mu.Unlock()
++	target, _ := url.Parse(q.Get(&quot;redirect_uri&quot;))
++	v := target.Query()
++	v.Set(&quot;code&quot;, code)
++	v.Set(&quot;state&quot;, q.Get(&quot;state&quot;))
++	v.Set(&quot;iss&quot;, p.issuer())
++	target.RawQuery = v.Encode()
++	http.Redirect(w, r, target.String(), http.StatusFound)
++}
++
++func (p *fakeProvider) token(w http.ResponseWriter, r *http.Request) {
++	_ = r.ParseForm()
++	p.mu.Lock()
++	p.tokenCalls++
++	c, ok := p.codes[r.PostForm.Get(&quot;code&quot;)]
++	if !ok || c.used {
++		p.mu.Unlock()
++		oauthError(w, &quot;invalid_grant&quot;)
++		return
++	}
++	c.used = true
++	mint := p.mint
++	p.mu.Unlock()
++
++	sum := sha256.Sum256([]byte(r.PostForm.Get(&quot;code_verifier&quot;)))
++	if base64.RawURLEncoding.EncodeToString(sum[:]) != c.challenge ||
++		r.PostForm.Get(&quot;redirect_uri&quot;) != c.redirectURI {
++		oauthError(w, &quot;invalid_grant&quot;)
++		return
++	}
++
++	claims := map[string]any{
++		&quot;iss&quot;:                p.issuer(),
++		&quot;sub&quot;:                &quot;user-1234&quot;,
++		&quot;aud&quot;:                testClientID,
++		&quot;azp&quot;:                testClientID,
++		&quot;exp&quot;:                time.Now().Add(5 * time.Minute).Unix(),
++		&quot;iat&quot;:                time.Now().Unix(),
++		&quot;nonce&quot;:              c.nonce,
++		&quot;email&quot;:              &quot;alice@example.org&quot;,
++		&quot;email_verified&quot;:     true,
++		&quot;preferred_username&quot;: &quot;alice&quot;,
++		&quot;groups&quot;:             []string{&quot;/tenant-a&quot;},
++		&quot;realm_access&quot;:       map[string]any{&quot;roles&quot;: []string{&quot;developer&quot;}},
++	}
++	signKey, alg := p.key, &quot;RS256&quot;
++	if mint != nil {
++		if k, a := mint(mintRequest{Nonce: c.nonce, AccessToken: p.accessToken}, claims); a != &quot;&quot; {
++			alg = a
++			if k != nil {
++				signKey = k
++			}
++		}
++	}
++	idToken := p.sign(signKey, alg, claims)
++
++	w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++	w.Header().Set(&quot;Cache-Control&quot;, &quot;no-store&quot;)
++	resp := map[string]any{
++		&quot;access_token&quot;:  p.accessToken,
++		&quot;token_type&quot;:    &quot;Bearer&quot;,
++		&quot;refresh_token&quot;: &quot;refresh-token-secret-value&quot;,
++		&quot;expires_in&quot;:    300,
++	}
++	if idToken != &quot;&quot; {
++		resp[&quot;id_token&quot;] = idToken
++	}
++	_ = json.NewEncoder(w).Encode(resp)
++}
++
++func (p *fakeProvider) sign(key *rsa.PrivateKey, alg string, claims map[string]any) string {
++	if claims[&quot;__omit_id_token&quot;] != nil {
++		return &quot;&quot;
++	}
++	signer, err := jose.NewSigner(
++		jose.SigningKey{Algorithm: jose.SignatureAlgorithm(alg), Key: key},
++		(&amp;jose.SignerOptions{}).WithType(&quot;JWT&quot;).WithHeader(&quot;kid&quot;, p.kid),
++	)
++	if err != nil {
++		p.t.Fatal(err)
++	}
++	raw, err := jwt.Signed(signer).Claims(claims).Serialize()
++	if err != nil {
++		p.t.Fatal(err)
++	}
++	return raw
++}
++
++func (p *fakeProvider) setMint(f func(req mintRequest, claims map[string]any) (*rsa.PrivateKey, string)) {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	p.mint = f
++}
++
++func (p *fakeProvider) tokenEndpointCalls() int {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	return p.tokenCalls
++}
++
++func oauthError(w http.ResponseWriter, code string) {
++	w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++	w.WriteHeader(http.StatusBadRequest)
++	_ = json.NewEncoder(w).Encode(map[string]string{&quot;error&quot;: code})
++}
++
++func randString() string {
++	b := make([]byte, 16)
++	_, _ = rand.Read(b)
++	return base64.RawURLEncoding.EncodeToString(b)
++}
++
++// atHash computes the OIDC at_hash claim for RS256.
++func atHash(accessToken string) string {
++	sum := sha256.Sum256([]byte(accessToken))
++	return base64.RawURLEncoding.EncodeToString(sum[:len(sum)/2])
++}</pre></details></section><section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/internal/oidc/store.go#L76">gateway/internal/oidc/store.go:76</a><p>Take consumes the transaction under a lock. Multiple replicas require shared storage.</p><details><summary>Diff · +97 −0</summary><pre>diff --git a/gateway/internal/oidc/store.go b/gateway/internal/oidc/store.go
+new file mode 100644
+index 0000000..3d8e6b7
+--- /dev/null
++++ b/gateway/internal/oidc/store.go
+@@ -0,0 +1,97 @@
++package oidc
++
++import (
++	&quot;context&quot;
++	&quot;errors&quot;
++	&quot;sync&quot;
++	&quot;time&quot;
++)
++
++var (
++	// ErrTransactionNotFound is returned by Take for an unknown, expired or
++	// already consumed state.
++	ErrTransactionNotFound = errors.New(&quot;oidc: transaction not found&quot;)
++	// ErrStoreFull is returned by Save when the store refuses new logins.
++	ErrStoreFull = errors.New(&quot;oidc: transaction store is full&quot;)
++)
++
++// Transaction is the server side record of one login in flight.
++type Transaction struct {
++	Nonce        string
++	CodeVerifier string
++	ReturnTo     string
++	// BindingHash is the SHA-256 of the secret kept in the browser&#x27;s cookie.
++	BindingHash [32]byte
++	ExpiresAt   time.Time
++}
++
++// TransactionStore keeps login transactions between /login and /callback.
++// Keys are SHA-256 digests of the state, never the state itself.
++//
++// Take must be atomic and destructive: among concurrent callers, exactly one
++// receives a given transaction. That is what makes state and nonce single use.
++// A store shared by several gateway replicas (Postgres, Redis) must provide the
++// same guarantee, for instance with DELETE ... RETURNING or GETDEL.
++type TransactionStore interface {
++	Save(ctx context.Context, key string, tx Transaction) error
++	Take(ctx context.Context, key string) (Transaction, error)
++}
++
++// MemoryStore is a bounded in-process TransactionStore. It is only correct for
++// a single gateway replica (or sticky routing) and loses logins in flight on
++// restart.
++type MemoryStore struct {
++	mu      sync.Mutex
++	now     func() time.Time
++	max     int
++	entries map[string]Transaction
++}
++
++// NewMemoryStore returns a MemoryStore holding at most max transactions.
++func NewMemoryStore(now func() time.Time, max int) *MemoryStore {
++	if now == nil {
++		now = time.Now
++	}
++	if max &lt;= 0 {
++		max = 10000
++	}
++	return &amp;MemoryStore{now: now, max: max, entries: make(map[string]Transaction)}
++}
++
++// Save implements TransactionStore.
++func (s *MemoryStore) Save(_ context.Context, key string, tx Transaction) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if len(s.entries) &gt;= s.max {
++		s.purgeLocked()
++		if len(s.entries) &gt;= s.max {
++			return ErrStoreFull
++		}
++	}
++	s.entries[key] = tx
++	return nil
++}
++
++// Take implements TransactionStore.
++func (s *MemoryStore) Take(_ context.Context, key string) (Transaction, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	tx, ok := s.entries[key]
++	if !ok {
++		return Transaction{}, ErrTransactionNotFound
++	}
++	delete(s.entries, key)
++	if !tx.ExpiresAt.After(s.now()) {
++		return Transaction{}, ErrTransactionNotFound
++	}
++	return tx, nil
++}
++
++func (s *MemoryStore) purgeLocked() {
++	now := s.now()
++	for k, tx := range s.entries {
++		if !tx.ExpiresAt.After(now) {
++			delete(s.entries, k)
++		}
++	}
++}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/internal/oidc/store_test.go#L12">gateway/internal/oidc/store_test.go:12</a><p>Concurrent consumers race for a single transaction.</p><details><summary>Diff · +62 −0</summary><pre>diff --git a/gateway/internal/oidc/store_test.go b/gateway/internal/oidc/store_test.go
+new file mode 100644
+index 0000000..390acfc
+--- /dev/null
++++ b/gateway/internal/oidc/store_test.go
+@@ -0,0 +1,62 @@
++package oidc
++
++import (
++	&quot;context&quot;
++	&quot;errors&quot;
++	&quot;sync&quot;
++	&quot;sync/atomic&quot;
++	&quot;testing&quot;
++	&quot;time&quot;
++)
++
++func TestMemoryStoreTakeIsSingleUseUnderConcurrency(t *testing.T) {
++	now := time.Now()
++	s := NewMemoryStore(func() time.Time { return now }, 100)
++	ctx := context.Background()
++	if err := s.Save(ctx, &quot;k&quot;, Transaction{Nonce: &quot;n&quot;, ExpiresAt: now.Add(time.Minute)}); err != nil {
++		t.Fatal(err)
++	}
++
++	var wins atomic.Int32
++	var wg sync.WaitGroup
++	for range 32 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			if tx, err := s.Take(ctx, &quot;k&quot;); err == nil {
++				if tx.Nonce != &quot;n&quot; {
++					t.Errorf(&quot;wrong transaction %+v&quot;, tx)
++				}
++				wins.Add(1)
++			} else if !errors.Is(err, ErrTransactionNotFound) {
++				t.Errorf(&quot;unexpected error %v&quot;, err)
++			}
++		}()
++	}
++	wg.Wait()
++	if wins.Load() != 1 {
++		t.Fatalf(&quot;%d callers consumed the same transaction, want exactly 1&quot;, wins.Load())
++	}
++}
++
++func TestMemoryStoreDropsExpiredAndBoundsMemory(t *testing.T) {
++	now := time.Now()
++	s := NewMemoryStore(func() time.Time { return now }, 2)
++	ctx := context.Background()
++	for _, k := range []string{&quot;a&quot;, &quot;b&quot;} {
++		if err := s.Save(ctx, k, Transaction{ExpiresAt: now.Add(time.Minute)}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if err := s.Save(ctx, &quot;c&quot;, Transaction{ExpiresAt: now.Add(time.Minute)}); !errors.Is(err, ErrStoreFull) {
++		t.Fatalf(&quot;Save beyond capacity = %v, want ErrStoreFull&quot;, err)
++	}
++
++	now = now.Add(2 * time.Minute) // everything expired: space is reclaimed
++	if err := s.Save(ctx, &quot;c&quot;, Transaction{ExpiresAt: now.Add(time.Minute)}); err != nil {
++		t.Fatalf(&quot;Save after expiry: %v&quot;, err)
++	}
++	if _, err := s.Take(ctx, &quot;a&quot;); !errors.Is(err, ErrTransactionNotFound) {
++		t.Fatalf(&quot;expired entry still served: %v&quot;, err)
++	}
++}</pre></details></section><section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/internal/oidc/types.go#L62">gateway/internal/oidc/types.go:62</a><p>The session implementation receives verified identity and tokens on the server.</p><details><summary>Diff · +78 −0</summary><pre>diff --git a/gateway/internal/oidc/types.go b/gateway/internal/oidc/types.go
+new file mode 100644
+index 0000000..b8a6f32
+--- /dev/null
++++ b/gateway/internal/oidc/types.go
+@@ -0,0 +1,78 @@
++package oidc
++
++import (
++	&quot;context&quot;
++	&quot;net/http&quot;
++	&quot;time&quot;
++)
++
++// Identity is what the gateway learns about the user from a verified ID token.
++// It contains no token. Claims holds every claim of the verified ID token so
++// that later stages (tenant mapping, #6 sessions) can read provider specific
++// claims without this package knowing about them.
++type Identity struct {
++	Issuer            string
++	Subject           string
++	Email             string
++	EmailVerified     bool
++	Name              string
++	PreferredUsername string
++	// Groups is the Keycloak &quot;groups&quot; claim (group mapper).
++	Groups []string
++	// RealmRoles is Keycloak&#x27;s realm_access.roles.
++	RealmRoles []string
++	// SessionID is the provider session (&quot;sid&quot;), useful for back-channel logout.
++	SessionID string
++	AuthTime  time.Time
++	// ExpiresAt is the expiry of the ID token, not of the gateway session.
++	ExpiresAt time.Time
++	Claims    map[string]any
++}
++
++// TokenSet holds the tokens obtained from the token endpoint. They are secrets
++// that must stay on the server: store them behind the opaque session id and
++// never serialise them to the browser, to logs or to the agent runtime.
++type TokenSet struct {
++	AccessToken  string
++	RefreshToken string
++	// IDToken is the raw JWT, kept for RP-initiated logout (id_token_hint).
++	IDToken string
++	// Expiry is the access token expiry (zero if the provider did not say).
++	Expiry time.Time
++	Scope  string
++}
++
++// Login is the outcome of a successful and fully verified OIDC login.
++type Login struct {
++	Identity Identity
++	Tokens   TokenSet
++	// ReturnTo is a local path (already sanitised) the user asked for.
++	ReturnTo string
++}
++
++// SessionCreator is the seam to the future session layer (#6). It is called
++// only after state, PKCE, signature, issuer, audience, expiry, nonce and the
++// optional Policy have all passed, and it is the only place tokens are ever
++// handed to.
++//
++// Implementations create the server side session, attach an opaque session id
++// cookie to w (headers only: do not write the body or the status line, the
++// callback redirects afterwards) and return nil. Any error aborts the login:
++// the user gets a 500 and no redirect.
++type SessionCreator interface {
++	CreateSession(ctx context.Context, w http.ResponseWriter, r *http.Request, login Login) error
++}
++
++// SessionCreatorFunc adapts a function to SessionCreator.
++type SessionCreatorFunc func(ctx context.Context, w http.ResponseWriter, r *http.Request, login Login) error
++
++// CreateSession implements SessionCreator.
++func (f SessionCreatorFunc) CreateSession(ctx context.Context, w http.ResponseWriter, r *http.Request, l Login) error {
++	return f(ctx, w, r, l)
++}
++
++// Policy is an optional authorisation hook run on a verified identity before
++// any session is created (for instance: user belongs to an authorised tenant).
++// Returning an error refuses the login with 403 and creates no session. The
++// error text is logged but never shown to the browser.
++type Policy func(ctx context.Context, id Identity) error</pre></details></section></main></html>

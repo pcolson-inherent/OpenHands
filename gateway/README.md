@@ -5,7 +5,7 @@ It is separate from the local mode, which is untouched.
 
 Scope of this lot (issue #3): versioned HTTP contract, probes, explicit tenant
 selection and fail-closed behaviour. Out of scope and not implemented yet:
-OIDC login and sessions, tenant membership storage and migrations
+mounting the OIDC handlers and creating web sessions, tenant membership storage and migrations
 (`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
 
 ## Contract
@@ -53,6 +53,25 @@ listener. Until the identity, tenant and kagent adapters exist they are wired
 to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
 business route answers 503.
 
+## OIDC login
+
+The handlers in [internal/oidc](internal/oidc/doc.go) implement Authorization
+Code with PKCE. The executable keeps login disabled until a session creator
+is available (#6). Configure the exact Keycloak realm issuer, client ID and
+public HTTPS callback URL. The default login transaction store supports one
+replica only. Use a shared atomic transaction store before scaling out.
+
+Configure Keycloak to issue ID tokens with the gateway client as the sole
+audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)
+and 800 overall (LoginStartsTotal) per fixed minute. Excess requests return
+429 before discovery or storage. The default store caps pending transactions at 10,000.
+Slow provider discovery can delay reservations across windows. If the
+store fills after recovery, new logins receive 503 until space is available.
+Adjust both limits for custom TTLs, store capacity and replica count.
+Behind a reverse proxy all clients sharing its address share this budget.
+Apply per-client limits at the ingress and size the shared budget before
+rollout. Browser forwarding headers do not determine the peer.
+
 ## Tests
 
 ```sh
@@ -61,7 +80,7 @@ go vet ./...
 go test -race -count=1 ./...
 ```
 
-The standard library is the only dependency (`go.mod` has no `require`).
+Go 1.26 or later is required. The OIDC package uses go-oidc and oauth2.
 `internal/httpapi/contract_test.go` drives the real handler and checks that
 every response documented in `openapi.json` is produced, that nothing
 undocumented is returned, and that the `Problem.code` enum matches the codes
