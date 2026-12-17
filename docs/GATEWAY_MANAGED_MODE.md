@@ -155,5 +155,8 @@ The test serves the production build and gateway over loopback TLS, with a
 disposable PostgreSQL database and a simulated OIDC issuer. Chromium signs
 in and opens two spaces in separate tabs. Both selections survive a reload.
 The test then leaves the group through the authenticated API, reloads the
-former URL, checks that the name is absent and signs out. No model runs.
+former URL and verifies that both tabs lose the group name. The user then
+creates and renames a group, adds a member, promotes them to admin, transfers
+ownership and leaves. Finally the user archives a second group and signs out.
+No model runs.
 To record both tabs, set GATEWAY_VIDEO_DIR to an absolute, empty directory.
