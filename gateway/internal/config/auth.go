@@ -11,9 +11,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pcolson-inherent/openhands/gateway/internal/access"
 	"github.com/pcolson-inherent/openhands/gateway/internal/groups"
+	"github.com/pcolson-inherent/openhands/gateway/internal/groupsync"
 	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
 	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
+	"github.com/pcolson-inherent/openhands/gateway/internal/tenant"
 )
 
 // Names of the managed authentication variables.
@@ -26,6 +29,7 @@ const (
 	EnvAccountPolicy        = "GATEWAY_ACCOUNT_POLICY"
 	EnvDatabaseURL          = "GATEWAY_DATABASE_URL"
 	EnvSessionKey           = "GATEWAY_SESSION_KEY"
+	EnvGroupMappings        = "GATEWAY_GROUP_MAPPINGS"
 	EnvGroupCreators        = "GATEWAY_GROUP_CREATORS"
 	EnvMaxSessions          = "GATEWAY_MAX_SESSIONS"
 	EnvMaxLoginTransactions = "GATEWAY_MAX_LOGIN_TRANSACTIONS"
@@ -69,6 +73,7 @@ type Auth struct {
 	PublicOrigin  string
 	RedirectURL   string
 	Policy        provision.Policy
+	GroupMappings *groupsync.MappingTable   `json:"-"`
 	GroupCreators groups.CreationAuthorizer `json:"-"`
 
 	DatabaseURL Secret
@@ -120,6 +125,11 @@ func loadAuth(getenv func(string) string) (Auth, []error) {
 		}
 	}
 
+	if raw := getenv(EnvGroupMappings); raw != "" {
+		if a.GroupMappings, err = groupMappings(raw, a.IssuerURL); err != nil || a.Policy == provision.PolicyPersonal {
+			fail(EnvGroupMappings, errors.New("expected unique [issuer, group, tenant UUID, role] entries for a group-enabled policy"))
+		}
+	}
 	if a.GroupCreators, err = groupCreators(getenv(EnvGroupCreators), a.IssuerURL); err != nil {
 		fail(EnvGroupCreators, err)
 	}
@@ -271,4 +281,23 @@ func groupCreators(raw, issuer string) (groups.CreationAuthorizer, error) {
 	}
 	// Keep the subject list out of configuration diagnostics.
 	return groups.CreationAuthorizerFunc(allow.AuthorizeGroupCreation), nil
+}
+
+func groupMappings(raw, issuer string) (*groupsync.MappingTable, error) {
+	var rows [][]string
+	if json.Unmarshal([]byte(raw), &rows) != nil || rows == nil {
+		return nil, groupsync.ErrInvalidMapping
+	}
+	var mappings []groupsync.Mapping
+	for _, row := range rows {
+		if len(row) != 4 || row[0] != issuer {
+			return nil, groupsync.ErrInvalidMapping
+		}
+		tid, err := tenant.Parse(row[2])
+		if err != nil {
+			return nil, groupsync.ErrInvalidMapping
+		}
+		mappings = append(mappings, groupsync.Mapping{Issuer: issuer, GroupID: row[1], TenantID: tid, MaxRole: access.Role(row[3])})
+	}
+	return groupsync.NewMappingTable(mappings...)
 }

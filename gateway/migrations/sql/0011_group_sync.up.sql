@@ -42,9 +42,19 @@ AS $$
 DECLARE
     v_kind text;
 BEGIN
+    -- Use the same tenant lock as manual mutations. Group readers hold
+    -- FOR SHARE until they finish their authorization and catalog read.
+    IF TG_OP = 'DELETE' THEN
+        PERFORM id FROM tenants WHERE id = OLD.tenant_id FOR NO KEY UPDATE;
+        RETURN OLD;
+    END IF;
+    IF TG_OP = 'UPDATE' AND (OLD.tenant_id, OLD.user_id) IS DISTINCT FROM (NEW.tenant_id, NEW.user_id) THEN
+        RAISE EXCEPTION 'immutable synchronized membership key' USING ERRCODE = '23514';
+    END IF;
+
     SELECT kind INTO v_kind
     FROM tenants
-    WHERE id = NEW.tenant_id;
+    WHERE id = NEW.tenant_id FOR NO KEY UPDATE;
 
     IF NOT FOUND OR v_kind <> 'group' THEN
         RAISE EXCEPTION 'synced memberships only target group tenants'
@@ -56,13 +66,13 @@ END;
 $$;
 
 CREATE TRIGGER synced_memberships_group_only
-    BEFORE INSERT OR UPDATE ON synced_memberships
+    BEFORE INSERT OR UPDATE OR DELETE ON synced_memberships
     FOR EACH ROW EXECUTE FUNCTION enforce_synced_membership_group_only();
 
 -- Effective memberships for access decisions: exactly (tenant_id, user_id,
 -- role), at most one row per (tenant_id, user_id), strongest role wins.
 -- Manual rows never expire; synchronized rows are considered only on group
--- tenants, only for sync roles (never owner) and only while expires_at > now()
+-- tenants, only for sync roles (never owner) and only while expires_at > statement_timestamp()
 -- (strict boundary). Expired synchronized rows are ignored, so a manual row in
 -- the same tenant remains effective.
 CREATE VIEW effective_memberships AS
@@ -96,7 +106,7 @@ FROM (
     JOIN tenants t ON t.id = s.tenant_id
     WHERE t.kind = 'group'
       AND s.role IN ('admin', 'member', 'reader')
-      AND s.expires_at > now()
+      AND s.expires_at > statement_timestamp()
 ) AS candidates
 WHERE role_rank > 0
 ORDER BY tenant_id, user_id, role_rank DESC;

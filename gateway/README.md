@@ -161,3 +161,22 @@ Keep purge privileges on a separate platform role. Allowed changes and
 their audit entries commit together. Access denials are logged after rollback.
 If the journal is unavailable, the gateway rejects changes and still denies
 unauthorized requests. Personal-only deployments do not require this migration.
+
+## Optional OIDC group synchronization
+
+For `groups` or `both`, apply migration 0011 after 0001 and 0002. Set
+`GATEWAY_GROUP_MAPPINGS` to an array of exact issuer, OIDC group ID, group
+tenant UUID and maximum role tuples. For example, a single mapping looks like
+
+```json
+[["https://sso.example/realms/canvas","/team-a","3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f","member"]]
+```
+
+Allowed roles are reader, member and admin. Duplicate keys and foreign issuers
+prevent startup. An unset variable disables synchronization. An empty array
+reconciles all accounts to zero synchronized grants at their next login.
+Each verified login replaces only that account's synchronized grants. A grant
+expires after 15 minutes without another OIDC login. Session cookie rotation
+does not extend access. The gateway needs SELECT, INSERT and DELETE on
+synced_memberships, SELECT on effective_memberships and row locking privileges
+on users and tenants. Keep the same configuration on every replica.

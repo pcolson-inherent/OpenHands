@@ -1,11 +1,10 @@
 # Synchronisation des groupes Keycloak (issue #11 / T05)
 
-Moteur de réconciliation des adhésions synchronisées à partir des groupes OIDC
-vérifiés, pour la gateway en mode géré. Ce lot ajoute uniquement
-`gateway/internal/groupsync/` (paquet et sous-paquet de test
-`groupsynctest`). Il ne contient **ni SQL, ni migration, ni route HTTP, ni
-OpenAPI**, et ne modifie ni le module gateway, ni le routeur, ni les
-migrations.
+La gateway synchronise les groupes du jeton OIDC vérifié après le provisionnement
+du compte et avant la création de la session. Le mode local reste indépendant.
+La migration `0011_group_sync` conserve les droits temporaires dans une table
+distincte. Les écritures prennent le verrou du tenant. La vue
+`effective_memberships` vérifie la date d’expiration au début de chaque requête SQL.
 
 ## Principes
 
@@ -141,16 +140,9 @@ Le sous-paquet `groupsynctest` fournit :
 
 ## Limites
 
-- Pas de schéma SQL, de migration, de transaction PostgreSQL concrète ni de
-  nettoyage périodique des lignes expirées (elles restent inactives et sont
-  supprimées à la prochaine réconciliation ou par un job ultérieur). La clé
-  primaire `(tenant_id, user_id)` de la migration #4 devra évoluer (par exemple
-  avec une source dans la clé ou une table dédiée) pour matérialiser en SQL une
-  ligne manuelle et une ligne synchronisée distinctes dans le même tenant ;
-  ce lot n'écrit aucun SQL.
-- Pas de route HTTP, de gestion de session ou d'appel au `oidc.Authenticator` :
-  la réconciliation est appelée à la connexion/au renouvellement de session par
-  le lot qui branchera le flux.
+- Les lignes expirées restent inactives jusqu’à la prochaine synchronisation.
+- Seule une nouvelle authentification OIDC vérifiée renouvelle les droits.
+  La rotation du cookie ne renouvelle aucune adhésion.
 - Pas de vérification cryptographique du jeton ici : elle appartient à #5 ; les
   tests supposent des `VerifiedClaims` déjà vérifiés.
 - Pas de hiérarchie de groupes Keycloak ni de rôles dans les claims : le groupe
@@ -163,13 +155,9 @@ Le sous-paquet `groupsynctest` fournit :
 
 ## Vérification
 
-Exécuté sur une copie temporaire du module gateway réunissant les socles
-accessibles par Git : `gateway/go.mod`, `gateway/internal/tenant` et
-`gateway/internal/oidc` (#5 `173882e`), `gateway/internal/access` (#9
-`06cbc61`), le schéma #4 (`1c8fefc`) servant de référence de contrat, et
-`gateway/internal/groupsync` de ce lot.
+Depuis `gateway/`, avec Docker disponible – chaque test utilise une base jetable.
 
 ```sh
 go vet ./internal/groupsync/...
-go test -race -count=1 ./internal/groupsync/...
+GROUPSYNC_PG_REQUIRED=1 go test -race -count=1 ./internal/groupsync/...
 ```

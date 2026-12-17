@@ -3,6 +3,7 @@ package pgstore_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -293,15 +294,14 @@ func TestEffectiveMembershipsViewExposesOneStrongestActiveRowPerPair(t *testing.
 		t.Errorf("personal tenant effective rows = %d with min role %q, want one manual owner", personalCount, personalRole)
 	}
 
-	// The expiry boundary is strict: at expires_at == now() the synchronized
-	// row is inactive; one microsecond later it is active.
+	// A statement after expiry must not inherit the transaction start time.
 	tx, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(
-		`UPDATE synced_memberships SET expires_at = now() WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
+		`UPDATE synced_memberships SET expires_at = statement_timestamp() WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
 		tC.String(), alice.String()); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestEffectiveMembershipsViewExposesOneStrongestActiveRowPerPair(t *testing.
 		t.Errorf("synchronized membership at exact expiry appears %d time(s) in the view", atBoundary)
 	}
 	if _, err := tx.Exec(
-		`UPDATE synced_memberships SET expires_at = now() + interval '1 microsecond' WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
+		`UPDATE synced_memberships SET expires_at = statement_timestamp() + interval '1 minute' WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
 		tC.String(), alice.String()); err != nil {
 		t.Fatal(err)
 	}
@@ -327,5 +327,43 @@ func TestEffectiveMembershipsViewExposesOneStrongestActiveRowPerPair(t *testing.
 	}
 	if afterBoundary != 1 {
 		t.Errorf("synchronized membership after exact expiry appears %d time(s) in the view, want 1", afterBoundary)
+	}
+}
+
+func TestSyncedWritesSerializeWithGroupReaders(t *testing.T) {
+	db := openDB(t, 8)
+	f := newFixture(t, db)
+	user, team := testUser(t, 1), testTenant(t, 10)
+	if err := f.SeedAccount(fixtureIssuer, "alice", user); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SeedTenant(team, access.KindGroup); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceMemberships(f, user, []groupsync.Grant{{TenantID: team, Role: access.RoleMember, ExpiresAt: time.Now().Add(time.Minute)}}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Rollback()
+	if _, err := reader.Exec("SELECT id FROM tenants WHERE id=$1 FOR SHARE", team.String()); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"DELETE FROM synced_memberships WHERE tenant_id=$1", "UPDATE synced_memberships SET role='admin' WHERE tenant_id=$1"} {
+		writer, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = writer.Exec("SET LOCAL lock_timeout='200ms'"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = writer.Exec(query, team.String())
+		writer.Rollback()
+		var state interface{ SQLState() string }
+		if !errors.As(err, &state) || state.SQLState() != "55P03" {
+			t.Errorf("write bypassed group lock: %v", err)
+		}
 	}
 }
