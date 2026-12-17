@@ -56,8 +56,6 @@ const (
 	maxClockSkew = time.Minute
 	// runTimeout bounds the whole run, connection included.
 	runTimeout = 10 * time.Minute
-
-	redacted = "[redacted]"
 )
 
 func main() {
@@ -96,32 +94,32 @@ func run(ctx context.Context, getenv func(string) string, stderr io.Writer, d de
 		logger.Error("invalid configuration", "error", err)
 		return exitConfig
 	}
-	scrub := func(err error) string { return redact(err.Error(), cfg.dsn) }
+	// Driver diagnostics can contain credentials. Log only static guidance.
 
 	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 
 	st, err := d.open(ctx, cfg.dsn)
 	if err != nil {
-		return fail(ctx, logger, "cannot connect to the database", scrub(err))
+		return fail(ctx, logger, "cannot connect to the database", "check database connectivity and the purge role")
 	}
 	defer func() { _ = st.Close() }()
 
 	now, err := coherentNow(ctx, st, d.now)
 	if err != nil {
-		return fail(ctx, logger, "cannot trust the clock", scrub(err))
+		return fail(ctx, logger, "cannot trust the clock", "check database availability and clock synchronization")
 	}
 
 	deleted, err := audit.Purge(ctx, st, cfg.retention, now)
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
-		return fail(ctx, logger, "audit purge failed", scrub(err))
+		return fail(ctx, logger, "audit purge failed", "the run timed out or was cancelled")
 	case errors.Is(err, audit.ErrInvalidRetention):
 		return fail(ctx, logger, "the database refused the purge cutoff: it is younger than the minimum retention",
 			"check GATEWAY_AUDIT_RETENTION_DAYS and the clock of this host")
 	default:
-		return fail(ctx, logger, "audit purge failed", scrub(err))
+		return fail(ctx, logger, "audit purge failed", "check migration 0028 and EXECUTE on audit_purge_before")
 	}
 
 	logger.Info("audit purge done",
@@ -183,15 +181,6 @@ func coherentNow(ctx context.Context, st store, now func() time.Time) (time.Time
 		return dbNow, nil
 	}
 	return after, nil
-}
-
-// redact removes the connection string and its password from a message.
-func redact(msg, dsn string) string {
-	msg = strings.ReplaceAll(msg, dsn, redacted)
-	if cfg, err := pgx.ParseConfig(dsn); err == nil && len(cfg.Password) >= 4 {
-		msg = strings.ReplaceAll(msg, cfg.Password, redacted)
-	}
-	return msg
 }
 
 // postgresStore is the real store: the audit store plus the clock query.

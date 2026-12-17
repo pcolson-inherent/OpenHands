@@ -174,7 +174,7 @@ func TestPurgeChecksTheClockAgainstTheDatabase(t *testing.T) {
 }
 
 func TestFailuresAreReportedWithoutLeakingTheSecret(t *testing.T) {
-	leak := fmt.Errorf("dial postgres://purger:%s@db.internal:5432/gateway: connection refused", secretPassword)
+	leak := fmt.Errorf("dial postgres://purger:%s@db.internal:5432/gateway: connection refused driver-canary", secretPassword)
 	for name, tc := range map[string]struct {
 		mutate  func(*harness)
 		wantMsg string
@@ -197,6 +197,9 @@ func TestFailuresAreReportedWithoutLeakingTheSecret(t *testing.T) {
 			code := h.run(context.Background(), env(envPurgeDSN, dsnFor))
 
 			out := h.stderr.String()
+			if strings.Contains(out, "driver-canary") {
+				t.Error("raw driver diagnostic leaked")
+			}
 			if code != exitFailure {
 				t.Errorf("exit %d, want %d", code, exitFailure)
 			}

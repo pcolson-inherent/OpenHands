@@ -226,9 +226,8 @@ reads two variables:
 | `GATEWAY_AUDIT_PURGE_DATABASE_URL` | Required. Connection string of the purge role. A secret of its own, never the value of `GATEWAY_DATABASE_URL` (the command refuses an identical value). |
 | `GATEWAY_AUDIT_RETENTION_DAYS` | The gateway's variable: 30 to 3650 whole days, 365 when unset. Give the job the same value as the gateway. |
 
-It logs `audit purge done deleted=N ...` on stderr and exits 0. Exit 1 means
-nothing was purged (database unreachable, no `EXECUTE`, interrupted, or the
-database refused the cutoff); exit 2 is an invalid configuration. Logs never
+It logs `audit purge done deleted=N ...` on stderr and exits 0. Exit 1 reports an unsuccessful or unconfirmed run. A connection loss after
+commit can leave the outcome unknown. Exit 2 reports invalid configuration. Logs never
 contain the connection string. A run is idempotent: run it again after a
 failure.
 
