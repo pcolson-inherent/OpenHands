@@ -1,0 +1,4055 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Temporary OIDC grants</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Temporary OIDC grants</b><a href="#f0">gateway/README.md · +19 −0</a><a href="#f1">gateway/groupsync.go · +48 −0</a><a href="#f2">gateway/groupsync_test.go · +54 −0</a><a href="#f3">gateway/managed.go · +5 −1</a><a href="#f4">config/auth.go · +29 −0</a><a href="#f5">config/config_test.go · +10 −0</a><a href="#f6">groupsync/README.md · +163 −0</a><a href="#f7">groupsync/claims.go · +110 −0</a><a href="#f8">groupsync/doc.go · +43 −0</a><a href="#f9">groupsync/engine.go · +170 −0</a><a href="#f10">groupsync/errors.go · +33 −0</a><a href="#f11">groupsync/groupsync_test.go · +445 −0</a><a href="#f12">groupsynctest/contract.go · +353 −0</a><a href="#f13">groupsynctest/memory.go · +252 −0</a><a href="#f14">groupsynctest/memory_test.go · +13 −0</a><a href="#f15">groupsync/mapping.go · +93 −0</a><a href="#f16">groupsync/mapping_test.go · +81 −0</a><a href="#f17">groupsync/membership.go · +132 −0</a><a href="#f18">groupsync/membership_test.go · +77 −0</a><a href="#f19">pgstore/doc.go · +52 −0</a><a href="#f20">pgstore/fixture_test.go · +135 −0</a><a href="#f21">pgstore/migration_test.go · +369 −0</a><a href="#f22">pgstore/postgres_test.go · +243 −0</a><a href="#f23">pgstore/store.go · +262 −0</a><a href="#f24">pgstore/store_test.go · +401 −0</a><a href="#f25">groupsync/storage.go · +48 −0</a><a href="#f26">spaces/README.md · +5 −2</a><a href="#f27">spaces/doc.go · +4 −0</a><a href="#f28">spaces/spaces.go · +1 −1</a><a href="#f29">sql/0011_group_sync.down.sql · +10 −0</a><a href="#f30">sql/0011_group_sync.up.sql · +123 −0</a></nav><main><h1>Manual access survives group changes</h1><p>Previously only manual membership existed. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/groupsync.go#L20">login callback</a> now reconciles verified claims before issuing the browser session. Each <a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/engine.go#L84">reconciliation</a> replaces only the synchronized grants of this account.</p>
+<svg viewBox="0 0 760 170" role="img" aria-label="A manual reader gains temporary admin access through OIDC and retains reader access after expiry"><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Verified login → Manual reader + synced admin → Admin</text><text x="380" y="132">Grant expires or is removed → Manual reader remains</text></svg>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/migrations/sql/0011_group_sync.up.sql#L75">effective view</a> ignores expired grants. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/groupsync_test.go#L8">login test</a> checks renewal, removal and refusal on storage failure. Callers adopt the view in subsequent layers. Browser activity alone cannot renew grants.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index 8174c7d..51f7b08 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -161,3 +161,22 @@ Keep purge privileges on a separate platform role. Allowed changes and
+ their audit entries commit together. Access denials are logged after rollback.
+ If the journal is unavailable, the gateway rejects changes and still denies
+ unauthorized requests. Personal-only deployments do not require this migration.
++
++## Optional OIDC group synchronization
++
++For `groups` or `both`, apply migration 0011 after 0001 and 0002. Set
++`GATEWAY_GROUP_MAPPINGS` to an array of exact issuer, OIDC group ID, group
++tenant UUID and maximum role tuples. For example, a single mapping looks like
++
++```json
++[[&quot;https://sso.example/realms/canvas&quot;,&quot;/team-a&quot;,&quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;,&quot;member&quot;]]
++```
++
++Allowed roles are reader, member and admin. Duplicate keys and foreign issuers
++prevent startup. An unset variable disables synchronization. An empty array
++reconciles all accounts to zero synchronized grants at their next login.
++Each verified login replaces only that account&#x27;s synchronized grants. A grant
++expires after 15 minutes without another OIDC login. Session cookie rotation
++does not extend access. The gateway needs SELECT, INSERT and DELETE on
++synced_memberships, SELECT on effective_memberships and row locking privileges
++on users and tenants. Keep the same configuration on every replica.</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/groupsync.go#L21">gateway/cmd/gateway/groupsync.go:21</a><details><summary>Source changes · +48 −0</summary><pre>diff --git a/gateway/cmd/gateway/groupsync.go b/gateway/cmd/gateway/groupsync.go
+new file mode 100644
+index 0000000..d1b78ae
+--- /dev/null
++++ b/gateway/cmd/gateway/groupsync.go
+@@ -0,0 +1,48 @@
++package main
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
++)
++
++// Only a fresh verified OIDC callback may extend synchronized access.
++// Browser activity and session cookie rotation never renew a grant.
++type syncBeforeSession struct {
++&#9;engine *groupsync.Engine
++&#9;next   oidc.SessionCreator
++}
++
++func (s syncBeforeSession) CreateSession(ctx context.Context, w http.ResponseWriter, r *http.Request, login oidc.Login) error {
++&#9;id := login.Identity
++&#9;if _, err := s.engine.Reconcile(ctx, groupsync.VerifiedClaims{Issuer: id.Issuer, Subject: id.Subject, Groups: id.Groups}); err != nil {
++&#9;&#9;return errors.New(&quot;group synchronization failed&quot;)
++&#9;}
++&#9;return s.next.CreateSession(ctx, w, r, login)
++}
++
++func withGroupSync(ctx context.Context, db *sql.DB, table *groupsync.MappingTable, next oidc.SessionCreator) (oidc.SessionCreator, error) {
++&#9;if table == nil {
++&#9;&#9;return next, nil
++&#9;}
++&#9;var ready bool
++&#9;if err := db.QueryRowContext(ctx, `SELECT has_table_privilege(&#x27;synced_memberships&#x27;,&#x27;SELECT&#x27;)
++ AND has_table_privilege(&#x27;synced_memberships&#x27;,&#x27;INSERT&#x27;) AND has_table_privilege(&#x27;synced_memberships&#x27;,&#x27;DELETE&#x27;)
++ AND has_table_privilege(&#x27;effective_memberships&#x27;,&#x27;SELECT&#x27;)`).Scan(&amp;ready); err != nil || !ready {
++&#9;&#9;return nil, errors.New(&quot;group synchronization requires migration 0011 and database privileges&quot;)
++&#9;}
++&#9;store, err := pgstore.New(db)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;engine, err := groupsync.NewEngine(store, table, groupsync.Options{})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;return syncBeforeSession{engine: engine, next: next}, nil
++}</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/groupsync_test.go#L8">gateway/cmd/gateway/groupsync_test.go:8</a><details><summary>Source changes · +54 −0</summary><pre>diff --git a/gateway/cmd/gateway/groupsync_test.go b/gateway/cmd/gateway/groupsync_test.go
+new file mode 100644
+index 0000000..59fe7aa
+--- /dev/null
++++ b/gateway/cmd/gateway/groupsync_test.go
+@@ -0,0 +1,54 @@
++package main
++
++import (
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++)
++
++func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
++&#9;db, p := newDatabase(t, true), newFakeProvider(t)
++&#9;if _, err := db.DB.Exec(readMigration(t, &quot;0011_group_sync.up.sql&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;var team string
++&#9;if err := db.DB.QueryRow(`WITH account AS (INSERT INTO users DEFAULT VALUES RETURNING id),
++ ref AS (INSERT INTO external_references(user_id,issuer,subject) SELECT id,$1,&#x27;owner&#x27; FROM account RETURNING user_id),
++ team AS (INSERT INTO tenants(kind,name) VALUES (&#x27;group&#x27;,&#x27;Synced&#x27;) RETURNING id)
++ INSERT INTO memberships(tenant_id,user_id,role) SELECT team.id,ref.user_id,&#x27;owner&#x27; FROM team,ref RETURNING tenant_id`, p.issuer()).Scan(&amp;team); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;g := startGateway(t, gatewayOptions{provider: p, db: db, configure: func(env map[string]string) {
++&#9;&#9;env[&quot;GATEWAY_GROUP_MAPPINGS&quot;] = `[[&quot;` + p.issuer() + `&quot;,&quot;/team-a&quot;,&quot;` + team + `&quot;,&quot;member&quot;]]`
++&#9;}})
++&#9;c := g.browser()
++&#9;for i := 0; i &lt; 2; i++ {
++&#9;&#9;before := time.Now()
++&#9;&#9;g.login(c)
++&#9;&#9;g.csrf(c)
++&#9;&#9;var expiry time.Time
++&#9;&#9;if err := db.DB.QueryRow(&quot;SELECT expires_at FROM synced_memberships WHERE tenant_id=$1 AND role=&#x27;member&#x27;&quot;, team).Scan(&amp;expiry); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if expiry.Before(before.Add(14*time.Minute)) || expiry.After(time.Now().Add(15*time.Minute)) {
++&#9;&#9;&#9;t.Fatalf(&quot;invalid expiry %s&quot;, expiry)
++&#9;&#9;}
++&#9;}
++&#9;if _, err := db.DB.Exec(`INSERT INTO memberships(tenant_id,user_id,role) SELECT $1,user_id,&#x27;reader&#x27; FROM synced_memberships WHERE tenant_id=$1`, team); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;p.loginAs(&quot;user-1&quot;, &quot;/unmapped&quot;)
++&#9;g.login(c)
++&#9;g.csrf(c)
++&#9;if db.count(t, &quot;SELECT count(*) FROM synced_memberships&quot;) != 0 || db.count(t, &quot;SELECT count(*) FROM memberships WHERE tenant_id=$1 AND role=&#x27;reader&#x27;&quot;, team) != 1 {
++&#9;&#9;t.Fatal(&quot;renewal must revoke only synced grants&quot;)
++&#9;}
++&#9;if _, err := db.DB.Exec(&quot;DROP VIEW effective_memberships; DROP TABLE synced_memberships&quot;); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;fresh := g.browser()
++&#9;g.login(fresh)
++&#9;if g.sessionCookie(fresh) != nil {
++&#9;&#9;t.Fatal(&quot;session issued on sync failure&quot;)
++&#9;}
++&#9;g.assertNoSecretInLogs()
++}</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/cmd/gateway/managed.go#L79">gateway/cmd/gateway/managed.go:79</a><details><summary>Source changes · +5 −1</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index e7f17a1..9aedc11 100644
+--- a/gateway/cmd/gateway/managed.go
++++ b/gateway/cmd/gateway/managed.go
+@@ -171,7 +171,11 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;if err != nil {
+ &#9;&#9;return nil, err
+ &#9;}
+-&#9;creator, err := provision.NewSessionCreator(provisioner, m.sessions)
++&#9;next, err := withGroupSync(startCtx, m.db, cfg.GroupMappings, m.sessions)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;creator, err := provision.NewSessionCreator(provisioner, next)
+ &#9;if err != nil {
+ &#9;&#9;return nil, err
+ &#9;}</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/config/auth.go#L55">gateway/internal/config/auth.go:55</a><details><summary>Source changes · +29 −0</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
+index 6995549..b1980f8 100644
+--- a/gateway/internal/config/auth.go
++++ b/gateway/internal/config/auth.go
+@@ -11,9 +11,12 @@ import (
+ &#9;&quot;strconv&quot;
+ &#9;&quot;strings&quot;
+
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
+ )
+
+ // Names of the managed authentication variables.
+@@ -26,6 +29,7 @@ const (
+ &#9;EnvAccountPolicy        = &quot;GATEWAY_ACCOUNT_POLICY&quot;
+ &#9;EnvDatabaseURL          = &quot;GATEWAY_DATABASE_URL&quot;
+ &#9;EnvSessionKey           = &quot;GATEWAY_SESSION_KEY&quot;
++&#9;EnvGroupMappings        = &quot;GATEWAY_GROUP_MAPPINGS&quot;
+ &#9;EnvGroupCreators        = &quot;GATEWAY_GROUP_CREATORS&quot;
+ &#9;EnvMaxSessions          = &quot;GATEWAY_MAX_SESSIONS&quot;
+ &#9;EnvMaxLoginTransactions = &quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;
+@@ -69,6 +73,7 @@ type Auth struct {
+ &#9;PublicOrigin  string
+ &#9;RedirectURL   string
+ &#9;Policy        provision.Policy
++&#9;GroupMappings *groupsync.MappingTable   `json:&quot;-&quot;`
+ &#9;GroupCreators groups.CreationAuthorizer `json:&quot;-&quot;`
+
+ &#9;DatabaseURL Secret
+@@ -120,6 +125,11 @@ func loadAuth(getenv func(string) string) (Auth, []error) {
+ &#9;&#9;}
+ &#9;}
+
++&#9;if raw := getenv(EnvGroupMappings); raw != &quot;&quot; {
++&#9;&#9;if a.GroupMappings, err = groupMappings(raw, a.IssuerURL); err != nil || a.Policy == provision.PolicyPersonal {
++&#9;&#9;&#9;fail(EnvGroupMappings, errors.New(&quot;expected unique [issuer, group, tenant UUID, role] entries for a group-enabled policy&quot;))
++&#9;&#9;}
++&#9;}
+ &#9;if a.GroupCreators, err = groupCreators(getenv(EnvGroupCreators), a.IssuerURL); err != nil {
+ &#9;&#9;fail(EnvGroupCreators, err)
+ &#9;}
+@@ -272,3 +282,22 @@ func groupCreators(raw, issuer string) (groups.CreationAuthorizer, error) {
+ &#9;// Keep the subject list out of configuration diagnostics.
+ &#9;return groups.CreationAuthorizerFunc(allow.AuthorizeGroupCreation), nil
+ }
++
++func groupMappings(raw, issuer string) (*groupsync.MappingTable, error) {
++&#9;var rows [][]string
++&#9;if json.Unmarshal([]byte(raw), &amp;rows) != nil || rows == nil {
++&#9;&#9;return nil, groupsync.ErrInvalidMapping
++&#9;}
++&#9;var mappings []groupsync.Mapping
++&#9;for _, row := range rows {
++&#9;&#9;if len(row) != 4 || row[0] != issuer {
++&#9;&#9;&#9;return nil, groupsync.ErrInvalidMapping
++&#9;&#9;}
++&#9;&#9;tid, err := tenant.Parse(row[2])
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return nil, groupsync.ErrInvalidMapping
++&#9;&#9;}
++&#9;&#9;mappings = append(mappings, groupsync.Mapping{Issuer: issuer, GroupID: row[1], TenantID: tid, MaxRole: access.Role(row[3])})
++&#9;}
++&#9;return groupsync.NewMappingTable(mappings...)
++}</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/config/config_test.go#L17">gateway/internal/config/config_test.go:17</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
+index 90c8543..a63515e 100644
+--- a/gateway/internal/config/config_test.go
++++ b/gateway/internal/config/config_test.go
+@@ -291,3 +291,13 @@ func TestGroupCreationRequiresAnExplicitIdentity(t *testing.T) {
+ &#9;&#9;}
+ &#9;}
+ }
++
++func TestGroupMappingValidation(t *testing.T) {
++&#9;const row = `[&quot;https://sso.example/realms/openhands&quot;,&quot;sensitive-group&quot;,&quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;,&quot;member&quot;]`
++&#9;for _, raw := range []string{&quot;null&quot;, &quot;[[]]&quot;, &quot;[&quot; + row + &quot;,&quot; + row + &quot;]&quot;, &quot;[&quot; + strings.Replace(row, &quot;member&quot;, &quot;owner&quot;, 1) + &quot;]&quot;, &quot;[&quot; + strings.Replace(row, &quot;sso.example&quot;, &quot;other.example&quot;, 1) + &quot;]&quot;} {
++&#9;&#9;_, err := config.Load(env(managedEnv(map[string]string{&quot;GATEWAY_GROUP_MAPPINGS&quot;: raw})))
++&#9;&#9;if err == nil || strings.Contains(err.Error(), &quot;sensitive-group&quot;) {
++&#9;&#9;&#9;t.Fatal(&quot;accepted or exposed invalid mapping&quot;)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/README.md#L1">gateway/internal/groupsync/README.md:1</a><details><summary>Source changes · +163 −0</summary><pre>diff --git a/gateway/internal/groupsync/README.md b/gateway/internal/groupsync/README.md
+new file mode 100644
+index 0000000..7f045f0
+--- /dev/null
++++ b/gateway/internal/groupsync/README.md
+@@ -0,0 +1,163 @@
++# Synchronisation des groupes Keycloak (issue #11 / T05)
++
++La gateway synchronise les groupes du jeton OIDC vérifié après le provisionnement
++du compte et avant la création de la session. Le mode local reste indépendant.
++La migration `0011_group_sync` conserve les droits temporaires dans une table
++distincte. Les écritures prennent le verrou du tenant. La vue
++`effective_memberships` vérifie la date d’expiration au début de chaque requête SQL.
++
++## Principes
++
++- **Claims vérifiés uniquement** : `VerifiedClaims` reprend `Issuer`,
++  `Subject` et `Groups` de l&#x27;identité OIDC déjà vérifiée (#5). Aucun email,
++  nom d&#x27;affichage, en-tête navigateur, query ou corps de requête n&#x27;est lu. La
++  paire `(issuer, subject)` est comparée octet par octet.
++- **Mapping explicite par issuer et identifiant groupe** :
++  `NewMappingTable` construit une table immuable à clé exacte
++  `(Issuer, GroupID)`. Aucun joker, préfixe, normalisation, `TrimSpace` ou
++  changement de casse, aucun repli vers un autre issuer. Un issuer ou un groupe
++  inconnu ne produit aucun droit.
++- **Refus par défaut** : claims invalides refusés avant toute écriture
++  (`ErrInvalidClaims`), compte non provisionné refusé sans écriture
++  (`ErrAccountNotFound`), panne ou erreur inconnue du stockage réduite à
++  `ErrUnavailable`. Aucun mode dégradé.
++- **Plafond de rôle sans owner** : chaque mapping porte un `MaxRole` limité à
++  `admin`, `member` ou `reader`. `owner` est refusé dès la construction
++  (`ErrInvalidMapping`) et par le contrat de stockage (`ErrInvalidGrant`).
++  Plusieurs groupes mappés vers le même tenant retiennent le rôle le plus
++  élevé, sans jamais dépasser les plafonds.
++- **Manuel distinct de synchronisé** : `Membership.Source` vaut `manual` ou
++  `synced`. La réconciliation ne remplace que l&#x27;ensemble `synced` de
++  l&#x27;utilisateur ; les lignes `manual` (y compris dans le même tenant) ne sont
++  jamais modifiées ni supprimées.
++- **Révocation et expiration** : chaque grant synchronisé porte
++  `ExpiresAt = now + MaxValidity`. Lors d&#x27;une réconciliation, les droits
++  synchronisés absents des nouveaux claims sont supprimés immédiatement.
++  Sans renouvellement, `Membership.ActiveAt` et `ResolveMembership` les
++  déclarent inactifs au plus tard à `ExpiresAt` (borne stricte : inactif à
++  `now == ExpiresAt`). Une réconciliation réussie sur renouvellement de
++  session prolonge l&#x27;expiration.
++- **Aucun repli kagent** : ce paquet n&#x27;appelle ni kagent, ni un backend
++  d&#x27;exécution, et ne touche pas au mode local. En mode géré, toute exécution
++  reste déléguée à kagent (#1).
++
++## Durée de validité et délai de retrait
++
++- `DefaultMaxValidity = 15 min` et `MaxValidityCap = 15 min`.
++- La configuration peut raccourcir la durée (`Options.MaxValidity`), jamais la
++  dépasser ; zéro sélectionne la valeur par défaut, une valeur non positive ou
++  supérieure au plafond refuse la construction du moteur.
++- **Délai documenté** : au prochain renouvellement/réconciliation, un groupe
++  retiré perd ses droits synchronisés immédiatement. Sans réconciliation,
++  l&#x27;accès synchronisé devient inactif au plus tard **15 minutes** après la
++  dernière réconciliation réussie. Une adhésion manuelle distincte reste
++  active sans limite.
++
++## API principale
++
++```go
++claims := groupsync.VerifiedClaims{Issuer: iss, Subject: sub, Groups: groups}
++
++table, err := groupsync.NewMappingTable(groupsync.Mapping{
++    Issuer:   iss,
++    GroupID:  &quot;/platform/admins&quot;,
++    TenantID: tenantID,
++    MaxRole:  access.RoleAdmin, // admin, member ou reader uniquement
++})
++
++engine, err := groupsync.NewEngine(store, table, groupsync.Options{
++    Now:         time.Now,
++    MaxValidity: 0, // 15 min par défaut, plafonné à MaxValidityCap
++})
++
++result, err := engine.Reconcile(ctx, claims)
++// result.UserID, result.Grants (ensemble synchronisé appliqué)
++```
++
++Pour une décision d&#x27;accès, le caller charge les adhésions de l&#x27;utilisateur et
++résout la plus forte adhésion active avant `access.Decide` (#9) :
++
++```go
++effective, ok := groupsync.ResolveMembership(memberships, tenantID, userID, now)
++```
++
++`ResolveMembership` ignore les sources inconnues, les rôles invalides, les
++lignes `synced` expirées et toute ligne `synced` avec le rôle `owner`.
++
++### Erreurs
++
++| Sentinelle | Signification |
++|---|---|
++| `ErrInvalidClaims` | issuer/subject absent, blanc, trop long, UTF-8 invalide ou caractère de contrôle |
++| `ErrInvalidMapping` | rôle owner/inconnu, clé invalide, tenant non canonique ou clé dupliquée |
++| `ErrInvalidGrant` | grant synchronisé invalide (rôle owner/inconnu, expiry nulle, tenant non canonique, doublon) |
++| `ErrAccountNotFound` | aucun compte pour la paire exacte `(issuer, subject)` |
++| `ErrInvalidTarget` | tenant cible absent ou n&#x27;est pas un tenant de groupe (personnel refusé) |
++| `ErrRetry` | conflit transactionnel réessayable, retourné par un adaptateur |
++| `ErrUnavailable` | panne de stockage ou conflits épuisés ; la cause reste accessible par `errors.Unwrap`, jamais dans `Error()` |
++
++## Interface de stockage atomique
++
++Aucune implémentation SQL n&#x27;est fournie dans ce lot. Le port est :
++
++```go
++type Store interface {
++    InTx(ctx context.Context, fn func(tx Tx) error) error
++}
++
++type Tx interface {
++    ResolveUser(ctx context.Context, issuer, subject string) (access.UserID, error)
++    ReplaceSyncedMemberships(ctx context.Context, userID access.UserID, grants []Grant) error
++    ListMemberships(ctx context.Context, userID access.UserID) ([]Membership, error)
++}
++```
++
++Contrat que tout adaptateur doit respecter :
++
++1. `InTx` est atomique : une erreur de `fn` annule toutes les écritures de la
++   transaction. Un conflit réessayable est signalé par `ErrRetry` ; `fn` peut
++   être rejoué et ne doit produire aucun effet de bord hors transaction.
++2. `ResolveUser` résout uniquement la paire exacte `(issuer, subject)`, jamais
++   par email, nom ou casse approchante ; sinon `ErrAccountNotFound`.
++3. `ReplaceSyncedMemberships` remplace l&#x27;ensemble `synced` de l&#x27;utilisateur en
++   une opération atomique et idempotente : suppression des lignes `synced`
++   absentes des grants, upsert sans doublon des grants, préservation intégrale
++   des lignes `manual` du même utilisateur (y compris même tenant). Toute
++   validation échoue avant tout changement observable avec les sentinelles
++   `ErrInvalidGrant`, `ErrInvalidTarget` ou `ErrAccountNotFound`.
++4. `ListMemberships` retourne les lignes manuelles et synchronisées (expirées
++   incluses), triées de façon déterministe, ou `ErrAccountNotFound`.
++
++Le sous-paquet `groupsynctest` fournit :
++
++- `Memory`, implémentation en mémoire sérialisable et transactionnelle ;
++- `Fixture`, extension de test pour préparer comptes, tenants et adhésions
++  manuelles ;
++- `RunStoreContract(t, newFixture)`, suite de conformité réutilisable par un
++  futur adaptateur PostgreSQL : résolution exacte, idempotence, préservation
++  manuelle, révocation, validations atomiques, rollback et concurrence sans
++  doublon.
++
++## Limites
++
++- Les lignes expirées restent inactives jusqu’à la prochaine synchronisation.
++- Seule une nouvelle authentification OIDC vérifiée renouvelle les droits.
++  La rotation du cookie ne renouvelle aucune adhésion.
++- Pas de vérification cryptographique du jeton ici : elle appartient à #5 ; les
++  tests supposent des `VerifiedClaims` déjà vérifiés.
++- Pas de hiérarchie de groupes Keycloak ni de rôles dans les claims : le groupe
++  porte le mapping explicite vers un tenant et un plafond de rôle.
++- L&#x27;état archivé d&#x27;un groupe et l&#x27;interdiction d&#x27;activité restent portés par
++  #8/#9 ; le stockage vérifie seulement que la cible est un tenant de groupe.
++- Pas d&#x27;audit (#27), pas de RLS/contexte SQL par requête (#12), pas de
++  révocation des flux kagent actifs (#18) dans ce paquet.
++- Pas de modification du mode local ni de kagent.
++
++## Vérification
++
++Depuis `gateway/`, avec Docker disponible – chaque test utilise une base jetable.
++
++```sh
++go vet ./internal/groupsync/...
++GROUPSYNC_PG_REQUIRED=1 go test -race -count=1 ./internal/groupsync/...
++```</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/claims.go#L38">gateway/internal/groupsync/claims.go:38</a><details><summary>Source changes · +110 −0</summary><pre>diff --git a/gateway/internal/groupsync/claims.go b/gateway/internal/groupsync/claims.go
+new file mode 100644
+index 0000000..3432fc6
+--- /dev/null
++++ b/gateway/internal/groupsync/claims.go
+@@ -0,0 +1,110 @@
++package groupsync
++
++import (
++&#9;&quot;fmt&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;unicode&quot;
++&#9;&quot;unicode/utf8&quot;
++)
++
++const (
++&#9;maxIssuerLen  = 2048
++&#9;maxSubjectLen = 255
++&#9;maxGroupIDLen = 1024
++)
++
++// VerifiedClaims is the part of a verified OIDC identity that group
++// reconciliation needs, copied from the gateway&#x27;s oidc.Identity (Issuer,
++// Subject, Groups) after signature, issuer, audience, expiry and nonce checks
++// have passed. It must never be built from a browser header, query parameter
++// or body field.
++//
++// An account is designated only by the exact pair (Issuer, Subject), compared
++// byte for byte. Email and display name are deliberately absent. Group ids are
++// compared exactly too: they are never trimmed, lower-cased or pattern-matched.
++//
++// Every field is personal data. The type prints as a fixed placeholder with
++// fmt and slog so it cannot leak through a log line by accident.
++type VerifiedClaims struct {
++&#9;Issuer  string
++&#9;Subject string
++&#9;Groups  []string
++}
++
++const redactedClaims = &quot;[redacted claims]&quot;
++
++// String implements fmt.Stringer.
++func (VerifiedClaims) String() string { return redactedClaims }
++
++// GoString implements fmt.GoStringer (%#v).
++func (VerifiedClaims) GoString() string { return redactedClaims }
++
++// LogValue implements slog.LogValuer.
++func (VerifiedClaims) LogValue() slog.Value { return slog.StringValue(redactedClaims) }
++
++func normalizeClaims(in VerifiedClaims) (VerifiedClaims, error) {
++&#9;if err := validExactKey(in.Issuer, maxIssuerLen); err != nil {
++&#9;&#9;return VerifiedClaims{}, fmt.Errorf(&quot;%w: issuer %s&quot;, ErrInvalidClaims, err)
++&#9;}
++&#9;if err := validExactKey(in.Subject, maxSubjectLen); err != nil {
++&#9;&#9;return VerifiedClaims{}, fmt.Errorf(&quot;%w: subject %s&quot;, ErrInvalidClaims, err)
++&#9;}
++&#9;return VerifiedClaims{
++&#9;&#9;Issuer:  in.Issuer,
++&#9;&#9;Subject: in.Subject,
++&#9;&#9;Groups:  normalizeGroups(in.Groups),
++&#9;}, nil
++}
++
++// validExactKey validates a value that is compared exactly. It is never
++// trimmed or rewritten: two distinct strings stay two distinct keys.
++func validExactKey(s string, max int) error {
++&#9;switch {
++&#9;case s == &quot;&quot;:
++&#9;&#9;return fmt.Errorf(&quot;is empty&quot;)
++&#9;case len(s) &gt; max:
++&#9;&#9;return fmt.Errorf(&quot;is too long&quot;)
++&#9;case !utf8.ValidString(s):
++&#9;&#9;return fmt.Errorf(&quot;is not valid UTF-8&quot;)
++&#9;}
++&#9;blank := true
++&#9;for _, r := range s {
++&#9;&#9;if unicode.IsControl(r) {
++&#9;&#9;&#9;return fmt.Errorf(&quot;contains a control character&quot;)
++&#9;&#9;}
++&#9;&#9;if !unicode.IsSpace(r) {
++&#9;&#9;&#9;blank = false
++&#9;&#9;}
++&#9;}
++&#9;if blank {
++&#9;&#9;return fmt.Errorf(&quot;is blank&quot;)
++&#9;}
++&#9;return nil
++}
++
++// normalizeGroups drops malformed entries, deduplicates exact strings and
++// sorts them so equal claim sets compare equal. It never trims or case-folds;
++// an unknown or malformed group simply maps to nothing.
++func normalizeGroups(in []string) []string {
++&#9;if len(in) == 0 {
++&#9;&#9;return nil
++&#9;}
++&#9;seen := make(map[string]struct{}, len(in))
++&#9;out := make([]string, 0, len(in))
++&#9;for _, g := range in {
++&#9;&#9;if validExactKey(g, maxGroupIDLen) != nil {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;if _, dup := seen[g]; dup {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;seen[g] = struct{}{}
++&#9;&#9;out = append(out, g)
++&#9;}
++&#9;if len(out) == 0 {
++&#9;&#9;return nil
++&#9;}
++&#9;sort.Strings(out)
++&#9;return out
++}</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/doc.go#L1">gateway/internal/groupsync/doc.go:1</a><details><summary>Source changes · +43 −0</summary><pre>diff --git a/gateway/internal/groupsync/doc.go b/gateway/internal/groupsync/doc.go
+new file mode 100644
+index 0000000..642e8ee
+--- /dev/null
++++ b/gateway/internal/groupsync/doc.go
+@@ -0,0 +1,43 @@
++// Package groupsync reconciles verified OIDC group claims into synchronized
++// tenant memberships for the managed-mode gateway (issue #11, T05).
++//
++// # Input
++//
++// VerifiedClaims carries only the exact OIDC issuer/subject pair and the group
++// claim copied from a fully verified oidc.Identity (#5). Email and display
++// name are absent. Claims, mappings, grants and errors never log identity data.
++//
++// # Mapping
++//
++// A MappingTable holds explicit exact-match entries keyed by (issuer, group
++// id). Each entry names one group tenant and a maximum role. There are no
++// wildcards, prefixes, case folding, trimming or fallback issuer. Unknown
++// issuers and unknown groups grant nothing. RoleOwner is refused at
++// configuration time and by storage validation: synchronization never grants
++// ownership.
++//
++// # Reconciliation
++//
++// Engine.Reconcile computes the desired synchronized set from the mapped
++// claims and stores it in one atomic transaction: grants absent from the new
++// set are revoked, remaining grants are upserted idempotently, and manual
++// memberships are never touched. Each grant expires at now + MaxValidity; a
++// successful reconciliation on session renewal renews it. DefaultMaxValidity
++// and MaxValidityCap are 15 minutes, so removing a group revokes its rights at
++// the next reconciliation and, without renewal, they become inactive no later
++// than 15 minutes after the last successful reconciliation.
++//
++// # Decisions and failure mode
++//
++// Default deny. Invalid claims fail before any write; an unknown account
++// fails with ErrAccountNotFound; unknown groups produce no grant. Storage
++// outages collapse to ErrUnavailable and callers must refuse the login with no
++// degraded mode. Access checks must use Membership.ActiveAt or
++// ResolveMembership, which ignore expired synchronized rows and synchronized
++// owner rows, then pass the resulting membership to the #9 decision core.
++//
++// This package contains no SQL, no schema, no HTTP route and no kagent or
++// local-mode fallback. Managed-mode execution remains kagent-only; local mode
++// stays separate. Store is the transactional port and groupsynctest provides
++// the in-memory implementation plus RunStoreContract for real adapters.
++package groupsync</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/engine.go#L50">gateway/internal/groupsync/engine.go:50</a><details><summary>Source changes · +170 −0</summary><pre>diff --git a/gateway/internal/groupsync/engine.go b/gateway/internal/groupsync/engine.go
+new file mode 100644
+index 0000000..32079ad
+--- /dev/null
++++ b/gateway/internal/groupsync/engine.go
+@@ -0,0 +1,170 @@
++package groupsync
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++)
++
++const (
++&#9;// DefaultMaxValidity is how long a synchronized membership stays valid
++&#9;// after a successful reconciliation without renewal.
++&#9;DefaultMaxValidity = 15 * time.Minute
++&#9;// MaxValidityCap is the hard upper bound of MaxValidity. A deployment may
++&#9;// shorten it but can never configure a longer lifetime.
++&#9;MaxValidityCap = 15 * time.Minute
++
++&#9;maxReconcileAttempts = 4
++)
++
++// Options configures deterministic time and the maximum synchronized validity.
++// A zero MaxValidity selects DefaultMaxValidity.
++type Options struct {
++&#9;MaxValidity time.Duration
++&#9;Now         func() time.Time
++}
++
++// Result is the outcome of one successful reconciliation. Grants is the full
++// synchronized set now stored for UserID; an empty slice means every obsolete
++// synchronized grant was revoked.
++type Result struct {
++&#9;UserID access.UserID
++&#9;Grants []Grant
++}
++
++// Engine reconciles verified OIDC group claims into synchronized memberships.
++type Engine struct {
++&#9;store       Store
++&#9;mappings    *MappingTable
++&#9;maxValidity time.Duration
++&#9;now         func() time.Time
++}
++
++// NewEngine validates configuration and returns an Engine. A nil store, nil
++// mapping table, non-positive validity or validity above MaxValidityCap is
++// refused so a misconfiguration stops the caller at startup.
++func NewEngine(store Store, mappings *MappingTable, opts Options) (*Engine, error) {
++&#9;if store == nil {
++&#9;&#9;return nil, errors.New(&quot;groupsync: storage is required&quot;)
++&#9;}
++&#9;if mappings == nil {
++&#9;&#9;return nil, errors.New(&quot;groupsync: explicit mapping table is required&quot;)
++&#9;}
++&#9;maxValidity := opts.MaxValidity
++&#9;if maxValidity == 0 {
++&#9;&#9;maxValidity = DefaultMaxValidity
++&#9;}
++&#9;if maxValidity &lt;= 0 || maxValidity &gt; MaxValidityCap {
++&#9;&#9;return nil, fmt.Errorf(&quot;groupsync: max validity must be in (0, %s]&quot;, MaxValidityCap)
++&#9;}
++&#9;now := opts.Now
++&#9;if now == nil {
++&#9;&#9;now = time.Now
++&#9;}
++&#9;return &amp;Engine{store: store, mappings: mappings, maxValidity: maxValidity, now: now}, nil
++}
++
++// Reconcile replaces the account&#x27;s synchronized memberships with the set
++// derived from verified claims and the explicit mapping table, in one atomic
++// store transaction.
++//
++// Unknown issuers and unknown groups grant nothing. Invalid claims are refused
++// before any write; an unprovisioned account returns ErrAccountNotFound and
++// writes nothing. Claims with no mapped group still reconcile, revoking all
++// previously synchronized memberships for that account while preserving manual
++// memberships. Each grant expires at now + MaxValidity; renewal extends it.
++//
++// Every storage failure other than the known sentinels becomes ErrUnavailable
++// and the caller must fail closed. No kagent call or local-mode fallback is
++// performed here.
++func (e *Engine) Reconcile(ctx context.Context, claims VerifiedClaims) (Result, error) {
++&#9;normalized, err := normalizeClaims(claims)
++&#9;if err != nil {
++&#9;&#9;return Result{}, err
++&#9;}
++&#9;expires := e.now().UTC().Add(e.maxValidity)
++&#9;grants := e.desiredGrants(normalized, expires)
++
++&#9;var lastErr error
++&#9;for attempt := 0; attempt &lt; maxReconcileAttempts; attempt++ {
++&#9;&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;&#9;return Result{}, &amp;unavailableError{cause: err}
++&#9;&#9;}
++&#9;&#9;var result Result
++&#9;&#9;err := e.store.InTx(ctx, func(tx Tx) error {
++&#9;&#9;&#9;result = Result{}
++&#9;&#9;&#9;userID, err := tx.ResolveUser(ctx, normalized.Issuer, normalized.Subject)
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if _, err := access.ParseUserID(userID.String()); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if err := tx.ReplaceSyncedMemberships(ctx, userID, cloneGrants(grants)); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;result = Result{UserID: userID, Grants: cloneGrants(grants)}
++&#9;&#9;&#9;return nil
++&#9;&#9;})
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;return result, nil
++&#9;&#9;}
++&#9;&#9;lastErr = err
++&#9;&#9;if !errors.Is(err, ErrRetry) {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;}
++&#9;if lastErr == nil {
++&#9;&#9;lastErr = ErrUnavailable
++&#9;}
++&#9;return Result{}, collapseError(lastErr)
++}
++
++func collapseError(err error) error {
++&#9;for _, known := range []error{ErrAccountNotFound, ErrInvalidGrant, ErrInvalidTarget} {
++&#9;&#9;if errors.Is(err, known) {
++&#9;&#9;&#9;return known
++&#9;&#9;}
++&#9;}
++&#9;return &amp;unavailableError{cause: err}
++}
++
++func (e *Engine) desiredGrants(claims VerifiedClaims, expires time.Time) []Grant {
++&#9;byTenant := make(map[string]Grant)
++&#9;for _, group := range claims.Groups {
++&#9;&#9;m, ok := e.mappings.Lookup(claims.Issuer, group)
++&#9;&#9;if !ok || !CanSyncRole(m.MaxRole) {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;g := Grant{TenantID: m.TenantID, Role: m.MaxRole, ExpiresAt: expires}
++&#9;&#9;key := m.TenantID.String()
++&#9;&#9;existing, found := byTenant[key]
++&#9;&#9;if !found || roleRank(g.Role) &gt; roleRank(existing.Role) {
++&#9;&#9;&#9;byTenant[key] = g
++&#9;&#9;}
++&#9;}
++&#9;if len(byTenant) == 0 {
++&#9;&#9;return nil
++&#9;}
++&#9;out := make([]Grant, 0, len(byTenant))
++&#9;for _, g := range byTenant {
++&#9;&#9;out = append(out, g)
++&#9;}
++&#9;sort.Slice(out, func(i, j int) bool {
++&#9;&#9;return out[i].TenantID.String() &lt; out[j].TenantID.String()
++&#9;})
++&#9;return out
++}
++
++func cloneGrants(grants []Grant) []Grant {
++&#9;if len(grants) == 0 {
++&#9;&#9;return nil
++&#9;}
++&#9;out := make([]Grant, len(grants))
++&#9;copy(out, grants)
++&#9;return out
++}</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/errors.go#L31">gateway/internal/groupsync/errors.go:31</a><details><summary>Source changes · +33 −0</summary><pre>diff --git a/gateway/internal/groupsync/errors.go b/gateway/internal/groupsync/errors.go
+new file mode 100644
+index 0000000..e71a2e9
+--- /dev/null
++++ b/gateway/internal/groupsync/errors.go
+@@ -0,0 +1,33 @@
++package groupsync
++
++import &quot;errors&quot;
++
++// Sentinel outcomes of claims validation, mapping configuration and storage.
++// Their text is static: it never contains an issuer, a subject, a group, a
++// tenant or the text of a store failure. Unknown adapter errors are collapsed
++// to ErrUnavailable; there is no degraded mode.
++var (
++&#9;// ErrInvalidClaims reports a verified claims record that cannot key an account.
++&#9;ErrInvalidClaims = errors.New(&quot;groupsync: invalid verified claims&quot;)
++&#9;// ErrInvalidMapping reports a mapping entry that would widen access or is ambiguous.
++&#9;ErrInvalidMapping = errors.New(&quot;groupsync: invalid mapping&quot;)
++&#9;// ErrInvalidGrant reports a synchronized grant the storage must refuse.
++&#9;ErrInvalidGrant = errors.New(&quot;groupsync: invalid synchronized grant&quot;)
++&#9;// ErrAccountNotFound reports an issuer/subject pair with no provisioned account.
++&#9;// Reconciliation refuses and writes nothing.
++&#9;ErrAccountNotFound = errors.New(&quot;groupsync: account not found&quot;)
++&#9;// ErrInvalidTarget reports a grant targeting a missing or personal tenant.
++&#9;ErrInvalidTarget = errors.New(&quot;groupsync: target tenant is not a group tenant&quot;)
++&#9;// ErrUnavailable reports a storage outage or an exhausted transaction conflict.
++&#9;// The caller must fail closed; the underlying cause stays reachable with
++&#9;// errors.Unwrap but is never part of Error().
++&#9;ErrUnavailable = errors.New(&quot;groupsync: unavailable&quot;)
++&#9;// ErrRetry reports a transaction conflict that may be retried from the start.
++&#9;ErrRetry = errors.New(&quot;groupsync: transaction conflict&quot;)
++)
++
++type unavailableError struct{ cause error }
++
++func (e *unavailableError) Error() string        { return ErrUnavailable.Error() }
++func (e *unavailableError) Unwrap() error        { return e.cause }
++func (e *unavailableError) Is(target error) bool { return target == ErrUnavailable }</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/groupsync_test.go#L29">gateway/internal/groupsync/groupsync_test.go:29</a><details><summary>Source changes · +445 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsync_test.go b/gateway/internal/groupsync/groupsync_test.go
+new file mode 100644
+index 0000000..da945eb
+--- /dev/null
++++ b/gateway/internal/groupsync/groupsync_test.go
+@@ -0,0 +1,445 @@
++package groupsync_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync/groupsynctest&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++const (
++&#9;issuer      = &quot;https://sso.example/realms/openhands&quot;
++&#9;otherIssuer = &quot;https://other.example/realms/openhands&quot;
++
++&#9;tenantAID = &quot;11111111-1111-4111-8111-111111111111&quot;
++&#9;tenantBID = &quot;22222222-2222-4222-8222-222222222222&quot;
++&#9;tenantCID = &quot;33333333-3333-4333-8333-333333333333&quot;
++
++&#9;aliceID = &quot;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&quot;
++&#9;bobID   = &quot;bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb&quot;
++&#9;carolID = &quot;cccccccc-cccc-4ccc-8ccc-cccccccccccc&quot;
++)
++
++func mustTenant(t testing.TB, s string) tenant.ID {
++&#9;t.Helper()
++&#9;id, err := tenant.Parse(s)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++func mustUser(t testing.TB, s string) access.UserID {
++&#9;t.Helper()
++&#9;id, err := access.ParseUserID(s)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++type fixture struct {
++&#9;t     *testing.T
++&#9;store *groupsynctest.Memory
++&#9;tA    tenant.ID
++&#9;tB    tenant.ID
++&#9;tC    tenant.ID
++&#9;alice access.UserID
++&#9;bob   access.UserID
++&#9;carol access.UserID
++}
++
++func newFixture(t *testing.T) fixture {
++&#9;t.Helper()
++&#9;f := fixture{
++&#9;&#9;t: t, store: groupsynctest.NewMemory(),
++&#9;&#9;tA: mustTenant(t, tenantAID), tB: mustTenant(t, tenantBID), tC: mustTenant(t, tenantCID),
++&#9;&#9;alice: mustUser(t, aliceID), bob: mustUser(t, bobID), carol: mustUser(t, carolID),
++&#9;}
++&#9;for _, id := range []tenant.ID{f.tA, f.tB} {
++&#9;&#9;if err := f.store.SeedTenant(id, access.KindGroup); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if err := f.store.SeedAccount(issuer, &quot;alice&quot;, f.alice); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.store.SeedAccount(issuer, &quot;bob&quot;, f.bob); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.store.SeedAccount(otherIssuer, &quot;carol&quot;, f.carol); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return f
++}
++
++func (f fixture) mappings(t *testing.T, entries ...groupsync.Mapping) *groupsync.MappingTable {
++&#9;t.Helper()
++&#9;table, err := groupsync.NewMappingTable(entries...)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return table
++}
++
++func (f fixture) engine(t *testing.T, table *groupsync.MappingTable, clock func() time.Time, maxValidity time.Duration) *groupsync.Engine {
++&#9;t.Helper()
++&#9;e, err := groupsync.NewEngine(f.store, table, groupsync.Options{Now: clock, MaxValidity: maxValidity})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return e
++}
++
++func (f fixture) list(t *testing.T, user access.UserID) []groupsync.Membership {
++&#9;t.Helper()
++&#9;var out []groupsync.Membership
++&#9;err := f.store.InTx(context.Background(), func(tx groupsync.Tx) error {
++&#9;&#9;var err error
++&#9;&#9;out, err = tx.ListMemberships(context.Background(), user)
++&#9;&#9;return err
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return out
++}
++
++func claimGroups(iss, sub string, groups ...string) groupsync.VerifiedClaims {
++&#9;return groupsync.VerifiedClaims{Issuer: iss, Subject: sub, Groups: groups}
++}
++
++func TestReconcileGrantsMappedGroupsAndIgnoresUnknown(t *testing.T) {
++&#9;f := newFixture(t)
++&#9;t1 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;table := f.mappings(t,
++&#9;&#9;groupsync.Mapping{Issuer: issuer, GroupID: &quot;platform-admins&quot;, TenantID: f.tA, MaxRole: access.RoleAdmin},
++&#9;&#9;groupsync.Mapping{Issuer: issuer, GroupID: &quot;platform-readers&quot;, TenantID: f.tB, MaxRole: access.RoleReader},
++&#9;)
++&#9;e := f.engine(t, table, func() time.Time { return t1 }, 0)
++
++&#9;res, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;platform-admins&quot;, &quot;unknown&quot;, &quot;platform-readers&quot;, &quot;platform-admins&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if res.UserID != f.alice {
++&#9;&#9;t.Fatalf(&quot;user = %s, want %s&quot;, res.UserID, f.alice)
++&#9;}
++&#9;wantExpiry := t1.Add(groupsync.DefaultMaxValidity)
++&#9;if len(res.Grants) != 2 {
++&#9;&#9;t.Fatalf(&quot;grants = %#v, want 2&quot;, res.Grants)
++&#9;}
++&#9;if res.Grants[0].TenantID != f.tA || res.Grants[0].Role != access.RoleAdmin || !res.Grants[0].ExpiresAt.Equal(wantExpiry) {
++&#9;&#9;t.Errorf(&quot;first grant = %#v&quot;, res.Grants[0])
++&#9;}
++&#9;if res.Grants[1].TenantID != f.tB || res.Grants[1].Role != access.RoleReader || !res.Grants[1].ExpiresAt.Equal(wantExpiry) {
++&#9;&#9;t.Errorf(&quot;second grant = %#v&quot;, res.Grants[1])
++&#9;}
++
++&#9;memberships := f.list(t, f.alice)
++&#9;if len(memberships) != 2 {
++&#9;&#9;t.Fatalf(&quot;memberships = %#v, want 2&quot;, memberships)
++&#9;}
++&#9;for _, m := range memberships {
++&#9;&#9;if m.Source != groupsync.SourceSynced || !m.ExpiresAt.Equal(wantExpiry) {
++&#9;&#9;&#9;t.Errorf(&quot;membership = %#v, want synced grant expiring at %s&quot;, m, wantExpiry)
++&#9;&#9;}
++&#9;}
++
++&#9;res, err = e.Reconcile(context.Background(), claimGroups(issuer, &quot;bob&quot;, &quot;unknown&quot;, &quot;another-unknown&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if len(res.Grants) != 0 {
++&#9;&#9;t.Fatalf(&quot;unknown groups produced grants: %#v&quot;, res.Grants)
++&#9;}
++&#9;if got := f.list(t, f.bob); len(got) != 0 {
++&#9;&#9;t.Fatalf(&quot;unknown groups produced memberships: %#v&quot;, got)
++&#9;}
++
++&#9;res, err = e.Reconcile(context.Background(), claimGroups(otherIssuer, &quot;carol&quot;, &quot;platform-admins&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if len(res.Grants) != 0 {
++&#9;&#9;t.Fatalf(&quot;group mapped for another issuer produced grants: %#v&quot;, res.Grants)
++&#9;}
++&#9;if got := f.list(t, f.carol); len(got) != 0 {
++&#9;&#9;t.Fatalf(&quot;group mapped for another issuer produced memberships: %#v&quot;, got)
++&#9;}
++}
++
++func TestReconcileIsIdempotentAndRenewsExpiry(t *testing.T) {
++&#9;f := newFixture(t)
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;table := f.mappings(t, groupsync.Mapping{Issuer: issuer, GroupID: &quot;team&quot;, TenantID: f.tA, MaxRole: access.RoleMember})
++&#9;e := f.engine(t, table, func() time.Time { return now }, 0)
++&#9;claims := claimGroups(issuer, &quot;alice&quot;, &quot;team&quot;)
++
++&#9;first, err := e.Reconcile(context.Background(), claims)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;firstExpiry := first.Grants[0].ExpiresAt
++&#9;now = now.Add(5 * time.Minute)
++&#9;second, err := e.Reconcile(context.Background(), claims)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if len(second.Grants) != 1 || !second.Grants[0].ExpiresAt.Equal(firstExpiry.Add(5*time.Minute)) {
++&#9;&#9;t.Fatalf(&quot;renewal grant = %#v, want expiry %s&quot;, second.Grants, firstExpiry.Add(5*time.Minute))
++&#9;}
++&#9;memberships := f.list(t, f.alice)
++&#9;if len(memberships) != 1 {
++&#9;&#9;t.Fatalf(&quot;repeated sync duplicated memberships: %#v&quot;, memberships)
++&#9;}
++&#9;if !memberships[0].ExpiresAt.Equal(firstExpiry.Add(5 * time.Minute)) {
++&#9;&#9;t.Errorf(&quot;renewed expiry = %s, want %s&quot;, memberships[0].ExpiresAt, firstExpiry.Add(5*time.Minute))
++&#9;}
++}
++
++func TestReconcileKeepsStrongestRoleForSharedTenantAndRevokesRemovedGroup(t *testing.T) {
++&#9;f := newFixture(t)
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;table := f.mappings(t,
++&#9;&#9;groupsync.Mapping{Issuer: issuer, GroupID: &quot;admins&quot;, TenantID: f.tA, MaxRole: access.RoleAdmin},
++&#9;&#9;groupsync.Mapping{Issuer: issuer, GroupID: &quot;readers&quot;, TenantID: f.tA, MaxRole: access.RoleReader},
++&#9;)
++&#9;e := f.engine(t, table, func() time.Time { return now }, 0)
++
++&#9;res, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;admins&quot;, &quot;readers&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if len(res.Grants) != 1 || res.Grants[0].Role != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;shared tenant grants = %#v, want admin only&quot;, res.Grants)
++&#9;}
++
++&#9;res, err = e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;readers&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if len(res.Grants) != 1 || res.Grants[0].Role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;downgraded grant = %#v, want reader&quot;, res.Grants)
++&#9;}
++
++&#9;res, err = e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;removed&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if len(res.Grants) != 0 {
++&#9;&#9;t.Fatalf(&quot;removed group grants = %#v, want none&quot;, res.Grants)
++&#9;}
++&#9;if got := f.list(t, f.alice); len(got) != 0 {
++&#9;&#9;t.Fatalf(&quot;removed group left memberships: %#v&quot;, got)
++&#9;}
++}
++
++func TestRemovedGroupRevokesSyncedRightsWithoutTouchingManualMemberships(t *testing.T) {
++&#9;f := newFixture(t)
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;table := f.mappings(t, groupsync.Mapping{Issuer: issuer, GroupID: &quot;team&quot;, TenantID: f.tA, MaxRole: access.RoleAdmin})
++&#9;e := f.engine(t, table, func() time.Time { return now }, 0)
++
++&#9;manualA := groupsync.Membership{TenantID: f.tA, UserID: f.alice, Role: access.RoleReader, Source: groupsync.SourceManual}
++&#9;manualB := groupsync.Membership{TenantID: f.tB, UserID: f.alice, Role: access.RoleOwner, Source: groupsync.SourceManual}
++&#9;for _, m := range []groupsync.Membership{manualA, manualB} {
++&#9;&#9;if err := f.store.SeedManual(m); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if _, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;team&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;resolved, ok := groupsync.ResolveMembership(f.list(t, f.alice), f.tA, f.alice, now)
++&#9;if !ok || resolved.Role != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;effective role before removal = %#v ok=%v, want synced admin&quot;, resolved, ok)
++&#9;}
++
++&#9;now = now.Add(time.Minute)
++&#9;if _, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;team-removed&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;memberships := f.list(t, f.alice)
++&#9;if len(memberships) != 2 {
++&#9;&#9;t.Fatalf(&quot;memberships after removal = %#v, want the two manual rows&quot;, memberships)
++&#9;}
++&#9;for _, m := range memberships {
++&#9;&#9;if m.Source != groupsync.SourceManual {
++&#9;&#9;&#9;t.Errorf(&quot;synced membership survived removal: %#v&quot;, m)
++&#9;&#9;}
++&#9;}
++&#9;resolved, ok = groupsync.ResolveMembership(memberships, f.tA, f.alice, now)
++&#9;if !ok || resolved.Role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;manual membership was changed: %#v ok=%v&quot;, resolved, ok)
++&#9;}
++&#9;resolvedB, ok := groupsync.ResolveMembership(memberships, f.tB, f.alice, now)
++&#9;if !ok || resolvedB.Role != access.RoleOwner {
++&#9;&#9;t.Fatalf(&quot;distinct manual membership was changed: %#v ok=%v&quot;, resolvedB, ok)
++&#9;}
++}
++
++func TestSyncedMembershipExpiresAndRenewalRestoresIt(t *testing.T) {
++&#9;f := newFixture(t)
++&#9;start := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;now := start
++&#9;table := f.mappings(t, groupsync.Mapping{Issuer: issuer, GroupID: &quot;team&quot;, TenantID: f.tA, MaxRole: access.RoleAdmin})
++&#9;e := f.engine(t, table, func() time.Time { return now }, groupsync.DefaultMaxValidity)
++&#9;if err := f.store.SeedManual(groupsync.Membership{
++&#9;&#9;TenantID: f.tA, UserID: f.alice, Role: access.RoleReader, Source: groupsync.SourceManual,
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;team&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;before := start.Add(groupsync.DefaultMaxValidity - time.Nanosecond)
++&#9;if got, ok := groupsync.ResolveMembership(f.list(t, f.alice), f.tA, f.alice, before); !ok || got.Role != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;before expiry = %#v ok=%v, want admin&quot;, got, ok)
++&#9;}
++&#9;atBoundary := start.Add(groupsync.DefaultMaxValidity)
++&#9;if got, ok := groupsync.ResolveMembership(f.list(t, f.alice), f.tA, f.alice, atBoundary); !ok || got.Role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;at expiry = %#v ok=%v, want manual reader after synced expiry&quot;, got, ok)
++&#9;}
++
++&#9;now = atBoundary.Add(time.Minute)
++&#9;if _, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;team&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if got, ok := groupsync.ResolveMembership(f.list(t, f.alice), f.tA, f.alice, now); !ok || got.Role != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;after renewal = %#v ok=%v, want renewed admin&quot;, got, ok)
++&#9;}
++
++&#9;if _, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;gone&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if got, ok := groupsync.ResolveMembership(f.list(t, f.alice), f.tA, f.alice, now); !ok || got.Role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;after revocation = %#v ok=%v, want manual reader&quot;, got, ok)
++&#9;}
++}
++
++func TestReconcileRefusesInvalidClaimsAndUnknownAccounts(t *testing.T) {
++&#9;f := newFixture(t)
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;table := f.mappings(t, groupsync.Mapping{Issuer: issuer, GroupID: &quot;team&quot;, TenantID: f.tA, MaxRole: access.RoleMember})
++&#9;e := f.engine(t, table, func() time.Time { return now }, 0)
++&#9;if _, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;team&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;before := f.list(t, f.alice)
++
++&#9;for name, claims := range map[string]groupsync.VerifiedClaims{
++&#9;&#9;&quot;blank issuer&quot;:  claimGroups(&quot; &quot;, &quot;alice&quot;, &quot;team&quot;),
++&#9;&#9;&quot;blank subject&quot;: claimGroups(issuer, &quot;\t&quot;, &quot;team&quot;),
++&#9;&#9;&quot;empty subject&quot;: claimGroups(issuer, &quot;&quot;, &quot;team&quot;),
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;_, err := e.Reconcile(context.Background(), claims)
++&#9;&#9;&#9;if !errors.Is(err, groupsync.ErrInvalidClaims) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;err = %v, want ErrInvalidClaims&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++&#9;after := f.list(t, f.alice)
++&#9;if len(after) != len(before) || after[0] != before[0] {
++&#9;&#9;t.Fatalf(&quot;invalid claims changed memberships: before=%#v after=%#v&quot;, before, after)
++&#9;}
++
++&#9;if _, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;nobody&quot;, &quot;team&quot;)); !errors.Is(err, groupsync.ErrAccountNotFound) {
++&#9;&#9;t.Fatalf(&quot;unknown account err = %v, want ErrAccountNotFound&quot;, err)
++&#9;}
++}
++
++type failingStore struct{ cause error }
++
++func (s failingStore) InTx(context.Context, func(groupsync.Tx) error) error { return s.cause }
++
++type retryOnceStore struct {
++&#9;delegate *groupsynctest.Memory
++&#9;attempts int
++}
++
++func (s *retryOnceStore) InTx(ctx context.Context, fn func(groupsync.Tx) error) error {
++&#9;s.attempts++
++&#9;if s.attempts == 1 {
++&#9;&#9;return groupsync.ErrRetry
++&#9;}
++&#9;return s.delegate.InTx(ctx, fn)
++}
++
++func TestReconcileCollapsesStoreOutagesAndRetriesConflicts(t *testing.T) {
++&#9;f := newFixture(t)
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;table := f.mappings(t, groupsync.Mapping{Issuer: issuer, GroupID: &quot;team&quot;, TenantID: f.tA, MaxRole: access.RoleMember})
++&#9;secret := errors.New(&quot;postgres password=hunter2&quot;)
++&#9;e, err := groupsync.NewEngine(failingStore{cause: secret}, table, groupsync.Options{Now: func() time.Time { return now }})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;_, err = e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;team&quot;))
++&#9;if !errors.Is(err, groupsync.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;outage err = %v, want ErrUnavailable&quot;, err)
++&#9;}
++&#9;if strings.Contains(err.Error(), &quot;hunter2&quot;) {
++&#9;&#9;t.Fatalf(&quot;outage leaked store cause: %v&quot;, err)
++&#9;}
++&#9;if !errors.Is(err, secret) {
++&#9;&#9;t.Errorf(&quot;outage lost the underlying cause: %v&quot;, err)
++&#9;}
++
++&#9;retry := &amp;retryOnceStore{delegate: f.store}
++&#9;e, err = groupsync.NewEngine(retry, table, groupsync.Options{Now: func() time.Time { return now }})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := e.Reconcile(context.Background(), claimGroups(issuer, &quot;alice&quot;, &quot;team&quot;)); err != nil {
++&#9;&#9;t.Fatalf(&quot;retryable conflict failed: %v&quot;, err)
++&#9;}
++&#9;if retry.attempts != 2 {
++&#9;&#9;t.Fatalf(&quot;attempts = %d, want 2&quot;, retry.attempts)
++&#9;}
++}
++
++func TestNewEngineValidation(t *testing.T) {
++&#9;f := newFixture(t)
++&#9;table := f.mappings(t)
++
++&#9;for name, tc := range map[string]struct {
++&#9;&#9;store groupsync.Store
++&#9;&#9;table *groupsync.MappingTable
++&#9;&#9;max   time.Duration
++&#9;}{
++&#9;&#9;&quot;nil store&quot;:       {nil, table, 0},
++&#9;&#9;&quot;nil mappings&quot;:    {f.store, nil, 0},
++&#9;&#9;&quot;negative expiry&quot;: {f.store, table, -time.Second},
++&#9;&#9;&quot;above ceiling&quot;:   {f.store, table, groupsync.MaxValidityCap + time.Second},
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;if _, err := groupsync.NewEngine(tc.store, tc.table, groupsync.Options{MaxValidity: tc.max}); err == nil {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;NewEngine accepted invalid configuration&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++&#9;if _, err := groupsync.NewEngine(f.store, table, groupsync.Options{MaxValidity: 5 * time.Minute}); err != nil {
++&#9;&#9;t.Fatalf(&quot;shorter validity refused: %v&quot;, err)
++&#9;}
++&#9;if groupsync.DefaultMaxValidity != groupsync.MaxValidityCap {
++&#9;&#9;t.Fatalf(&quot;DefaultMaxValidity=%s MaxValidityCap=%s&quot;, groupsync.DefaultMaxValidity, groupsync.MaxValidityCap)
++&#9;}
++}
++
++func TestVerifiedClaimsRedactIdentityData(t *testing.T) {
++&#9;claims := groupsync.VerifiedClaims{Issuer: &quot;https://idp.example/realm&quot;, Subject: &quot;alice-sub&quot;, Groups: []string{&quot;secret-group&quot;}}
++&#9;for _, rendered := range []string{claims.String(), claims.GoString(), strings.TrimSpace(strings.Join([]string{claims.String(), claims.GoString()}, &quot; &quot;))} {
++&#9;&#9;if strings.Contains(rendered, &quot;idp.example&quot;) || strings.Contains(rendered, &quot;alice-sub&quot;) || strings.Contains(rendered, &quot;secret-group&quot;) {
++&#9;&#9;&#9;t.Fatalf(&quot;claims leaked through %q&quot;, rendered)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/groupsynctest/contract.go#L27">gateway/internal/groupsync/groupsynctest/contract.go:27</a><details><summary>Source changes · +353 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/contract.go b/gateway/internal/groupsync/groupsynctest/contract.go
+new file mode 100644
+index 0000000..a07d62c
+--- /dev/null
++++ b/gateway/internal/groupsync/groupsynctest/contract.go
+@@ -0,0 +1,353 @@
++package groupsynctest
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Fixture is the store under test plus the deterministic writes a test needs
++// to prepare accounts, tenants and pre-existing manual memberships. A real
++// PostgreSQL adapter implements it with direct test SQL; it is not part of the
++// production Store interface.
++type Fixture interface {
++&#9;groupsync.Store
++&#9;SeedAccount(issuer, subject string, user access.UserID) error
++&#9;SeedTenant(id tenant.ID, kind access.TenantKind) error
++&#9;SeedManual(m groupsync.Membership) error
++}
++
++func uuid(n int) string { return fmt.Sprintf(&quot;00000000-0000-4000-8000-%012x&quot;, n) }
++
++func tid(t *testing.T, n int) tenant.ID {
++&#9;t.Helper()
++&#9;id, err := tenant.Parse(uuid(n))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++func uid(t *testing.T, n int) access.UserID {
++&#9;t.Helper()
++&#9;id, err := access.ParseUserID(uuid(n))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++func listMemberships(t *testing.T, store groupsync.Store, user access.UserID) []groupsync.Membership {
++&#9;t.Helper()
++&#9;var out []groupsync.Membership
++&#9;err := store.InTx(context.Background(), func(tx groupsync.Tx) error {
++&#9;&#9;var err error
++&#9;&#9;out, err = tx.ListMemberships(context.Background(), user)
++&#9;&#9;return err
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;ListMemberships: %v&quot;, err)
++&#9;}
++&#9;return out
++}
++
++func replace(store groupsync.Store, user access.UserID, grants []groupsync.Grant) error {
++&#9;return store.InTx(context.Background(), func(tx groupsync.Tx) error {
++&#9;&#9;return tx.ReplaceSyncedMemberships(context.Background(), user, grants)
++&#9;})
++}
++
++func resolve(store groupsync.Store, issuerName, subject string) (access.UserID, error) {
++&#9;var user access.UserID
++&#9;err := store.InTx(context.Background(), func(tx groupsync.Tx) error {
++&#9;&#9;var err error
++&#9;&#9;user, err = tx.ResolveUser(context.Background(), issuerName, subject)
++&#9;&#9;return err
++&#9;})
++&#9;return user, err
++}
++
++func findMembership(ms []groupsync.Membership, tenantID tenant.ID, source groupsync.Source) (groupsync.Membership, bool) {
++&#9;for _, m := range ms {
++&#9;&#9;if m.TenantID == tenantID &amp;&amp; m.Source == source {
++&#9;&#9;&#9;return m, true
++&#9;&#9;}
++&#9;}
++&#9;return groupsync.Membership{}, false
++}
++
++// RunStoreContract checks every behaviour the groupsync engine relies on. A
++// real store must pass it against the production schema before it is wired to
++// the engine. newFixture must return an empty store.
++func RunStoreContract(t *testing.T, newFixture func(t *testing.T) Fixture) {
++&#9;ctx := context.Background()
++&#9;expires := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
++&#9;issuerName := &quot;https://sso.example/realms/openhands&quot;
++
++&#9;t.Run(&quot;resolves accounts by exact issuer and subject pair&quot;, func(t *testing.T) {
++&#9;&#9;s := newFixture(t)
++&#9;&#9;alice, bob, carol := uid(t, 1), uid(t, 2), uid(t, 3)
++&#9;&#9;if err := s.SeedAccount(issuerName, &quot;sub-1&quot;, alice); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if err := s.SeedAccount(issuerName, &quot;sub-2&quot;, bob); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if err := s.SeedAccount(&quot;https://other.example/realm&quot;, &quot;sub-1&quot;, carol); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;for _, tc := range []struct {
++&#9;&#9;&#9;issuer, subject string
++&#9;&#9;&#9;want            access.UserID
++&#9;&#9;}{
++&#9;&#9;&#9;{issuerName, &quot;sub-1&quot;, alice},
++&#9;&#9;&#9;{issuerName, &quot;sub-2&quot;, bob},
++&#9;&#9;&#9;{&quot;https://other.example/realm&quot;, &quot;sub-1&quot;, carol},
++&#9;&#9;} {
++&#9;&#9;&#9;got, err := resolve(s, tc.issuer, tc.subject)
++&#9;&#9;&#9;if err != nil || got != tc.want {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;ResolveUser(%q,%q) = %s,%v want %s&quot;, tc.issuer, tc.subject, got, err, tc.want)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;for _, pair := range [][2]string{
++&#9;&#9;&#9;{issuerName, &quot;SUB-1&quot;},
++&#9;&#9;&#9;{issuerName, &quot;missing&quot;},
++&#9;&#9;&#9;{&quot;https://other.example/realm&quot;, &quot;sub-2&quot;},
++&#9;&#9;} {
++&#9;&#9;&#9;if _, err := resolve(s, pair[0], pair[1]); !errors.Is(err, groupsync.ErrAccountNotFound) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;ResolveUser(%q,%q) err = %v, want ErrAccountNotFound&quot;, pair[0], pair[1], err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;replaces synchronized set idempotently and preserves manual rows&quot;, func(t *testing.T) {
++&#9;&#9;s := newFixture(t)
++&#9;&#9;alice := uid(t, 1)
++&#9;&#9;tA, tB := tid(t, 10), tid(t, 11)
++&#9;&#9;if err := s.SeedAccount(issuerName, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;for _, id := range []tenant.ID{tA, tB} {
++&#9;&#9;&#9;if err := s.SeedTenant(id, access.KindGroup); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;manualA := groupsync.Membership{TenantID: tA, UserID: alice, Role: access.RoleReader, Source: groupsync.SourceManual}
++&#9;&#9;manualB := groupsync.Membership{TenantID: tB, UserID: alice, Role: access.RoleOwner, Source: groupsync.SourceManual}
++&#9;&#9;for _, m := range []groupsync.Membership{manualA, manualB} {
++&#9;&#9;&#9;if err := s.SeedManual(m); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++
++&#9;&#9;grantA := groupsync.Grant{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: expires}
++&#9;&#9;for i := 0; i &lt; 2; i++ {
++&#9;&#9;&#9;if err := replace(s, alice, []groupsync.Grant{grantA}); err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;replace #%d: %v&quot;, i, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;ms := listMemberships(t, s, alice)
++&#9;&#9;&#9;if len(ms) != 3 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;memberships after replace #%d = %#v, want 2 manual + 1 synced&quot;, i, ms)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;got, ok := findMembership(ms, tA, groupsync.SourceSynced)
++&#9;&#9;&#9;if !ok || got.Role != access.RoleAdmin || !got.ExpiresAt.Equal(expires) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;synced membership = %#v ok=%v&quot;, got, ok)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;got, ok = findMembership(ms, tA, groupsync.SourceManual)
++&#9;&#9;&#9;if !ok || got.Role != manualA.Role {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;manual same-tenant membership changed: %#v&quot;, got)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;got, ok = findMembership(ms, tB, groupsync.SourceManual)
++&#9;&#9;&#9;if !ok || got.Role != manualB.Role {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;manual other-tenant membership changed: %#v&quot;, got)
++&#9;&#9;&#9;}
++&#9;&#9;}
++
++&#9;&#9;grantB := groupsync.Grant{TenantID: tB, Role: access.RoleMember, ExpiresAt: expires.Add(time.Minute)}
++&#9;&#9;if err := replace(s, alice, []groupsync.Grant{grantB}); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;ms := listMemberships(t, s, alice)
++&#9;&#9;if len(ms) != 3 {
++&#9;&#9;&#9;t.Fatalf(&quot;after replacement = %#v, want 2 manual + 1 synced&quot;, ms)
++&#9;&#9;}
++&#9;&#9;if _, ok := findMembership(ms, tA, groupsync.SourceSynced); ok {
++&#9;&#9;&#9;t.Fatalf(&quot;obsolete synced membership was not revoked: %#v&quot;, ms)
++&#9;&#9;}
++&#9;&#9;if got, ok := findMembership(ms, tB, groupsync.SourceSynced); !ok || got.Role != access.RoleMember {
++&#9;&#9;&#9;t.Fatalf(&quot;new synced membership = %#v ok=%v&quot;, got, ok)
++&#9;&#9;}
++&#9;&#9;if _, ok := findMembership(ms, tB, groupsync.SourceManual); !ok {
++&#9;&#9;&#9;t.Fatalf(&quot;manual other-tenant membership disappeared: %#v&quot;, ms)
++&#9;&#9;}
++
++&#9;&#9;if err := replace(s, alice, nil); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;ms = listMemberships(t, s, alice)
++&#9;&#9;if len(ms) != 2 {
++&#9;&#9;&#9;t.Fatalf(&quot;after empty replace = %#v, want 2 manual rows&quot;, ms)
++&#9;&#9;}
++&#9;&#9;for _, m := range ms {
++&#9;&#9;&#9;if m.Source != groupsync.SourceManual {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;empty replace left a synced row: %#v&quot;, m)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;rejects invalid targets and grants atomically&quot;, func(t *testing.T) {
++&#9;&#9;s := newFixture(t)
++&#9;&#9;alice := uid(t, 1)
++&#9;&#9;tA, tB, personal := tid(t, 10), tid(t, 11), tid(t, 12)
++&#9;&#9;if err := s.SeedAccount(issuerName, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if err := s.SeedTenant(tA, access.KindGroup); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if err := s.SeedTenant(tB, access.KindGroup); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if err := s.SeedTenant(personal, access.KindPersonal); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;validA := groupsync.Grant{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: expires}
++&#9;&#9;validB := groupsync.Grant{TenantID: tB, Role: access.RoleMember, ExpiresAt: expires}
++&#9;&#9;if err := replace(s, alice, []groupsync.Grant{validA}); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;baseline := listMemberships(t, s, alice)
++
++&#9;&#9;cases := []struct {
++&#9;&#9;&#9;name   string
++&#9;&#9;&#9;grants []groupsync.Grant
++&#9;&#9;&#9;want   error
++&#9;&#9;}{
++&#9;&#9;&#9;{&quot;personal target&quot;, []groupsync.Grant{validB, {TenantID: personal, Role: access.RoleReader, ExpiresAt: expires}}, groupsync.ErrInvalidTarget},
++&#9;&#9;&#9;{&quot;unknown target&quot;, []groupsync.Grant{validB, {TenantID: tid(t, 99), Role: access.RoleReader, ExpiresAt: expires}}, groupsync.ErrInvalidTarget},
++&#9;&#9;&#9;{&quot;owner role&quot;, []groupsync.Grant{validB, {TenantID: tid(t, 10), Role: access.RoleOwner, ExpiresAt: expires}}, groupsync.ErrInvalidGrant},
++&#9;&#9;&#9;{&quot;unknown role&quot;, []groupsync.Grant{validB, {TenantID: tid(t, 10), Role: access.Role(&quot;superuser&quot;), ExpiresAt: expires}}, groupsync.ErrInvalidGrant},
++&#9;&#9;&#9;{&quot;zero expiry&quot;, []groupsync.Grant{validB, {TenantID: tid(t, 10), Role: access.RoleReader}}, groupsync.ErrInvalidGrant},
++&#9;&#9;&#9;{&quot;duplicate tenant&quot;, []groupsync.Grant{validB, {TenantID: tid(t, 11), Role: access.RoleAdmin, ExpiresAt: expires}}, groupsync.ErrInvalidGrant},
++&#9;&#9;}
++&#9;&#9;for _, tc := range cases {
++&#9;&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;&#9;err := replace(s, alice, tc.grants)
++&#9;&#9;&#9;&#9;if !errors.Is(err, tc.want) {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;err = %v, want %v&quot;, err, tc.want)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;after := listMemberships(t, s, alice)
++&#9;&#9;&#9;&#9;if len(after) != len(baseline) {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;failed replace changed memberships: %#v&quot;, after)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;got, ok := findMembership(after, tA, groupsync.SourceSynced)
++&#9;&#9;&#9;&#9;if !ok || got.Role != validA.Role {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;failed replace damaged previous grant: %#v&quot;, after)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;})
++&#9;&#9;}
++&#9;&#9;if err := replace(s, uid(t, 404), []groupsync.Grant{validA}); !errors.Is(err, groupsync.ErrAccountNotFound) {
++&#9;&#9;&#9;t.Fatalf(&quot;unknown user err = %v, want ErrAccountNotFound&quot;, err)
++&#9;&#9;}
++&#9;&#9;if _, err := func() ([]groupsync.Membership, error) {
++&#9;&#9;&#9;var out []groupsync.Membership
++&#9;&#9;&#9;err := s.InTx(ctx, func(tx groupsync.Tx) error {
++&#9;&#9;&#9;&#9;var err error
++&#9;&#9;&#9;&#9;out, err = tx.ListMemberships(ctx, uid(t, 404))
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;})
++&#9;&#9;&#9;return out, err
++&#9;&#9;}(); !errors.Is(err, groupsync.ErrAccountNotFound) {
++&#9;&#9;&#9;t.Fatalf(&quot;ListMemberships unknown user err = %v, want ErrAccountNotFound&quot;, err)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;rolls back every write when the transaction fails&quot;, func(t *testing.T) {
++&#9;&#9;s := newFixture(t)
++&#9;&#9;alice := uid(t, 1)
++&#9;&#9;tA := tid(t, 10)
++&#9;&#9;if err := s.SeedAccount(issuerName, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if err := s.SeedTenant(tA, access.KindGroup); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;boom := errors.New(&quot;boom&quot;)
++&#9;&#9;err := s.InTx(ctx, func(tx groupsync.Tx) error {
++&#9;&#9;&#9;if err := tx.ReplaceSyncedMemberships(ctx, alice, []groupsync.Grant{{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: expires}}); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return boom
++&#9;&#9;})
++&#9;&#9;if !errors.Is(err, boom) {
++&#9;&#9;&#9;t.Fatalf(&quot;InTx err = %v, want boom&quot;, err)
++&#9;&#9;}
++&#9;&#9;if ms := listMemberships(t, s, alice); len(ms) != 0 {
++&#9;&#9;&#9;t.Fatalf(&quot;failed transaction left rows: %#v&quot;, ms)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;serializes concurrent replacements without duplicates&quot;, func(t *testing.T) {
++&#9;&#9;s := newFixture(t)
++&#9;&#9;alice := uid(t, 1)
++&#9;&#9;tA, tB := tid(t, 10), tid(t, 11)
++&#9;&#9;if err := s.SeedAccount(issuerName, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;for _, id := range []tenant.ID{tA, tB} {
++&#9;&#9;&#9;if err := s.SeedTenant(id, access.KindGroup); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if err := s.SeedManual(groupsync.Membership{TenantID: tA, UserID: alice, Role: access.RoleReader, Source: groupsync.SourceManual}); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;grants := []groupsync.Grant{
++&#9;&#9;&#9;{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: expires},
++&#9;&#9;&#9;{TenantID: tB, Role: access.RoleMember, ExpiresAt: expires},
++&#9;&#9;}
++&#9;&#9;var wg sync.WaitGroup
++&#9;&#9;errs := make(chan error, len(grants))
++&#9;&#9;for _, g := range grants {
++&#9;&#9;&#9;g := g
++&#9;&#9;&#9;wg.Add(1)
++&#9;&#9;&#9;go func() {
++&#9;&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;&#9;errs &lt;- replace(s, alice, []groupsync.Grant{g})
++&#9;&#9;&#9;}()
++&#9;&#9;}
++&#9;&#9;wg.Wait()
++&#9;&#9;close(errs)
++&#9;&#9;for err := range errs {
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;concurrent replace: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;ms := listMemberships(t, s, alice)
++&#9;&#9;if len(ms) != 2 {
++&#9;&#9;&#9;t.Fatalf(&quot;concurrent result = %#v, want 1 manual + 1 synced&quot;, ms)
++&#9;&#9;}
++&#9;&#9;synced := 0
++&#9;&#9;for _, m := range ms {
++&#9;&#9;&#9;if m.Source == groupsync.SourceSynced {
++&#9;&#9;&#9;&#9;synced++
++&#9;&#9;&#9;&#9;if (m.TenantID != tA || m.Role != access.RoleAdmin) &amp;&amp; (m.TenantID != tB || m.Role != access.RoleMember) {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;concurrent synced row malformed: %#v&quot;, m)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if synced != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;synced rows = %d, want 1 in %#v&quot;, synced, ms)
++&#9;&#9;}
++&#9;&#9;if _, ok := findMembership(ms, tA, groupsync.SourceManual); !ok {
++&#9;&#9;&#9;t.Fatalf(&quot;manual membership lost under concurrency: %#v&quot;, ms)
++&#9;&#9;}
++&#9;})
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/groupsynctest/memory.go#L33">gateway/internal/groupsync/groupsynctest/memory.go:33</a><details><summary>Source changes · +252 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/memory.go b/gateway/internal/groupsync/groupsynctest/memory.go
+new file mode 100644
+index 0000000..d01fce7
+--- /dev/null
++++ b/gateway/internal/groupsync/groupsynctest/memory.go
+@@ -0,0 +1,252 @@
++// Package groupsynctest provides the in-memory Store used by groupsync tests
++// and the conformance suite any real Store must pass.
++package groupsynctest
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;sync&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++type accountKey struct {
++&#9;issuer  string
++&#9;subject string
++}
++
++type membershipKey struct {
++&#9;tenantID string
++&#9;userID   string
++&#9;source   groupsync.Source
++}
++
++type state struct {
++&#9;accounts    map[accountKey]access.UserID
++&#9;tenants     map[string]access.TenantKind
++&#9;memberships map[membershipKey]groupsync.Membership
++}
++
++func newState() *state {
++&#9;return &amp;state{
++&#9;&#9;accounts:    make(map[accountKey]access.UserID),
++&#9;&#9;tenants:     make(map[string]access.TenantKind),
++&#9;&#9;memberships: make(map[membershipKey]groupsync.Membership),
++&#9;}
++}
++
++func (s *state) clone() *state {
++&#9;c := newState()
++&#9;for k, v := range s.accounts {
++&#9;&#9;c.accounts[k] = v
++&#9;}
++&#9;for k, v := range s.tenants {
++&#9;&#9;c.tenants[k] = v
++&#9;}
++&#9;for k, v := range s.memberships {
++&#9;&#9;c.memberships[k] = v
++&#9;}
++&#9;return c
++}
++
++func (s *state) hasUser(userID access.UserID) bool {
++&#9;if _, err := access.ParseUserID(userID.String()); err != nil {
++&#9;&#9;return false
++&#9;}
++&#9;for _, u := range s.accounts {
++&#9;&#9;if u == userID {
++&#9;&#9;&#9;return true
++&#9;&#9;}
++&#9;}
++&#9;return false
++}
++
++// Memory is a Store whose transactions are serialized and atomic: a failed
++// InTx leaves no trace. It models manual and synchronized rows separately, as
++// a real adapter must.
++type Memory struct {
++&#9;mu   sync.Mutex
++&#9;data *state
++}
++
++// NewMemory returns an empty serializable in-memory store.
++func NewMemory() *Memory {
++&#9;return &amp;Memory{data: newState()}
++}
++
++// InTx implements groupsync.Store.
++func (m *Memory) InTx(ctx context.Context, fn func(groupsync.Tx) error) error {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;m.mu.Lock()
++&#9;defer m.mu.Unlock()
++&#9;work := m.data.clone()
++&#9;if err := fn(&amp;memTx{s: work}); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;m.data = work
++&#9;return nil
++}
++
++// SeedAccount registers an account keyed by the exact issuer and subject pair.
++func (m *Memory) SeedAccount(issuer, subject string, user access.UserID) error {
++&#9;if issuer == &quot;&quot; || subject == &quot;&quot; {
++&#9;&#9;return errors.New(&quot;groupsynctest: empty issuer or subject&quot;)
++&#9;}
++&#9;if _, err := access.ParseUserID(user.String()); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;m.mu.Lock()
++&#9;defer m.mu.Unlock()
++&#9;k := accountKey{issuer: issuer, subject: subject}
++&#9;if _, exists := m.data.accounts[k]; exists {
++&#9;&#9;return errors.New(&quot;groupsynctest: account pair already exists&quot;)
++&#9;}
++&#9;for _, existing := range m.data.accounts {
++&#9;&#9;if existing == user {
++&#9;&#9;&#9;return errors.New(&quot;groupsynctest: user already has an external reference&quot;)
++&#9;&#9;}
++&#9;}
++&#9;m.data.accounts[k] = user
++&#9;return nil
++}
++
++// SeedTenant registers a group or personal tenant.
++func (m *Memory) SeedTenant(id tenant.ID, kind access.TenantKind) error {
++&#9;if _, err := tenant.Parse(id.String()); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if kind != access.KindGroup &amp;&amp; kind != access.KindPersonal {
++&#9;&#9;return errors.New(&quot;groupsynctest: unknown tenant kind&quot;)
++&#9;}
++&#9;m.mu.Lock()
++&#9;defer m.mu.Unlock()
++&#9;if _, exists := m.data.tenants[id.String()]; exists {
++&#9;&#9;return errors.New(&quot;groupsynctest: tenant already exists&quot;)
++&#9;}
++&#9;m.data.tenants[id.String()] = kind
++&#9;return nil
++}
++
++// SeedManual adds a pre-existing manual membership.
++func (m *Memory) SeedManual(in groupsync.Membership) error {
++&#9;if in.Source != groupsync.SourceManual {
++&#9;&#9;return errors.New(&quot;groupsynctest: SeedManual requires source manual&quot;)
++&#9;}
++&#9;if !validManualRole(in.Role) {
++&#9;&#9;return errors.New(&quot;groupsynctest: unknown manual role&quot;)
++&#9;}
++&#9;if _, err := tenant.Parse(in.TenantID.String()); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if _, err := access.ParseUserID(in.UserID.String()); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;m.mu.Lock()
++&#9;defer m.mu.Unlock()
++&#9;if _, ok := m.data.tenants[in.TenantID.String()]; !ok {
++&#9;&#9;return errors.New(&quot;groupsynctest: tenant does not exist&quot;)
++&#9;}
++&#9;if !m.data.hasUser(in.UserID) {
++&#9;&#9;return errors.New(&quot;groupsynctest: user does not exist&quot;)
++&#9;}
++&#9;k := membershipKey{tenantID: in.TenantID.String(), userID: in.UserID.String(), source: groupsync.SourceManual}
++&#9;if _, exists := m.data.memberships[k]; exists {
++&#9;&#9;return errors.New(&quot;groupsynctest: manual membership already exists&quot;)
++&#9;}
++&#9;in.Source = groupsync.SourceManual
++&#9;in.ExpiresAt = in.ExpiresAt.UTC()
++&#9;m.data.memberships[k] = in
++&#9;return nil
++}
++
++func validManualRole(r access.Role) bool {
++&#9;switch r {
++&#9;case access.RoleOwner, access.RoleAdmin, access.RoleMember, access.RoleReader:
++&#9;&#9;return true
++&#9;}
++&#9;return false
++}
++
++type memTx struct {
++&#9;s *state
++}
++
++func (t *memTx) ResolveUser(ctx context.Context, issuer, subject string) (access.UserID, error) {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return access.UserID{}, err
++&#9;}
++&#9;user, ok := t.s.accounts[accountKey{issuer: issuer, subject: subject}]
++&#9;if !ok {
++&#9;&#9;return access.UserID{}, groupsync.ErrAccountNotFound
++&#9;}
++&#9;return user, nil
++}
++
++func (t *memTx) ReplaceSyncedMemberships(ctx context.Context, userID access.UserID, grants []groupsync.Grant) error {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if !t.s.hasUser(userID) {
++&#9;&#9;return groupsync.ErrAccountNotFound
++&#9;}
++&#9;desired := make(map[string]groupsync.Grant, len(grants))
++&#9;for _, g := range grants {
++&#9;&#9;if err := groupsync.ValidateGrant(g); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;key := g.TenantID.String()
++&#9;&#9;if _, duplicate := desired[key]; duplicate {
++&#9;&#9;&#9;return groupsync.ErrInvalidGrant
++&#9;&#9;}
++&#9;&#9;kind, ok := t.s.tenants[key]
++&#9;&#9;if !ok || kind != access.KindGroup {
++&#9;&#9;&#9;return groupsync.ErrInvalidTarget
++&#9;&#9;}
++&#9;&#9;desired[key] = g
++&#9;}
++
++&#9;for k := range t.s.memberships {
++&#9;&#9;if k.userID == userID.String() &amp;&amp; k.source == groupsync.SourceSynced {
++&#9;&#9;&#9;delete(t.s.memberships, k)
++&#9;&#9;}
++&#9;}
++&#9;for key, g := range desired {
++&#9;&#9;k := membershipKey{tenantID: key, userID: userID.String(), source: groupsync.SourceSynced}
++&#9;&#9;t.s.memberships[k] = groupsync.Membership{
++&#9;&#9;&#9;TenantID:  g.TenantID,
++&#9;&#9;&#9;UserID:    userID,
++&#9;&#9;&#9;Role:      g.Role,
++&#9;&#9;&#9;Source:    groupsync.SourceSynced,
++&#9;&#9;&#9;ExpiresAt: g.ExpiresAt.UTC(),
++&#9;&#9;}
++&#9;}
++&#9;return nil
++}
++
++func (t *memTx) ListMemberships(ctx context.Context, userID access.UserID) ([]groupsync.Membership, error) {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;if !t.s.hasUser(userID) {
++&#9;&#9;return nil, groupsync.ErrAccountNotFound
++&#9;}
++&#9;out := make([]groupsync.Membership, 0)
++&#9;for k, m := range t.s.memberships {
++&#9;&#9;if k.userID == userID.String() {
++&#9;&#9;&#9;out = append(out, m)
++&#9;&#9;}
++&#9;}
++&#9;sort.Slice(out, func(i, j int) bool {
++&#9;&#9;ti, tj := out[i].TenantID.String(), out[j].TenantID.String()
++&#9;&#9;if ti != tj {
++&#9;&#9;&#9;return ti &lt; tj
++&#9;&#9;}
++&#9;&#9;return out[i].Source &lt; out[j].Source
++&#9;})
++&#9;return out, nil
++}</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/groupsynctest/memory_test.go#L9">gateway/internal/groupsync/groupsynctest/memory_test.go:9</a><details><summary>Source changes · +13 −0</summary><pre>diff --git a/gateway/internal/groupsync/groupsynctest/memory_test.go b/gateway/internal/groupsync/groupsynctest/memory_test.go
+new file mode 100644
+index 0000000..d058509
+--- /dev/null
++++ b/gateway/internal/groupsync/groupsynctest/memory_test.go
+@@ -0,0 +1,13 @@
++package groupsynctest_test
++
++import (
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync/groupsynctest&quot;
++)
++
++func TestMemoryStoreContract(t *testing.T) {
++&#9;groupsynctest.RunStoreContract(t, func(t *testing.T) groupsynctest.Fixture {
++&#9;&#9;return groupsynctest.NewMemory()
++&#9;})
++}</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/mapping.go#L36">gateway/internal/groupsync/mapping.go:36</a><details><summary>Source changes · +93 −0</summary><pre>diff --git a/gateway/internal/groupsync/mapping.go b/gateway/internal/groupsync/mapping.go
+new file mode 100644
+index 0000000..cb44a77
+--- /dev/null
++++ b/gateway/internal/groupsync/mapping.go
+@@ -0,0 +1,93 @@
++package groupsync
++
++import (
++&#9;&quot;fmt&quot;
++&#9;&quot;sort&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Mapping authorizes one exact OIDC group identifier from one exact issuer to
++// one group tenant, with a maximum role. The zero role and RoleOwner are
++// refused: synchronization can never create or grant ownership.
++type Mapping struct {
++&#9;Issuer   string
++&#9;GroupID  string
++&#9;TenantID tenant.ID
++&#9;MaxRole  access.Role
++}
++
++type mappingKey struct {
++&#9;issuer  string
++&#9;groupID string
++}
++
++// MappingTable is an immutable exact-match table keyed by (issuer, group id).
++// Unknown issuers and unknown groups map to nothing; there are no wildcards,
++// prefixes or fallback entries.
++type MappingTable struct {
++&#9;entries map[mappingKey]Mapping
++}
++
++// NewMappingTable validates and copies explicit mappings. It refuses owner
++// ceilings, unknown roles, malformed keys or tenants and duplicate keys so
++// that a typo stops the gateway instead of widening access.
++func NewMappingTable(entries ...Mapping) (*MappingTable, error) {
++&#9;table := &amp;MappingTable{entries: make(map[mappingKey]Mapping, len(entries))}
++&#9;for i, m := range entries {
++&#9;&#9;if err := validExactKey(m.Issuer, maxIssuerLen); err != nil {
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;%w: entry %d issuer %s&quot;, ErrInvalidMapping, i, err)
++&#9;&#9;}
++&#9;&#9;if err := validExactKey(m.GroupID, maxGroupIDLen); err != nil {
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;%w: entry %d group %s&quot;, ErrInvalidMapping, i, err)
++&#9;&#9;}
++&#9;&#9;if _, err := tenant.Parse(m.TenantID.String()); err != nil {
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;%w: entry %d tenant is not a canonical UUID&quot;, ErrInvalidMapping, i)
++&#9;&#9;}
++&#9;&#9;if !CanSyncRole(m.MaxRole) {
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;%w: entry %d max role is not allowed for synchronization&quot;, ErrInvalidMapping, i)
++&#9;&#9;}
++&#9;&#9;k := mappingKey{issuer: m.Issuer, groupID: m.GroupID}
++&#9;&#9;if _, duplicate := table.entries[k]; duplicate {
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;%w: duplicate issuer and group entry&quot;, ErrInvalidMapping)
++&#9;&#9;}
++&#9;&#9;table.entries[k] = m
++&#9;}
++&#9;return table, nil
++}
++
++// Lookup returns the mapping for an exact issuer and group identifier.
++func (t *MappingTable) Lookup(issuer, groupID string) (Mapping, bool) {
++&#9;if t == nil {
++&#9;&#9;return Mapping{}, false
++&#9;}
++&#9;m, ok := t.entries[mappingKey{issuer: issuer, groupID: groupID}]
++&#9;return m, ok
++}
++
++// Len returns the number of explicit mappings.
++func (t *MappingTable) Len() int {
++&#9;if t == nil {
++&#9;&#9;return 0
++&#9;}
++&#9;return len(t.entries)
++}
++
++// Entries returns a deterministic copy sorted by issuer then group id.
++func (t *MappingTable) Entries() []Mapping {
++&#9;if t == nil || len(t.entries) == 0 {
++&#9;&#9;return nil
++&#9;}
++&#9;out := make([]Mapping, 0, len(t.entries))
++&#9;for _, m := range t.entries {
++&#9;&#9;out = append(out, m)
++&#9;}
++&#9;sort.Slice(out, func(i, j int) bool {
++&#9;&#9;if out[i].Issuer != out[j].Issuer {
++&#9;&#9;&#9;return out[i].Issuer &lt; out[j].Issuer
++&#9;&#9;}
++&#9;&#9;return out[i].GroupID &lt; out[j].GroupID
++&#9;})
++&#9;return out
++}</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/mapping_test.go#L12">gateway/internal/groupsync/mapping_test.go:12</a><details><summary>Source changes · +81 −0</summary><pre>diff --git a/gateway/internal/groupsync/mapping_test.go b/gateway/internal/groupsync/mapping_test.go
+new file mode 100644
+index 0000000..a0083fa
+--- /dev/null
++++ b/gateway/internal/groupsync/mapping_test.go
+@@ -0,0 +1,81 @@
++package groupsync_test
++
++import (
++&#9;&quot;errors&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++func TestMappingTableMatchesExactIssuerAndGroupAndRejectsOwner(t *testing.T) {
++&#9;tA := mustTenant(t, tenantAID)
++&#9;valid := groupsync.Mapping{Issuer: issuer, GroupID: &quot;/platform/admins&quot;, TenantID: tA, MaxRole: access.RoleAdmin}
++&#9;table, err := groupsync.NewMappingTable(valid)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if table.Len() != 1 {
++&#9;&#9;t.Fatalf(&quot;len = %d, want 1&quot;, table.Len())
++&#9;}
++&#9;got, ok := table.Lookup(issuer, &quot;/platform/admins&quot;)
++&#9;if !ok || got != valid {
++&#9;&#9;t.Fatalf(&quot;Lookup exact = %#v ok=%v, want %#v&quot;, got, ok, valid)
++&#9;}
++&#9;for _, tc := range []struct{ issuer, group string }{
++&#9;&#9;{otherIssuer, &quot;/platform/admins&quot;},
++&#9;&#9;{issuer, &quot;/platform/admin&quot;},
++&#9;&#9;{issuer, &quot;/platform/admins &quot;},
++&#9;&#9;{issuer, &quot; /platform/admins&quot;},
++&#9;&#9;{issuer, &quot;/Platform/admins&quot;},
++&#9;} {
++&#9;&#9;if _, ok := table.Lookup(tc.issuer, tc.group); ok {
++&#9;&#9;&#9;t.Errorf(&quot;Lookup(%q, %q) matched, want exact match only&quot;, tc.issuer, tc.group)
++&#9;&#9;}
++&#9;}
++
++&#9;for name, entry := range map[string]groupsync.Mapping{
++&#9;&#9;&quot;owner ceiling&quot;: {
++&#9;&#9;&#9;Issuer: issuer, GroupID: &quot;/platform/owners&quot;, TenantID: tA, MaxRole: access.RoleOwner,
++&#9;&#9;},
++&#9;&#9;&quot;unknown role&quot;: {
++&#9;&#9;&#9;Issuer: issuer, GroupID: &quot;/platform/unknown&quot;, TenantID: tA, MaxRole: access.Role(&quot;superuser&quot;),
++&#9;&#9;},
++&#9;&#9;&quot;empty role&quot;: {
++&#9;&#9;&#9;Issuer: issuer, GroupID: &quot;/platform/empty&quot;, TenantID: tA, MaxRole: &quot;&quot;,
++&#9;&#9;},
++&#9;&#9;&quot;blank issuer&quot;: {
++&#9;&#9;&#9;Issuer: &quot;  &quot;, GroupID: &quot;/platform/admins&quot;, TenantID: tA, MaxRole: access.RoleMember,
++&#9;&#9;},
++&#9;&#9;&quot;blank group&quot;: {
++&#9;&#9;&#9;Issuer: issuer, GroupID: &quot; &quot;, TenantID: tA, MaxRole: access.RoleMember,
++&#9;&#9;},
++&#9;&#9;&quot;zero tenant&quot;: {
++&#9;&#9;&#9;Issuer: issuer, GroupID: &quot;/platform/zero&quot;, TenantID: tenant.ID{}, MaxRole: access.RoleMember,
++&#9;&#9;},
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;if _, err := groupsync.NewMappingTable(entry); !errors.Is(err, groupsync.ErrInvalidMapping) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;err = %v, want ErrInvalidMapping&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;if _, err := groupsync.NewMappingTable(valid, valid); !errors.Is(err, groupsync.ErrInvalidMapping) {
++&#9;&#9;t.Fatalf(&quot;duplicate mapping err = %v, want ErrInvalidMapping&quot;, err)
++&#9;}
++}
++
++func TestCanSyncRoleExcludesOwner(t *testing.T) {
++&#9;for _, role := range []access.Role{access.RoleAdmin, access.RoleMember, access.RoleReader} {
++&#9;&#9;if !groupsync.CanSyncRole(role) {
++&#9;&#9;&#9;t.Errorf(&quot;CanSyncRole(%q) = false, want true&quot;, role)
++&#9;&#9;}
++&#9;}
++&#9;for _, role := range []access.Role{access.RoleOwner, &quot;&quot;, &quot;superuser&quot;} {
++&#9;&#9;if groupsync.CanSyncRole(role) {
++&#9;&#9;&#9;t.Errorf(&quot;CanSyncRole(%q) = true, want false&quot;, role)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/membership.go#L25">gateway/internal/groupsync/membership.go:25</a><details><summary>Source changes · +132 −0</summary><pre>diff --git a/gateway/internal/groupsync/membership.go b/gateway/internal/groupsync/membership.go
+new file mode 100644
+index 0000000..f45bbab
+--- /dev/null
++++ b/gateway/internal/groupsync/membership.go
+@@ -0,0 +1,132 @@
++package groupsync
++
++import (
++&#9;&quot;fmt&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Source distinguishes how a membership was created. Manual memberships are
++// managed by administrators (#10) and never expire; synchronized memberships
++// are derived from verified groups, always expire and never carry owner.
++type Source string
++
++const (
++&#9;// SourceManual is a membership created outside group synchronization.
++&#9;SourceManual Source = &quot;manual&quot;
++&#9;// SourceSynced is a membership reconciled from verified group claims.
++&#9;SourceSynced Source = &quot;synced&quot;
++)
++
++// CanSyncRole reports whether synchronization may grant or renew a role.
++// Owner is deliberately excluded: ownership is only transferred manually.
++func CanSyncRole(r access.Role) bool {
++&#9;switch r {
++&#9;case access.RoleAdmin, access.RoleMember, access.RoleReader:
++&#9;&#9;return true
++&#9;}
++&#9;return false
++}
++
++func validRole(r access.Role) bool {
++&#9;switch r {
++&#9;case access.RoleOwner, access.RoleAdmin, access.RoleMember, access.RoleReader:
++&#9;&#9;return true
++&#9;}
++&#9;return false
++}
++
++func roleRank(r access.Role) int {
++&#9;switch r {
++&#9;case access.RoleOwner:
++&#9;&#9;return 4
++&#9;case access.RoleAdmin:
++&#9;&#9;return 3
++&#9;case access.RoleMember:
++&#9;&#9;return 2
++&#9;case access.RoleReader:
++&#9;&#9;return 1
++&#9;}
++&#9;return 0
++}
++
++// Grant is one desired synchronized membership computed by the engine. The
++// storage replaces the user&#x27;s synchronized set with the grants atomically;
++// manual memberships stay untouched.
++type Grant struct {
++&#9;TenantID  tenant.ID
++&#9;Role      access.Role
++&#9;ExpiresAt time.Time
++}
++
++// ValidateGrant checks the invariants every storage adapter must enforce:
++// a canonical tenant, a non-owner sync role and a non-zero expiry. It wraps
++// ErrInvalidGrant on failure.
++func ValidateGrant(g Grant) error {
++&#9;if _, err := tenant.Parse(g.TenantID.String()); err != nil {
++&#9;&#9;return fmt.Errorf(&quot;%w: tenant is not a canonical UUID&quot;, ErrInvalidGrant)
++&#9;}
++&#9;if !CanSyncRole(g.Role) {
++&#9;&#9;return fmt.Errorf(&quot;%w: role is not allowed for synchronization&quot;, ErrInvalidGrant)
++&#9;}
++&#9;if g.ExpiresAt.IsZero() {
++&#9;&#9;return fmt.Errorf(&quot;%w: expiry is required&quot;, ErrInvalidGrant)
++&#9;}
++&#9;return nil
++}
++
++// Membership is a stored row, manual or synchronized. ExpiresAt is meaningful
++// only for SourceSynced; a manual membership is persistent.
++type Membership struct {
++&#9;TenantID  tenant.ID
++&#9;UserID    access.UserID
++&#9;Role      access.Role
++&#9;Source    Source
++&#9;ExpiresAt time.Time
++}
++
++// ActiveAt reports whether this row grants access at now. Fail closed:
++// malformed identifiers, unknown sources or roles, and a synchronized row with
++// owner role or no future expiry are inactive. The expiry boundary is strict:
++// a synchronized membership is inactive at now == ExpiresAt.
++func (m Membership) ActiveAt(now time.Time) bool {
++&#9;if _, err := tenant.Parse(m.TenantID.String()); err != nil {
++&#9;&#9;return false
++&#9;}
++&#9;if _, err := access.ParseUserID(m.UserID.String()); err != nil {
++&#9;&#9;return false
++&#9;}
++&#9;switch m.Source {
++&#9;case SourceManual:
++&#9;&#9;return validRole(m.Role)
++&#9;case SourceSynced:
++&#9;&#9;return CanSyncRole(m.Role) &amp;&amp; !m.ExpiresAt.IsZero() &amp;&amp; now.Before(m.ExpiresAt)
++&#9;default:
++&#9;&#9;return false
++&#9;}
++}
++
++// ResolveMembership builds the single access.Membership the decision core (#9)
++// consumes for a tenant and user at now. Only active rows matching both
++// tenant and user count; the strongest role wins. Expired synchronized rows
++// and any synchronized owner row are ignored, so manual memberships remain
++// effective after a synchronized grant expires or is revoked.
++func ResolveMembership(memberships []Membership, tenantID tenant.ID, userID access.UserID, now time.Time) (access.Membership, bool) {
++&#9;var best access.Membership
++&#9;bestRank := 0
++&#9;found := false
++&#9;for _, m := range memberships {
++&#9;&#9;if m.TenantID != tenantID || m.UserID != userID || !m.ActiveAt(now) {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;rank := roleRank(m.Role)
++&#9;&#9;if rank &gt; bestRank {
++&#9;&#9;&#9;best = access.Membership{TenantID: m.TenantID, UserID: m.UserID, Role: m.Role}
++&#9;&#9;&#9;bestRank = rank
++&#9;&#9;&#9;found = true
++&#9;&#9;}
++&#9;}
++&#9;return best, found
++}</pre></details></section>
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/membership_test.go#L11">gateway/internal/groupsync/membership_test.go:11</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/internal/groupsync/membership_test.go b/gateway/internal/groupsync/membership_test.go
+new file mode 100644
+index 0000000..d4841bc
+--- /dev/null
++++ b/gateway/internal/groupsync/membership_test.go
+@@ -0,0 +1,77 @@
++package groupsync_test
++
++import (
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++)
++
++func TestMembershipActiveAtHonoursSourceRoleAndExpiry(t *testing.T) {
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;tA := mustTenant(t, tenantAID)
++&#9;alice := mustUser(t, aliceID)
++
++&#9;manual := groupsync.Membership{TenantID: tA, UserID: alice, Role: access.RoleOwner, Source: groupsync.SourceManual}
++&#9;if !manual.ActiveAt(now.Add(100 * 365 * 24 * time.Hour)) {
++&#9;&#9;t.Error(&quot;manual membership must not expire&quot;)
++&#9;}
++&#9;if (groupsync.Membership{TenantID: tA, UserID: alice, Role: access.RoleReader, Source: groupsync.Source(&quot;other&quot;)}).ActiveAt(now) {
++&#9;&#9;t.Error(&quot;unknown source must be inactive&quot;)
++&#9;}
++&#9;if (groupsync.Membership{TenantID: tA, UserID: alice, Role: access.Role(&quot;bogus&quot;), Source: groupsync.SourceManual}).ActiveAt(now) {
++&#9;&#9;t.Error(&quot;unknown manual role must be inactive&quot;)
++&#9;}
++
++&#9;expires := now.Add(time.Minute)
++&#9;activeSynced := groupsync.Membership{TenantID: tA, UserID: alice, Role: access.RoleAdmin, Source: groupsync.SourceSynced, ExpiresAt: expires}
++&#9;if !activeSynced.ActiveAt(now) {
++&#9;&#9;t.Error(&quot;synced membership before expiry must be active&quot;)
++&#9;}
++&#9;if activeSynced.ActiveAt(expires) {
++&#9;&#9;t.Error(&quot;synced membership at exact expiry must be inactive&quot;)
++&#9;}
++&#9;if activeSynced.ActiveAt(expires.Add(time.Nanosecond)) {
++&#9;&#9;t.Error(&quot;synced membership after expiry must be inactive&quot;)
++&#9;}
++&#9;if (groupsync.Membership{TenantID: tA, UserID: alice, Role: access.RoleAdmin, Source: groupsync.SourceSynced}).ActiveAt(now) {
++&#9;&#9;t.Error(&quot;synced membership without expiry must be inactive&quot;)
++&#9;}
++&#9;if (groupsync.Membership{TenantID: tA, UserID: alice, Role: access.RoleOwner, Source: groupsync.SourceSynced, ExpiresAt: expires}).ActiveAt(now) {
++&#9;&#9;t.Error(&quot;synced owner must be inactive&quot;)
++&#9;}
++}
++
++func TestResolveMembershipChoosesStrongestActiveMembershipForTenantAndUser(t *testing.T) {
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;tA := mustTenant(t, tenantAID)
++&#9;tB := mustTenant(t, tenantBID)
++&#9;alice := mustUser(t, aliceID)
++&#9;bob := mustUser(t, bobID)
++&#9;expires := now.Add(time.Minute)
++
++&#9;memberships := []groupsync.Membership{
++&#9;&#9;{TenantID: tA, UserID: alice, Role: access.RoleReader, Source: groupsync.SourceManual},
++&#9;&#9;{TenantID: tA, UserID: alice, Role: access.RoleAdmin, Source: groupsync.SourceSynced, ExpiresAt: expires},
++&#9;&#9;{TenantID: tA, UserID: bob, Role: access.RoleOwner, Source: groupsync.SourceManual},
++&#9;&#9;{TenantID: tB, UserID: alice, Role: access.RoleOwner, Source: groupsync.SourceManual},
++&#9;&#9;{TenantID: tA, UserID: alice, Role: access.RoleOwner, Source: groupsync.SourceSynced, ExpiresAt: expires},
++&#9;}
++&#9;got, ok := groupsync.ResolveMembership(memberships, tA, alice, now)
++&#9;if !ok || got.Role != access.RoleAdmin || got.TenantID != tA || got.UserID != alice {
++&#9;&#9;t.Fatalf(&quot;effective = %#v ok=%v, want admin on tenant A for alice&quot;, got, ok)
++&#9;}
++&#9;if got, ok := groupsync.ResolveMembership(memberships, tA, alice, expires); !ok || got.Role != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;expired effective = %#v ok=%v, want manual reader&quot;, got, ok)
++&#9;}
++&#9;if got, ok := groupsync.ResolveMembership(memberships, tB, alice, now); !ok || got.Role != access.RoleOwner {
++&#9;&#9;t.Fatalf(&quot;other tenant effective = %#v ok=%v, want owner&quot;, got, ok)
++&#9;}
++&#9;if _, ok := groupsync.ResolveMembership(memberships, tB, bob, now); ok {
++&#9;&#9;t.Fatal(&quot;membership of another tenant leaked&quot;)
++&#9;}
++&#9;if _, ok := groupsync.ResolveMembership(nil, tA, alice, now); ok {
++&#9;&#9;t.Fatal(&quot;empty membership list resolved&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/doc.go#L1">gateway/internal/groupsync/pgstore/doc.go:1</a><details><summary>Source changes · +52 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/doc.go b/gateway/internal/groupsync/pgstore/doc.go
+new file mode 100644
+index 0000000..e02a4ca
+--- /dev/null
++++ b/gateway/internal/groupsync/pgstore/doc.go
+@@ -0,0 +1,52 @@
++// Package pgstore implements groupsync.Store on PostgreSQL using the schema of
++// migration 0011_group_sync (on top of 0001_identity_tenancy and 0002_groups).
++//
++// # Schema
++//
++// Synchronized memberships are stored in a dedicated synced_memberships table
++// keyed by (tenant_id, user_id), so the manual memberships table, its primary
++// key and its trigger invariants from 0001 are not modified. A manual and a
++// synchronized row can therefore coexist for the same user and tenant. The
++// schema refuses synchronized owner roles and any synchronized row targeting a
++// missing or personal tenant.
++//
++// # Effective memberships view
++//
++// Migration 0011 defines the effective_memberships view for access consumers.
++// It exposes exactly (tenant_id, user_id, role) with at most one row per
++// (tenant_id, user_id). It combines manual memberships (persistent) with
++// non-expired synchronized memberships on group tenants and keeps the strongest
++// role (owner &gt; admin &gt; member &gt; reader). Synchronized rows expire strictly
++// when expires_at &lt;= now(); expired or otherwise malformed synchronized rows
++// are ignored, synchronized owner rows can never be written and are filtered
++// defensively, and synchronization is never effective on a personal tenant.
++//
++// Consumers making access decisions should read effective_memberships rather
++// than joining memberships and synced_memberships themselves. Consumers that
++// need the membership source or synchronized expiry (for example the groupsync
++// store itself) read the underlying tables through Store/Tx.
++//
++// # Transactions and concurrency
++//
++// InTx runs at READ COMMITTED. ReplaceSyncedMemberships validates every grant
++// and target before changing rows, then locks the user row with SELECT ... FOR
++// UPDATE to serialize concurrent replacements for the same account; manual
++// rows are never touched. A failed callback or cancellation rolls back every
++// write. Serialization failures and deadlocks (SQLSTATE 40001, 40P01) are
++// reported as groupsync.ErrRetry with the driver cause reachable via
++// errors.Unwrap; other storage failures are returned to the engine, which
++// collapses them to groupsync.ErrUnavailable.
++//
++// ExpiresAt values are written in UTC truncated to PostgreSQL microsecond
++// precision, matching the value read back by ListMemberships.
++//
++// # Tests
++//
++// The tests start a throwaway PostgreSQL container (default image
++// postgres:18-alpine, override with POSTGRES_IMAGE) on 127.0.0.1 with a random
++// name, password and port, no volume and a tmpfs data directory, apply
++// 0001_identity_tenancy, 0002_groups and 0011_group_sync to a fresh database
++// per test, run the groupsynctest contract, and remove the container at the
++// end. Without Docker the tests skip; set GROUPSYNC_PG_REQUIRED=1 (CI) to fail
++// instead.
++package pgstore</pre></details></section>
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/fixture_test.go#L29">gateway/internal/groupsync/pgstore/fixture_test.go:29</a><details><summary>Source changes · +135 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/fixture_test.go b/gateway/internal/groupsync/pgstore/fixture_test.go
+new file mode 100644
+index 0000000..ff3cded
+--- /dev/null
++++ b/gateway/internal/groupsync/pgstore/fixture_test.go
+@@ -0,0 +1,135 @@
++package pgstore_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync/groupsynctest&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++const fixtureIssuer = &quot;https://groupsync.pgstore.test/fixture&quot;
++
++// dbFixture implements groupsynctest.Fixture on the real PostgreSQL schema.
++// Each tenant gets a synthetic owner account because migration 0001 requires a
++// personal tenant&#x27;s owner and at least one owner membership for a group tenant.
++type dbFixture struct {
++&#9;store *pgstore.Store
++&#9;db    *sql.DB
++}
++
++var _ groupsynctest.Fixture = (*dbFixture)(nil)
++
++func newFixture(t *testing.T, db *sql.DB) *dbFixture {
++&#9;t.Helper()
++&#9;store, err := pgstore.New(db)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return &amp;dbFixture{store: store, db: db}
++}
++
++func (f *dbFixture) InTx(ctx context.Context, fn func(groupsync.Tx) error) error {
++&#9;return f.store.InTx(ctx, fn)
++}
++
++func (f *dbFixture) SeedAccount(issuer, subject string, user access.UserID) error {
++&#9;if strings.TrimSpace(issuer) == &quot;&quot; || strings.TrimSpace(subject) == &quot;&quot; {
++&#9;&#9;return errors.New(&quot;pgstore fixture: blank issuer or subject&quot;)
++&#9;}
++&#9;rawUser := user.String()
++&#9;if _, err := access.ParseUserID(rawUser); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;tx, err := f.db.BeginTx(context.Background(), nil)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;defer tx.Rollback()
++&#9;if _, err := tx.Exec(`INSERT INTO users (id) VALUES ($1::uuid)`, rawUser); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if _, err := tx.Exec(
++&#9;&#9;`INSERT INTO external_references (user_id, issuer, subject) VALUES ($1::uuid, $2, $3)`,
++&#9;&#9;rawUser, issuer, subject); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;return tx.Commit()
++}
++
++func (f *dbFixture) SeedTenant(id tenant.ID, kind access.TenantKind) error {
++&#9;canonicalID, err := tenant.Parse(id.String())
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if kind != access.KindGroup &amp;&amp; kind != access.KindPersonal {
++&#9;&#9;return errors.New(&quot;pgstore fixture: unknown tenant kind&quot;)
++&#9;}
++&#9;ownerID, err := randomUUID()
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;tx, err := f.db.BeginTx(context.Background(), nil)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;defer tx.Rollback()
++&#9;if _, err := tx.Exec(`INSERT INTO users (id) VALUES ($1::uuid)`, ownerID); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if _, err := tx.Exec(
++&#9;&#9;`INSERT INTO external_references (user_id, issuer, subject) VALUES ($1::uuid, $2, $3)`,
++&#9;&#9;ownerID, fixtureIssuer, &quot;tenant-owner-&quot;+ownerID); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;switch kind {
++&#9;case access.KindGroup:
++&#9;&#9;name := &quot;Group &quot; + canonicalID.String()
++&#9;&#9;if _, err := tx.Exec(
++&#9;&#9;&#9;`INSERT INTO tenants (id, kind, name) VALUES ($1::uuid, &#x27;group&#x27;, $2)`,
++&#9;&#9;&#9;canonicalID.String(), name); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;case access.KindPersonal:
++&#9;&#9;if _, err := tx.Exec(
++&#9;&#9;&#9;`INSERT INTO tenants (id, kind, personal_owner_user_id) VALUES ($1::uuid, &#x27;personal&#x27;, $2::uuid)`,
++&#9;&#9;&#9;canonicalID.String(), ownerID); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;}
++&#9;if _, err := tx.Exec(
++&#9;&#9;`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, &#x27;owner&#x27;)`,
++&#9;&#9;canonicalID.String(), ownerID); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;return tx.Commit()
++}
++
++func (f *dbFixture) SeedManual(m groupsync.Membership) error {
++&#9;if m.Source != groupsync.SourceManual {
++&#9;&#9;return errors.New(&quot;pgstore fixture: SeedManual requires source manual&quot;)
++&#9;}
++&#9;switch m.Role {
++&#9;case access.RoleOwner, access.RoleAdmin, access.RoleMember, access.RoleReader:
++&#9;default:
++&#9;&#9;return errors.New(&quot;pgstore fixture: unknown manual role&quot;)
++&#9;}
++&#9;rawTenant, err := tenant.Parse(m.TenantID.String())
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;rawUser, err := access.ParseUserID(m.UserID.String())
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;_, err = f.db.Exec(
++&#9;&#9;`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, $3)`,
++&#9;&#9;rawTenant.String(), rawUser.String(), string(m.Role))
++&#9;return err
++}</pre></details></section>
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/migration_test.go#L16">gateway/internal/groupsync/pgstore/migration_test.go:16</a><details><summary>Source changes · +369 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/migration_test.go b/gateway/internal/groupsync/pgstore/migration_test.go
+new file mode 100644
+index 0000000..44d3503
+--- /dev/null
++++ b/gateway/internal/groupsync/pgstore/migration_test.go
+@@ -0,0 +1,369 @@
++package pgstore_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++func membershipsSchema(t *testing.T, db *sql.DB) []string {
++&#9;t.Helper()
++&#9;rows, err := db.Query(`
++&#9;&#9;SELECT &#x27;column &#x27; || column_name || &#x27; &#x27; || data_type || &#x27; &#x27; || is_nullable || &#x27; &#x27; || coalesce(column_default, &#x27;&#x27;)
++&#9;&#9;FROM information_schema.columns
++&#9;&#9;WHERE table_schema = &#x27;public&#x27; AND table_name = &#x27;memberships&#x27;
++&#9;&#9;UNION ALL
++&#9;&#9;SELECT &#x27;constraint &#x27; || conname || &#x27;: &#x27; || pg_get_constraintdef(oid)
++&#9;&#9;FROM pg_constraint
++&#9;&#9;WHERE conrelid = &#x27;memberships&#x27;::regclass
++&#9;&#9;UNION ALL
++&#9;&#9;SELECT &#x27;trigger &#x27; || tgname || &#x27;: &#x27; || pg_get_triggerdef(oid)
++&#9;&#9;FROM pg_trigger
++&#9;&#9;WHERE tgrelid = &#x27;memberships&#x27;::regclass AND NOT tgisinternal
++&#9;&#9;ORDER BY 1`)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer rows.Close()
++&#9;var out []string
++&#9;for rows.Next() {
++&#9;&#9;var s string
++&#9;&#9;if err := rows.Scan(&amp;s); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;out = append(out, s)
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if len(out) == 0 {
++&#9;&#9;t.Fatal(&quot;memberships table is missing&quot;)
++&#9;}
++&#9;return out
++}
++
++func TestMigrationUpDownRoundTripPreservesExistingSchema(t *testing.T) {
++&#9;db := emptyDB(t, 4)
++&#9;applyMigrations(t, db, &quot;0001_identity_tenancy.up.sql&quot;, &quot;0002_groups.up.sql&quot;)
++&#9;before := catalog(t, db)
++&#9;beforeMemberships := membershipsSchema(t, db)
++
++&#9;applyMigrations(t, db, &quot;0011_group_sync.up.sql&quot;)
++&#9;during := catalog(t, db)
++&#9;if reflect.DeepEqual(before, during) {
++&#9;&#9;t.Fatal(&quot;the migration created nothing&quot;)
++&#9;}
++&#9;if after := membershipsSchema(t, db); !reflect.DeepEqual(beforeMemberships, after) {
++&#9;&#9;t.Fatalf(&quot;migration changed memberships schema.\nbefore: %v\nafter:  %v&quot;, beforeMemberships, after)
++&#9;}
++
++&#9;// Leave rows behind, including a synchronized membership, so the rollback
++&#9;// has to drop populated tables.
++&#9;mustExec(t, db, `BEGIN;
++&#9;&#9;INSERT INTO users (id) VALUES (&#x27;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&#x27;);
++&#9;&#9;INSERT INTO external_references (user_id, issuer, subject)
++&#9;&#9;&#9;VALUES (&#x27;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&#x27;, &#x27;https://issuer.example&#x27;, &#x27;subject&#x27;);
++&#9;&#9;INSERT INTO tenants (id, kind, name)
++&#9;&#9;&#9;VALUES (&#x27;11111111-1111-4111-8111-111111111111&#x27;, &#x27;group&#x27;, &#x27;Group test&#x27;);
++&#9;&#9;INSERT INTO memberships (tenant_id, user_id, role)
++&#9;&#9;&#9;VALUES (&#x27;11111111-1111-4111-8111-111111111111&#x27;, &#x27;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&#x27;, &#x27;owner&#x27;);
++&#9;&#9;INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;&#9;VALUES (&#x27;11111111-1111-4111-8111-111111111111&#x27;, &#x27;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&#x27;, &#x27;member&#x27;, now() + interval &#x27;1 hour&#x27;);
++&#9;&#9;COMMIT;`)
++
++&#9;applyMigrations(t, db, &quot;0011_group_sync.down.sql&quot;)
++&#9;if after := catalog(t, db); !reflect.DeepEqual(before, after) {
++&#9;&#9;t.Fatalf(&quot;rollback left or removed objects.\nbefore: %v\nafter:  %v&quot;, before, after)
++&#9;}
++&#9;if after := membershipsSchema(t, db); !reflect.DeepEqual(beforeMemberships, after) {
++&#9;&#9;t.Fatalf(&quot;rollback changed memberships schema.\nbefore: %v\nafter:  %v&quot;, beforeMemberships, after)
++&#9;}
++
++&#9;// A second rollback is harmless and leaves the existing schema untouched.
++&#9;applyMigrations(t, db, &quot;0011_group_sync.down.sql&quot;)
++&#9;if again := catalog(t, db); !reflect.DeepEqual(before, again) {
++&#9;&#9;t.Fatalf(&quot;second rollback changed schema.\nbefore: %v\nafter:  %v&quot;, before, again)
++&#9;}
++
++&#9;// The migration applies again cleanly.
++&#9;applyMigrations(t, db, &quot;0011_group_sync.up.sql&quot;)
++&#9;if again := catalog(t, db); !reflect.DeepEqual(during, again) {
++&#9;&#9;t.Fatalf(&quot;reapplied schema differs.\nfirst: %v\nagain: %v&quot;, during, again)
++&#9;}
++}
++
++func expectTxError(t *testing.T, db *sql.DB, run func(tx *sql.Tx) error) {
++&#9;t.Helper()
++&#9;tx, err := db.BeginTx(context.Background(), nil)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;if err := run(tx); err == nil {
++&#9;&#9;t.Fatal(&quot;invalid state was accepted&quot;)
++&#9;}
++}
++
++func TestSchemaRefusesInvalidSynchronizedMemberships(t *testing.T) {
++&#9;db := openDB(t, 4)
++&#9;f := newFixture(t, db)
++&#9;alice := testUser(t, 1)
++&#9;tA, personal := testTenant(t, 10), testTenant(t, 11)
++&#9;if err := f.SeedAccount(fixtureIssuer, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.SeedTenant(tA, access.KindGroup); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.SeedTenant(personal, access.KindPersonal); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;future := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
++&#9;insertSynced := func(tx *sql.Tx, tenantID, userID, role string, expires any) error {
++&#9;&#9;_, err := tx.Exec(`
++&#9;&#9;&#9;INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;&#9;VALUES ($1::uuid, $2::uuid, $3, $4::timestamptz)`,
++&#9;&#9;&#9;tenantID, userID, role, expires)
++&#9;&#9;return err
++&#9;}
++
++&#9;cases := map[string]func(tx *sql.Tx) error{
++&#9;&#9;&quot;owner role&quot;: func(tx *sql.Tx) error {
++&#9;&#9;&#9;return insertSynced(tx, tA.String(), alice.String(), &quot;owner&quot;, future)
++&#9;&#9;},
++&#9;&#9;&quot;unknown role&quot;: func(tx *sql.Tx) error {
++&#9;&#9;&#9;return insertSynced(tx, tA.String(), alice.String(), &quot;superuser&quot;, future)
++&#9;&#9;},
++&#9;&#9;&quot;null expiry&quot;: func(tx *sql.Tx) error {
++&#9;&#9;&#9;return insertSynced(tx, tA.String(), alice.String(), &quot;member&quot;, nil)
++&#9;&#9;},
++&#9;&#9;&quot;duplicate synchronized pair&quot;: func(tx *sql.Tx) error {
++&#9;&#9;&#9;if err := insertSynced(tx, tA.String(), alice.String(), &quot;member&quot;, future); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return insertSynced(tx, tA.String(), alice.String(), &quot;reader&quot;, future)
++&#9;&#9;},
++&#9;&#9;&quot;personal tenant target&quot;: func(tx *sql.Tx) error {
++&#9;&#9;&#9;return insertSynced(tx, personal.String(), alice.String(), &quot;admin&quot;, future)
++&#9;&#9;},
++&#9;&#9;&quot;missing tenant&quot;: func(tx *sql.Tx) error {
++&#9;&#9;&#9;return insertSynced(tx, testTenant(t, 99).String(), alice.String(), &quot;admin&quot;, future)
++&#9;&#9;},
++&#9;&#9;&quot;missing user&quot;: func(tx *sql.Tx) error {
++&#9;&#9;&#9;return insertSynced(tx, tA.String(), testUser(t, 404).String(), &quot;admin&quot;, future)
++&#9;&#9;},
++&#9;&#9;&quot;move synchronized row to a personal tenant&quot;: func(tx *sql.Tx) error {
++&#9;&#9;&#9;if err := insertSynced(tx, tA.String(), alice.String(), &quot;admin&quot;, future); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;_, err := tx.Exec(
++&#9;&#9;&#9;&#9;`UPDATE synced_memberships SET tenant_id = $1::uuid WHERE tenant_id = $2::uuid AND user_id = $3::uuid`,
++&#9;&#9;&#9;&#9;personal.String(), tA.String(), alice.String())
++&#9;&#9;&#9;return err
++&#9;&#9;},
++&#9;}
++&#9;for name, run := range cases {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;expectTxError(t, db, run)
++&#9;&#9;})
++&#9;}
++&#9;if n := count(t, db, &quot;synced_memberships&quot;); n != 0 {
++&#9;&#9;t.Errorf(&quot;rejected cases left %d synchronized row(s)&quot;, n)
++&#9;}
++}
++
++func viewColumns(t *testing.T, db *sql.DB, view string) []string {
++&#9;t.Helper()
++&#9;rows, err := db.Query(`
++&#9;&#9;SELECT column_name
++&#9;&#9;FROM information_schema.columns
++&#9;&#9;WHERE table_schema = &#x27;public&#x27; AND table_name = $1
++&#9;&#9;ORDER BY ordinal_position`, view)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer rows.Close()
++&#9;var out []string
++&#9;for rows.Next() {
++&#9;&#9;var name string
++&#9;&#9;if err := rows.Scan(&amp;name); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;out = append(out, name)
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return out
++}
++
++func TestEffectiveMembershipsViewExposesOneStrongestActiveRowPerPair(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;f := newFixture(t, db)
++&#9;alice := testUser(t, 1)
++&#9;tA, tB, tC := testTenant(t, 10), testTenant(t, 11), testTenant(t, 12)
++&#9;personal := testTenant(t, 13)
++&#9;if err := f.SeedAccount(fixtureIssuer, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for _, id := range []tenant.ID{tA, tB, tC} {
++&#9;&#9;if err := f.SeedTenant(id, access.KindGroup); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if err := f.SeedTenant(personal, access.KindPersonal); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for _, m := range []groupsync.Membership{
++&#9;&#9;{TenantID: tA, UserID: alice, Role: access.RoleReader, Source: groupsync.SourceManual},
++&#9;&#9;{TenantID: tB, UserID: alice, Role: access.RoleOwner, Source: groupsync.SourceManual},
++&#9;} {
++&#9;&#9;if err := f.SeedManual(m); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;now := time.Now().UTC().Truncate(time.Microsecond)
++&#9;if err := replaceMemberships(f, alice, []groupsync.Grant{
++&#9;&#9;{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: now.Add(time.Hour)},
++&#9;&#9;{TenantID: tB, Role: access.RoleReader, ExpiresAt: now.Add(time.Hour)},
++&#9;&#9;{TenantID: tC, Role: access.RoleMember, ExpiresAt: now.Add(-time.Hour)},
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;wantColumns := []string{&quot;tenant_id&quot;, &quot;user_id&quot;, &quot;role&quot;}
++&#9;if got := viewColumns(t, db, &quot;effective_memberships&quot;); !reflect.DeepEqual(got, wantColumns) {
++&#9;&#9;t.Fatalf(&quot;effective_memberships columns = %v, want %v&quot;, got, wantColumns)
++&#9;}
++
++&#9;rows, err := db.Query(`
++&#9;&#9;SELECT tenant_id::text, role
++&#9;&#9;FROM effective_memberships
++&#9;&#9;WHERE user_id = $1::uuid
++&#9;&#9;ORDER BY tenant_id::text`, alice.String())
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer rows.Close()
++&#9;effective := map[string]string{}
++&#9;for rows.Next() {
++&#9;&#9;var tenantID, role string
++&#9;&#9;if err := rows.Scan(&amp;tenantID, &amp;role); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;effective[tenantID] = role
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;want := map[string]string{
++&#9;&#9;tA.String(): &quot;admin&quot;, // manual reader beaten by active synchronized admin
++&#9;&#9;tB.String(): &quot;owner&quot;, // manual owner beats synchronized reader
++&#9;}
++&#9;if !reflect.DeepEqual(effective, want) {
++&#9;&#9;t.Fatalf(&quot;effective memberships for alice = %v, want %v&quot;, effective, want)
++&#9;}
++
++&#9;var duplicates int
++&#9;if err := db.QueryRow(`
++&#9;&#9;SELECT count(*) FROM (
++&#9;&#9;&#9;SELECT tenant_id, user_id FROM effective_memberships
++&#9;&#9;&#9;GROUP BY tenant_id, user_id HAVING count(*) &gt; 1
++&#9;&#9;) AS d`).Scan(&amp;duplicates); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if duplicates != 0 {
++&#9;&#9;t.Errorf(&quot;effective_memberships returned %d duplicated pairs&quot;, duplicates)
++&#9;}
++
++&#9;var personalRole string
++&#9;var personalCount int
++&#9;if err := db.QueryRow(
++&#9;&#9;`SELECT count(*), min(role) FROM effective_memberships WHERE tenant_id = $1::uuid`,
++&#9;&#9;personal.String()).Scan(&amp;personalCount, &amp;personalRole); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if personalCount != 1 || personalRole != string(access.RoleOwner) {
++&#9;&#9;t.Errorf(&quot;personal tenant effective rows = %d with min role %q, want one manual owner&quot;, personalCount, personalRole)
++&#9;}
++
++&#9;// A statement after expiry must not inherit the transaction start time.
++&#9;tx, err := db.BeginTx(context.Background(), nil)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;if _, err := tx.Exec(
++&#9;&#9;`UPDATE synced_memberships SET expires_at = statement_timestamp() WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tC.String(), alice.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;var atBoundary int
++&#9;if err := tx.QueryRow(
++&#9;&#9;`SELECT count(*) FROM effective_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tC.String(), alice.String()).Scan(&amp;atBoundary); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if atBoundary != 0 {
++&#9;&#9;t.Errorf(&quot;synchronized membership at exact expiry appears %d time(s) in the view&quot;, atBoundary)
++&#9;}
++&#9;if _, err := tx.Exec(
++&#9;&#9;`UPDATE synced_memberships SET expires_at = statement_timestamp() + interval &#x27;1 minute&#x27; WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tC.String(), alice.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;var afterBoundary int
++&#9;if err := tx.QueryRow(
++&#9;&#9;`SELECT count(*) FROM effective_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tC.String(), alice.String()).Scan(&amp;afterBoundary); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if afterBoundary != 1 {
++&#9;&#9;t.Errorf(&quot;synchronized membership after exact expiry appears %d time(s) in the view, want 1&quot;, afterBoundary)
++&#9;}
++}
++
++func TestSyncedWritesSerializeWithGroupReaders(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;f := newFixture(t, db)
++&#9;user, team := testUser(t, 1), testTenant(t, 10)
++&#9;if err := f.SeedAccount(fixtureIssuer, &quot;alice&quot;, user); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.SeedTenant(team, access.KindGroup); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := replaceMemberships(f, user, []groupsync.Grant{{TenantID: team, Role: access.RoleMember, ExpiresAt: time.Now().Add(time.Minute)}}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;reader, err := db.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer reader.Rollback()
++&#9;if _, err := reader.Exec(&quot;SELECT id FROM tenants WHERE id=$1 FOR SHARE&quot;, team.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for _, query := range []string{&quot;DELETE FROM synced_memberships WHERE tenant_id=$1&quot;, &quot;UPDATE synced_memberships SET role=&#x27;admin&#x27; WHERE tenant_id=$1&quot;} {
++&#9;&#9;writer, err := db.Begin()
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if _, err = writer.Exec(&quot;SET LOCAL lock_timeout=&#x27;200ms&#x27;&quot;); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;_, err = writer.Exec(query, team.String())
++&#9;&#9;writer.Rollback()
++&#9;&#9;var state interface{ SQLState() string }
++&#9;&#9;if !errors.As(err, &amp;state) || state.SQLState() != &quot;55P03&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;write bypassed group lock: %v&quot;, err)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/postgres_test.go#L37">gateway/internal/groupsync/pgstore/postgres_test.go:37</a><details><summary>Source changes · +243 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/postgres_test.go b/gateway/internal/groupsync/pgstore/postgres_test.go
+new file mode 100644
+index 0000000..5f37cd0
+--- /dev/null
++++ b/gateway/internal/groupsync/pgstore/postgres_test.go
+@@ -0,0 +1,243 @@
++package pgstore_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;path/filepath&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;_ &quot;github.com/jackc/pgx/v5/stdlib&quot; // database/sql driver &quot;pgx&quot;
++)
++
++// The tests run against a throwaway PostgreSQL container started by TestMain,
++// with a random name, password and port bound to 127.0.0.1 only, a tmpfs data
++// directory and no volume. Nothing existing is reused and the container is
++// removed when the tests end. Every test gets its own database.
++//
++//&#9;POSTGRES_IMAGE           image to run (default postgres:18-alpine)
++//&#9;GROUPSYNC_PG_REQUIRED=1  fail instead of skipping when Docker is missing
++
++const migrationsDir = &quot;../../../migrations/sql&quot;
++
++var (
++&#9;adminDSN string // server level DSN, database &quot;postgres&quot;
++&#9;skipWhy  string // why no server is available, if so
++&#9;dbCount  atomic.Int64
++)
++
++func TestMain(m *testing.M) {
++&#9;cleanup, err := startPostgres()
++&#9;if err != nil {
++&#9;&#9;if os.Getenv(&quot;GROUPSYNC_PG_REQUIRED&quot;) == &quot;1&quot; {
++&#9;&#9;&#9;fmt.Fprintln(os.Stderr, &quot;pgstore tests: PostgreSQL is required:&quot;, err)
++&#9;&#9;&#9;os.Exit(1)
++&#9;&#9;}
++&#9;&#9;skipWhy = err.Error()
++&#9;}
++&#9;code := m.Run()
++&#9;if cleanup != nil {
++&#9;&#9;cleanup()
++&#9;}
++&#9;os.Exit(code)
++}
++
++func randomHex(n int) string {
++&#9;b := make([]byte, n)
++&#9;if _, err := rand.Read(b); err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;return hex.EncodeToString(b)
++}
++
++// randomUUID returns a fresh canonical lowercase v4 UUID.
++func randomUUID() (string, error) {
++&#9;var b [16]byte
++&#9;if _, err := rand.Read(b[:]); err != nil {
++&#9;&#9;return &quot;&quot;, err
++&#9;}
++&#9;b[6] = (b[6] &amp; 0x0f) | 0x40
++&#9;b[8] = (b[8] &amp; 0x3f) | 0x80
++&#9;return fmt.Sprintf(&quot;%x-%x-%x-%x-%x&quot;, b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
++}
++
++func docker(args ...string) (string, error) {
++&#9;out, err := exec.Command(&quot;docker&quot;, args...).CombinedOutput()
++&#9;return strings.TrimSpace(string(out)), err
++}
++
++func startPostgres() (cleanup func(), err error) {
++&#9;if _, err := exec.LookPath(&quot;docker&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker not found: %w&quot;, err)
++&#9;}
++&#9;image := os.Getenv(&quot;POSTGRES_IMAGE&quot;)
++&#9;if image == &quot;&quot; {
++&#9;&#9;image = &quot;postgres:18-alpine&quot;
++&#9;}
++&#9;name, password := &quot;groupsync-pgtest-&quot;+randomHex(6), randomHex(16)
++&#9;if out, err := docker(&quot;run&quot;, &quot;-d&quot;, &quot;--rm&quot;, &quot;--name&quot;, name,
++&#9;&#9;&quot;-e&quot;, &quot;POSTGRES_PASSWORD=&quot;+password,
++&#9;&#9;&quot;-p&quot;, &quot;127.0.0.1::5432&quot;,
++&#9;&#9;&quot;--tmpfs&quot;, &quot;/var/lib/postgresql&quot;,
++&#9;&#9;image, &quot;-c&quot;, &quot;fsync=off&quot;, &quot;-c&quot;, &quot;max_connections=200&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker run %s: %v: %s&quot;, image, err, out)
++&#9;}
++&#9;cleanup = func() { _, _ = docker(&quot;rm&quot;, &quot;-f&quot;, name) }
++
++&#9;out, err := docker(&quot;port&quot;, name, &quot;5432/tcp&quot;)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, fmt.Errorf(&quot;docker port: %v: %s&quot;, err, out)
++&#9;}
++&#9;addr := strings.Fields(strings.Split(out, &quot;\n&quot;)[0])[0] // &quot;127.0.0.1:49153&quot;
++&#9;if !strings.HasPrefix(addr, &quot;127.0.0.1:&quot;) {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, fmt.Errorf(&quot;container port is not bound to loopback: %s&quot;, addr)
++&#9;}
++&#9;adminDSN = fmt.Sprintf(&quot;postgres://postgres:%s@%s/postgres?sslmode=disable&quot;, password, addr)
++
++&#9;db, err := sql.Open(&quot;pgx&quot;, adminDSN)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, err
++&#9;}
++&#9;defer db.Close()
++&#9;deadline := time.Now().Add(90 * time.Second)
++&#9;for {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;&#9;err = db.PingContext(ctx)
++&#9;&#9;cancel()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;cleanup()
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;postgres did not become ready: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;time.Sleep(300 * time.Millisecond)
++&#9;}
++&#9;return cleanup, nil
++}
++
++func requirePostgres(t *testing.T) {
++&#9;t.Helper()
++&#9;if skipWhy != &quot;&quot; {
++&#9;&#9;t.Skip(&quot;no PostgreSQL available: &quot; + skipWhy)
++&#9;}
++}
++
++func readMigration(t *testing.T, name string) string {
++&#9;t.Helper()
++&#9;b, err := os.ReadFile(filepath.Join(filepath.FromSlash(migrationsDir), name))
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;migration %s: %v&quot;, name, err)
++&#9;}
++&#9;return string(b)
++}
++
++func mustExec(t *testing.T, db *sql.DB, query string) {
++&#9;t.Helper()
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++&#9;if _, err := db.ExecContext(ctx, query); err != nil {
++&#9;&#9;t.Fatalf(&quot;%v\n--\n%.200s&quot;, err, query)
++&#9;}
++}
++
++func applyMigrations(t *testing.T, db *sql.DB, names ...string) {
++&#9;t.Helper()
++&#9;for _, name := range names {
++&#9;&#9;mustExec(t, db, readMigration(t, name))
++&#9;}
++}
++
++// emptyDB returns a pool on a new empty database, with no migration applied.
++func emptyDB(t *testing.T, maxConns int) *sql.DB {
++&#9;t.Helper()
++&#9;requirePostgres(t)
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++
++&#9;admin, err := sql.Open(&quot;pgx&quot;, adminDSN)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer admin.Close()
++&#9;name := fmt.Sprintf(&quot;groupsync_pgstore_%d&quot;, dbCount.Add(1))
++&#9;if _, err := admin.ExecContext(ctx, &quot;CREATE DATABASE &quot;+name); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;db, err := sql.Open(&quot;pgx&quot;, strings.Replace(adminDSN, &quot;/postgres?&quot;, &quot;/&quot;+name+&quot;?&quot;, 1))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { db.Close() })
++&#9;db.SetMaxOpenConns(maxConns)
++&#9;return db
++}
++
++var baseMigrations = []string{
++&#9;&quot;0001_identity_tenancy.up.sql&quot;,
++&#9;&quot;0002_groups.up.sql&quot;,
++&#9;&quot;0011_group_sync.up.sql&quot;,
++}
++
++// openDB returns a pool on a new database with 0001, 0002 and 0011 applied.
++func openDB(t *testing.T, maxConns int) *sql.DB {
++&#9;t.Helper()
++&#9;db := emptyDB(t, maxConns)
++&#9;applyMigrations(t, db, baseMigrations...)
++&#9;return db
++}
++
++func count(t *testing.T, db *sql.DB, table string) int {
++&#9;t.Helper()
++&#9;var n int
++&#9;if err := db.QueryRow(&quot;SELECT count(*) FROM &quot; + table).Scan(&amp;n); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return n
++}
++
++// catalog lists every table, index, sequence, view, constraint, trigger and
++// function of the public schema, one line each, sorted.
++func catalog(t *testing.T, db *sql.DB) []string {
++&#9;t.Helper()
++&#9;rows, err := db.Query(`
++&#9;&#9;SELECT &#x27;relation &#x27; || c.relname || &#x27; &#x27; || c.relkind::text FROM pg_class c
++&#9;&#9;  JOIN pg_namespace n ON n.oid = c.relnamespace
++&#9;&#9;  WHERE n.nspname = &#x27;public&#x27; AND c.relkind IN (&#x27;r&#x27;, &#x27;i&#x27;, &#x27;S&#x27;, &#x27;v&#x27;)
++&#9;&#9;UNION ALL
++&#9;&#9;SELECT &#x27;constraint &#x27; || conname FROM pg_constraint c
++&#9;&#9;  JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = &#x27;public&#x27;
++&#9;&#9;UNION ALL
++&#9;&#9;SELECT &#x27;trigger &#x27; || tgname FROM pg_trigger WHERE NOT tgisinternal
++&#9;&#9;UNION ALL
++&#9;&#9;SELECT &#x27;function &#x27; || p.proname FROM pg_proc p
++&#9;&#9;  JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = &#x27;public&#x27;`)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer rows.Close()
++&#9;var out []string
++&#9;for rows.Next() {
++&#9;&#9;var s string
++&#9;&#9;if err := rows.Scan(&amp;s); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;out = append(out, s)
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;sort.Strings(out)
++&#9;return out
++}</pre></details></section>
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/store.go#L23">gateway/internal/groupsync/pgstore/store.go:23</a><details><summary>Source changes · +262 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/store.go b/gateway/internal/groupsync/pgstore/store.go
+new file mode 100644
+index 0000000..fd0bcf0
+--- /dev/null
++++ b/gateway/internal/groupsync/pgstore/store.go
+@@ -0,0 +1,262 @@
++package pgstore
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Store is a groupsync.Store backed by PostgreSQL.
++type Store struct{ db *sql.DB }
++
++var _ groupsync.Store = (*Store)(nil)
++
++// New returns a Store using db. The schema of 0011_group_sync must already be
++// applied. The caller owns db and closes it.
++func New(db *sql.DB) (*Store, error) {
++&#9;if db == nil {
++&#9;&#9;return nil, errors.New(&quot;pgstore: nil database&quot;)
++&#9;}
++&#9;return &amp;Store{db: db}, nil
++}
++
++// InTx implements groupsync.Store.
++func (s *Store) InTx(ctx context.Context, fn func(groupsync.Tx) error) error {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;tx, err := s.db.BeginTx(ctx, &amp;sql.TxOptions{Isolation: sql.LevelReadCommitted})
++&#9;if err != nil {
++&#9;&#9;return retryable(err)
++&#9;}
++&#9;defer tx.Rollback() // Also releases the connection if the callback panics.
++&#9;if err := fn(&amp;pgTx{tx: tx}); err != nil {
++&#9;&#9;return retryable(err)
++&#9;}
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;return retryable(err)
++&#9;}
++&#9;return nil
++}
++
++// retryable marks a serialization failure or deadlock as groupsync.ErrRetry
++// and keeps the driver cause reachable through errors.Unwrap.
++func retryable(err error) error {
++&#9;var state interface{ SQLState() string }
++&#9;if errors.As(err, &amp;state) {
++&#9;&#9;switch state.SQLState() {
++&#9;&#9;case &quot;40001&quot;, &quot;40P01&quot;: // serialization_failure, deadlock_detected
++&#9;&#9;&#9;return fmt.Errorf(&quot;%w: %w&quot;, groupsync.ErrRetry, err)
++&#9;&#9;}
++&#9;}
++&#9;return err
++}
++
++type pgTx struct{ tx *sql.Tx }
++
++// ResolveUser implements groupsync.Tx.
++func (t *pgTx) ResolveUser(ctx context.Context, issuer, subject string) (access.UserID, error) {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return access.UserID{}, err
++&#9;}
++&#9;var raw string
++&#9;err := t.tx.QueryRowContext(ctx,
++&#9;&#9;`SELECT user_id::text FROM external_references WHERE issuer = $1 AND subject = $2`,
++&#9;&#9;issuer, subject).Scan(&amp;raw)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return access.UserID{}, groupsync.ErrAccountNotFound
++&#9;case err != nil:
++&#9;&#9;return access.UserID{}, fmt.Errorf(&quot;pgstore: resolve user: %w&quot;, err)
++&#9;}
++&#9;id, err := access.ParseUserID(raw)
++&#9;if err != nil {
++&#9;&#9;return access.UserID{}, fmt.Errorf(&quot;pgstore: stored user id: %w&quot;, err)
++&#9;}
++&#9;return id, nil
++}
++
++// ReplaceSyncedMemberships implements groupsync.Tx.
++func (t *pgTx) ReplaceSyncedMemberships(ctx context.Context, userID access.UserID, grants []groupsync.Grant) error {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;rawUserID := userID.String()
++&#9;if _, err := access.ParseUserID(rawUserID); err != nil {
++&#9;&#9;return groupsync.ErrAccountNotFound
++&#9;}
++
++&#9;desired := make(map[string]groupsync.Grant, len(grants))
++&#9;for _, g := range grants {
++&#9;&#9;if err := groupsync.ValidateGrant(g); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;key := g.TenantID.String()
++&#9;&#9;if _, duplicate := desired[key]; duplicate {
++&#9;&#9;&#9;return fmt.Errorf(&quot;%w: duplicate tenant&quot;, groupsync.ErrInvalidGrant)
++&#9;&#9;}
++&#9;&#9;desired[key] = g
++&#9;}
++
++&#9;// Serialize replacements for one account so concurrent transactions cannot
++&#9;// interleave delete/insert and leave a mixture of grants or unique
++&#9;// conflicts. FOR UPDATE also reports an unknown account as not found.
++&#9;var locked string
++&#9;err := t.tx.QueryRowContext(ctx,
++&#9;&#9;`SELECT id::text FROM users WHERE id = $1::uuid FOR UPDATE`,
++&#9;&#9;rawUserID).Scan(&amp;locked)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return groupsync.ErrAccountNotFound
++&#9;case err != nil:
++&#9;&#9;return fmt.Errorf(&quot;pgstore: lock user: %w&quot;, err)
++&#9;}
++
++&#9;// Validate every target before deleting anything so a refused call leaves
++&#9;// the previous synchronized set intact.
++&#9;for _, g := range grants {
++&#9;&#9;var kind string
++&#9;&#9;err := t.tx.QueryRowContext(ctx,
++&#9;&#9;&#9;`SELECT kind FROM tenants WHERE id = $1::uuid`,
++&#9;&#9;&#9;g.TenantID.String()).Scan(&amp;kind)
++&#9;&#9;switch {
++&#9;&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;&#9;return groupsync.ErrInvalidTarget
++&#9;&#9;case err != nil:
++&#9;&#9;&#9;return fmt.Errorf(&quot;pgstore: check target tenant: %w&quot;, err)
++&#9;&#9;case kind != string(access.KindGroup):
++&#9;&#9;&#9;return groupsync.ErrInvalidTarget
++&#9;&#9;}
++&#9;}
++
++&#9;if _, err := t.tx.ExecContext(ctx,
++&#9;&#9;`DELETE FROM synced_memberships WHERE user_id = $1::uuid`,
++&#9;&#9;rawUserID); err != nil {
++&#9;&#9;return fmt.Errorf(&quot;pgstore: delete synchronized memberships: %w&quot;, err)
++&#9;}
++
++&#9;for _, g := range grants {
++&#9;&#9;expires := g.ExpiresAt.UTC().Truncate(time.Microsecond)
++&#9;&#9;if _, err := t.tx.ExecContext(ctx, `
++&#9;&#9;&#9;INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;&#9;&#9;VALUES ($1::uuid, $2::uuid, $3, $4::timestamptz)
++&#9;&#9;&#9;ON CONFLICT (tenant_id, user_id) DO UPDATE
++&#9;&#9;&#9;   SET role = EXCLUDED.role, expires_at = EXCLUDED.expires_at`,
++&#9;&#9;&#9;g.TenantID.String(), rawUserID, string(g.Role), expires); err != nil {
++&#9;&#9;&#9;return fmt.Errorf(&quot;pgstore: upsert synchronized membership: %w&quot;, err)
++&#9;&#9;}
++&#9;}
++&#9;return nil
++}
++
++// ListMemberships implements groupsync.Tx. It includes expired synchronized
++// rows, which remain inactive until the next replacement or a future cleanup.
++func (t *pgTx) ListMemberships(ctx context.Context, userID access.UserID) ([]groupsync.Membership, error) {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;rawUserID := userID.String()
++&#9;if _, err := access.ParseUserID(rawUserID); err != nil {
++&#9;&#9;return nil, groupsync.ErrAccountNotFound
++&#9;}
++
++&#9;var exists int
++&#9;err := t.tx.QueryRowContext(ctx,
++&#9;&#9;`SELECT 1 FROM users WHERE id = $1::uuid`, rawUserID).Scan(&amp;exists)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return nil, groupsync.ErrAccountNotFound
++&#9;case err != nil:
++&#9;&#9;return nil, fmt.Errorf(&quot;pgstore: check user: %w&quot;, err)
++&#9;}
++
++&#9;out := make([]groupsync.Membership, 0)
++&#9;if err := t.listManual(ctx, rawUserID, userID, &amp;out); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;if err := t.listSynced(ctx, rawUserID, userID, &amp;out); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;sort.Slice(out, func(i, j int) bool {
++&#9;&#9;ti, tj := out[i].TenantID.String(), out[j].TenantID.String()
++&#9;&#9;if ti != tj {
++&#9;&#9;&#9;return ti &lt; tj
++&#9;&#9;}
++&#9;&#9;return out[i].Source &lt; out[j].Source
++&#9;})
++&#9;return out, nil
++}
++
++func (t *pgTx) listManual(ctx context.Context, rawUserID string, userID access.UserID, out *[]groupsync.Membership) error {
++&#9;rows, err := t.tx.QueryContext(ctx,
++&#9;&#9;`SELECT tenant_id::text, role FROM memberships WHERE user_id = $1::uuid`,
++&#9;&#9;rawUserID)
++&#9;if err != nil {
++&#9;&#9;return fmt.Errorf(&quot;pgstore: list manual memberships: %w&quot;, err)
++&#9;}
++&#9;defer rows.Close()
++&#9;for rows.Next() {
++&#9;&#9;var rawTenant, rawRole string
++&#9;&#9;if err := rows.Scan(&amp;rawTenant, &amp;rawRole); err != nil {
++&#9;&#9;&#9;return fmt.Errorf(&quot;pgstore: scan manual membership: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;tenantID, err := tenant.Parse(rawTenant)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return fmt.Errorf(&quot;pgstore: stored tenant id: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;*out = append(*out, groupsync.Membership{
++&#9;&#9;&#9;TenantID: tenantID,
++&#9;&#9;&#9;UserID:   userID,
++&#9;&#9;&#9;Role:     access.Role(rawRole),
++&#9;&#9;&#9;Source:   groupsync.SourceManual,
++&#9;&#9;})
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;return fmt.Errorf(&quot;pgstore: list manual memberships: %w&quot;, err)
++&#9;}
++&#9;return nil
++}
++
++func (t *pgTx) listSynced(ctx context.Context, rawUserID string, userID access.UserID, out *[]groupsync.Membership) error {
++&#9;rows, err := t.tx.QueryContext(ctx,
++&#9;&#9;`SELECT tenant_id::text, role, expires_at FROM synced_memberships WHERE user_id = $1::uuid`,
++&#9;&#9;rawUserID)
++&#9;if err != nil {
++&#9;&#9;return fmt.Errorf(&quot;pgstore: list synchronized memberships: %w&quot;, err)
++&#9;}
++&#9;defer rows.Close()
++&#9;for rows.Next() {
++&#9;&#9;var (
++&#9;&#9;&#9;rawTenant, rawRole string
++&#9;&#9;&#9;expires            time.Time
++&#9;&#9;)
++&#9;&#9;if err := rows.Scan(&amp;rawTenant, &amp;rawRole, &amp;expires); err != nil {
++&#9;&#9;&#9;return fmt.Errorf(&quot;pgstore: scan synchronized membership: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;tenantID, err := tenant.Parse(rawTenant)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return fmt.Errorf(&quot;pgstore: stored tenant id: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;*out = append(*out, groupsync.Membership{
++&#9;&#9;&#9;TenantID:  tenantID,
++&#9;&#9;&#9;UserID:    userID,
++&#9;&#9;&#9;Role:      access.Role(rawRole),
++&#9;&#9;&#9;Source:    groupsync.SourceSynced,
++&#9;&#9;&#9;ExpiresAt: expires.UTC(),
++&#9;&#9;})
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;return fmt.Errorf(&quot;pgstore: list synchronized memberships: %w&quot;, err)
++&#9;}
++&#9;return nil
++}</pre></details></section>
+<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/pgstore/store_test.go#L18">gateway/internal/groupsync/pgstore/store_test.go:18</a><details><summary>Source changes · +401 −0</summary><pre>diff --git a/gateway/internal/groupsync/pgstore/store_test.go b/gateway/internal/groupsync/pgstore/store_test.go
+new file mode 100644
+index 0000000..fe9d646
+--- /dev/null
++++ b/gateway/internal/groupsync/pgstore/store_test.go
+@@ -0,0 +1,401 @@
++package pgstore_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync/groupsynctest&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++func testTenant(t *testing.T, n int) tenant.ID {
++&#9;t.Helper()
++&#9;id, err := tenant.Parse(fmt.Sprintf(&quot;00000000-0000-4000-8000-%012x&quot;, n))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++func testUser(t *testing.T, n int) access.UserID {
++&#9;t.Helper()
++&#9;id, err := access.ParseUserID(fmt.Sprintf(&quot;00000000-0000-4000-8000-%012x&quot;, n))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++func replaceMemberships(store groupsync.Store, user access.UserID, grants []groupsync.Grant) error {
++&#9;return store.InTx(context.Background(), func(tx groupsync.Tx) error {
++&#9;&#9;return tx.ReplaceSyncedMemberships(context.Background(), user, grants)
++&#9;})
++}
++
++func listMemberships(t *testing.T, store groupsync.Store, user access.UserID) []groupsync.Membership {
++&#9;t.Helper()
++&#9;var out []groupsync.Membership
++&#9;err := store.InTx(context.Background(), func(tx groupsync.Tx) error {
++&#9;&#9;var err error
++&#9;&#9;out, err = tx.ListMemberships(context.Background(), user)
++&#9;&#9;return err
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;ListMemberships: %v&quot;, err)
++&#9;}
++&#9;return out
++}
++
++func TestStorePassesTheGroupsyncStoreContract(t *testing.T) {
++&#9;groupsynctest.RunStoreContract(t, func(t *testing.T) groupsynctest.Fixture {
++&#9;&#9;return newFixture(t, openDB(t, 40))
++&#9;})
++}
++
++func TestNewRequiresADatabase(t *testing.T) {
++&#9;if _, err := pgstore.New(nil); err == nil {
++&#9;&#9;t.Error(&quot;a nil database was accepted&quot;)
++&#9;}
++}
++
++func TestSynchronizedMembershipsUseTheirOwnTableAndPreserveManualRows(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;f := newFixture(t, db)
++&#9;alice := testUser(t, 1)
++&#9;tA := testTenant(t, 10)
++&#9;if err := f.SeedAccount(fixtureIssuer, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.SeedTenant(tA, access.KindGroup); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.SeedManual(groupsync.Membership{
++&#9;&#9;TenantID: tA, UserID: alice, Role: access.RoleReader, Source: groupsync.SourceManual,
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;expires := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
++&#9;if err := replaceMemberships(f, alice, []groupsync.Grant{
++&#9;&#9;{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: expires},
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;var manualRole, syncedRole string
++&#9;var syncedExpires time.Time
++&#9;if err := db.QueryRow(
++&#9;&#9;`SELECT role FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tA.String(), alice.String()).Scan(&amp;manualRole); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if manualRole != string(access.RoleReader) {
++&#9;&#9;t.Errorf(&quot;manual role = %q, want reader&quot;, manualRole)
++&#9;}
++&#9;if err := db.QueryRow(
++&#9;&#9;`SELECT role, expires_at FROM synced_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tA.String(), alice.String()).Scan(&amp;syncedRole, &amp;syncedExpires); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if syncedRole != string(access.RoleAdmin) || !syncedExpires.UTC().Equal(expires) {
++&#9;&#9;t.Errorf(&quot;synced row = %q expiring %s, want admin expiring %s&quot;, syncedRole, syncedExpires, expires)
++&#9;}
++&#9;if n := count(t, db, &quot;memberships&quot;); n != 2 { // synthetic owner + alice manual
++&#9;&#9;t.Errorf(&quot;memberships rows = %d, want 2 (manual table untouched by sync)&quot;, n)
++&#9;}
++&#9;if n := count(t, db, &quot;synced_memberships&quot;); n != 1 {
++&#9;&#9;t.Errorf(&quot;synced_memberships rows = %d, want 1&quot;, n)
++&#9;}
++}
++
++func TestConcurrentReplacementsSerializeWithoutDuplicates(t *testing.T) {
++&#9;db := openDB(t, 40)
++&#9;f := newFixture(t, db)
++&#9;alice := testUser(t, 1)
++&#9;tA, tB, tC := testTenant(t, 10), testTenant(t, 11), testTenant(t, 12)
++&#9;if err := f.SeedAccount(fixtureIssuer, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for _, id := range []tenant.ID{tA, tB, tC} {
++&#9;&#9;if err := f.SeedTenant(id, access.KindGroup); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if err := f.SeedManual(groupsync.Membership{
++&#9;&#9;TenantID: tA, UserID: alice, Role: access.RoleReader, Source: groupsync.SourceManual,
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;expires := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
++&#9;grants := [][]groupsync.Grant{
++&#9;&#9;{
++&#9;&#9;&#9;{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: expires},
++&#9;&#9;&#9;{TenantID: tB, Role: access.RoleMember, ExpiresAt: expires},
++&#9;&#9;},
++&#9;&#9;{
++&#9;&#9;&#9;{TenantID: tA, Role: access.RoleReader, ExpiresAt: expires.Add(time.Minute)},
++&#9;&#9;&#9;{TenantID: tC, Role: access.RoleAdmin, ExpiresAt: expires.Add(time.Minute)},
++&#9;&#9;},
++&#9;&#9;{
++&#9;&#9;&#9;{TenantID: tB, Role: access.RoleReader, ExpiresAt: expires.Add(2 * time.Minute)},
++&#9;&#9;},
++&#9;}
++
++&#9;const workers = 12
++&#9;start := make(chan struct{})
++&#9;errs := make(chan error, workers)
++&#9;var wg sync.WaitGroup
++&#9;for i := 0; i &lt; workers; i++ {
++&#9;&#9;set := grants[i%len(grants)]
++&#9;&#9;wg.Add(1)
++&#9;&#9;go func() {
++&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;&lt;-start
++&#9;&#9;&#9;errs &lt;- replaceMemberships(f, alice, set)
++&#9;&#9;}()
++&#9;}
++&#9;close(start)
++&#9;wg.Wait()
++&#9;close(errs)
++&#9;for err := range errs {
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;concurrent replace: %v&quot;, err)
++&#9;&#9;}
++&#9;}
++
++&#9;ms := listMemberships(t, f, alice)
++&#9;var manual int
++&#9;var synced []groupsync.Membership
++&#9;for _, m := range ms {
++&#9;&#9;if m.Source == groupsync.SourceManual {
++&#9;&#9;&#9;manual++
++&#9;&#9;&#9;if m.TenantID != tA || m.Role != access.RoleReader {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;manual row changed: %#v&quot;, m)
++&#9;&#9;&#9;}
++&#9;&#9;} else {
++&#9;&#9;&#9;synced = append(synced, m)
++&#9;&#9;}
++&#9;}
++&#9;if manual != 1 {
++&#9;&#9;t.Fatalf(&quot;manual rows = %d, want 1 in %#v&quot;, manual, ms)
++&#9;}
++&#9;seen := map[string]bool{}
++&#9;for _, m := range synced {
++&#9;&#9;key := m.TenantID.String() + &quot;/&quot; + string(m.Role)
++&#9;&#9;if seen[key] {
++&#9;&#9;&#9;t.Fatalf(&quot;duplicate synchronized row in %#v&quot;, ms)
++&#9;&#9;}
++&#9;&#9;seen[key] = true
++&#9;}
++&#9;matches := false
++&#9;for _, want := range grants {
++&#9;&#9;if len(synced) != len(want) {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;ok := true
++&#9;&#9;for _, g := range want {
++&#9;&#9;&#9;found := false
++&#9;&#9;&#9;for _, m := range synced {
++&#9;&#9;&#9;&#9;if m.TenantID == g.TenantID &amp;&amp; m.Role == g.Role &amp;&amp; m.ExpiresAt.Equal(g.ExpiresAt) {
++&#9;&#9;&#9;&#9;&#9;found = true
++&#9;&#9;&#9;&#9;&#9;break
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if !found {
++&#9;&#9;&#9;&#9;ok = false
++&#9;&#9;&#9;&#9;break
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if ok {
++&#9;&#9;&#9;matches = true
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;}
++&#9;if !matches {
++&#9;&#9;t.Fatalf(&quot;synchronized rows %#v are not one committed grant set&quot;, synced)
++&#9;}
++}
++
++func TestExpiredSynchronizedRowsRemainListedButInactive(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;f := newFixture(t, db)
++&#9;alice := testUser(t, 1)
++&#9;tA := testTenant(t, 10)
++&#9;if err := f.SeedAccount(fixtureIssuer, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.SeedTenant(tA, access.KindGroup); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;now := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
++&#9;expired := now.Add(-time.Hour)
++&#9;if err := replaceMemberships(f, alice, []groupsync.Grant{
++&#9;&#9;{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: expired},
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ms := listMemberships(t, f, alice)
++&#9;if len(ms) != 1 || ms[0].Source != groupsync.SourceSynced || !ms[0].ExpiresAt.Equal(expired) {
++&#9;&#9;t.Fatalf(&quot;ListMemberships = %#v, want expired synchronized row&quot;, ms)
++&#9;}
++&#9;if ms[0].ActiveAt(now) {
++&#9;&#9;t.Error(&quot;expired synchronized row reports active&quot;)
++&#9;}
++&#9;if _, ok := groupsync.ResolveMembership(ms, tA, alice, now); ok {
++&#9;&#9;t.Error(&quot;expired synchronized row resolved into an effective membership&quot;)
++&#9;}
++}
++
++func TestCanceledTransactionRollsBackAndPanicReleasesTheConnection(t *testing.T) {
++&#9;db := openDB(t, 1)
++&#9;f := newFixture(t, db)
++&#9;alice := testUser(t, 1)
++&#9;tA := testTenant(t, 10)
++&#9;if err := f.SeedAccount(fixtureIssuer, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := f.SeedTenant(tA, access.KindGroup); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;expires := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
++
++&#9;ctx, cancel := context.WithCancel(context.Background())
++&#9;err := f.InTx(ctx, func(tx groupsync.Tx) error {
++&#9;&#9;if err := tx.ReplaceSyncedMemberships(ctx, alice, []groupsync.Grant{
++&#9;&#9;&#9;{TenantID: tA, Role: access.RoleAdmin, ExpiresAt: expires},
++&#9;&#9;}); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;cancel()
++&#9;&#9;return nil
++&#9;})
++&#9;if !errors.Is(err, context.Canceled) {
++&#9;&#9;t.Fatalf(&quot;canceled InTx err = %v, want context.Canceled&quot;, err)
++&#9;}
++&#9;if ms := listMemberships(t, f, alice); len(ms) != 0 {
++&#9;&#9;t.Fatalf(&quot;canceled transaction left rows: %#v&quot;, ms)
++&#9;}
++
++&#9;boom := errors.New(&quot;callback panic&quot;)
++&#9;func() {
++&#9;&#9;defer func() {
++&#9;&#9;&#9;if recovered := recover(); recovered != boom {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;callback panic = %v, want boom&quot;, recovered)
++&#9;&#9;&#9;}
++&#9;&#9;}()
++&#9;&#9;_ = f.InTx(context.Background(), func(groupsync.Tx) error { panic(boom) })
++&#9;}()
++&#9;probe, stop := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;defer stop()
++&#9;if err := db.PingContext(probe); err != nil {
++&#9;&#9;t.Fatalf(&quot;connection unavailable after panic: %v&quot;, err)
++&#9;}
++}
++
++type conflictError struct{ state string }
++
++func (e *conflictError) Error() string    { return &quot;driver conflict&quot; }
++func (e *conflictError) SQLState() string { return e.state }
++
++func TestSQLStateConflictsAreReportedAsRetryable(t *testing.T) {
++&#9;db := openDB(t, 4)
++&#9;f := newFixture(t, db)
++&#9;for _, state := range []string{&quot;40001&quot;, &quot;40P01&quot;} {
++&#9;&#9;cause := &amp;conflictError{state: state}
++&#9;&#9;err := f.InTx(context.Background(), func(groupsync.Tx) error { return cause })
++&#9;&#9;if !errors.Is(err, groupsync.ErrRetry) {
++&#9;&#9;&#9;t.Errorf(&quot;SQLSTATE %s err = %v, want ErrRetry&quot;, state, err)
++&#9;&#9;}
++&#9;&#9;if !errors.Is(err, cause) {
++&#9;&#9;&#9;t.Errorf(&quot;SQLSTATE %s lost the driver cause: %v&quot;, state, err)
++&#9;&#9;}
++&#9;}
++&#9;other := &amp;conflictError{state: &quot;23514&quot;}
++&#9;err := f.InTx(context.Background(), func(groupsync.Tx) error { return other })
++&#9;if errors.Is(err, groupsync.ErrRetry) {
++&#9;&#9;t.Errorf(&quot;non-conflict SQLSTATE reported as retryable: %v&quot;, err)
++&#9;}
++&#9;if !errors.Is(err, other) {
++&#9;&#9;t.Errorf(&quot;callback error changed: %v&quot;, err)
++&#9;}
++}
++
++func TestEngineReconcilePersistsAndRevokesSyncedMemberships(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;f := newFixture(t, db)
++&#9;alice := testUser(t, 1)
++&#9;tA, tB := testTenant(t, 10), testTenant(t, 11)
++&#9;const issuer = &quot;https://sso.example/realms/openhands&quot;
++&#9;if err := f.SeedAccount(issuer, &quot;alice&quot;, alice); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for _, id := range []tenant.ID{tA, tB} {
++&#9;&#9;if err := f.SeedTenant(id, access.KindGroup); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if err := f.SeedManual(groupsync.Membership{
++&#9;&#9;TenantID: tA, UserID: alice, Role: access.RoleReader, Source: groupsync.SourceManual,
++&#9;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;table, err := groupsync.NewMappingTable(
++&#9;&#9;groupsync.Mapping{Issuer: issuer, GroupID: &quot;admins&quot;, TenantID: tA, MaxRole: access.RoleAdmin},
++&#9;&#9;groupsync.Mapping{Issuer: issuer, GroupID: &quot;readers&quot;, TenantID: tB, MaxRole: access.RoleReader},
++&#9;)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
++&#9;engine, err := groupsync.NewEngine(f, table, groupsync.Options{Now: func() time.Time { return now }})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx := context.Background()
++
++&#9;res, err := engine.Reconcile(ctx, groupsync.VerifiedClaims{
++&#9;&#9;Issuer: issuer, Subject: &quot;alice&quot;, Groups: []string{&quot;admins&quot;, &quot;readers&quot;},
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if res.UserID != alice || len(res.Grants) != 2 {
++&#9;&#9;t.Fatalf(&quot;first reconcile = %#v&quot;, res)
++&#9;}
++&#9;ms := listMemberships(t, f, alice)
++&#9;if len(ms) != 3 {
++&#9;&#9;t.Fatalf(&quot;memberships = %#v, want manual + 2 synced&quot;, ms)
++&#9;}
++
++&#9;_, err = engine.Reconcile(ctx, groupsync.VerifiedClaims{
++&#9;&#9;Issuer: issuer, Subject: &quot;alice&quot;, Groups: []string{&quot;readers&quot;},
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ms = listMemberships(t, f, alice)
++&#9;if len(ms) != 2 {
++&#9;&#9;t.Fatalf(&quot;after revocation = %#v, want manual + readers synced&quot;, ms)
++&#9;}
++&#9;var manualKept, adminRevoked, readerSynced bool
++&#9;for _, m := range ms {
++&#9;&#9;switch {
++&#9;&#9;case m.TenantID == tA &amp;&amp; m.Source == groupsync.SourceManual &amp;&amp; m.Role == access.RoleReader:
++&#9;&#9;&#9;manualKept = true
++&#9;&#9;case m.TenantID == tA &amp;&amp; m.Source == groupsync.SourceSynced:
++&#9;&#9;&#9;adminRevoked = true
++&#9;&#9;case m.TenantID == tB &amp;&amp; m.Source == groupsync.SourceSynced &amp;&amp; m.Role == access.RoleReader:
++&#9;&#9;&#9;readerSynced = true
++&#9;&#9;}
++&#9;}
++&#9;if !manualKept || adminRevoked || !readerSynced {
++&#9;&#9;t.Errorf(&quot;after revocation memberships = %#v (manualKept=%v adminRevoked=%v readerSynced=%v)&quot;,
++&#9;&#9;&#9;ms, manualKept, adminRevoked, readerSynced)
++&#9;}
++}</pre></details></section>
+<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/groupsync/storage.go#L1">gateway/internal/groupsync/storage.go:1</a><details><summary>Source changes · +48 −0</summary><pre>diff --git a/gateway/internal/groupsync/storage.go b/gateway/internal/groupsync/storage.go
+new file mode 100644
+index 0000000..69c282b
+--- /dev/null
++++ b/gateway/internal/groupsync/storage.go
+@@ -0,0 +1,48 @@
++package groupsync
++
++import (
++&#9;&quot;context&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++)
++
++// Store is the narrow transactional persistence port. This package contains no
++// SQL, no schema and no route; an adapter owns the transaction and must pass
++// groupsynctest.RunStoreContract before it is wired to the engine.
++type Store interface {
++&#9;// InTx runs fn in one transaction. The transaction commits only if fn
++&#9;// returns nil; any error rolls back every write made through tx, including
++&#9;// a ReplaceSyncedMemberships that already mutated state before a later
++&#9;// error. A conflict that may be retried from scratch is reported as
++&#9;// ErrRetry; fn may run more than once and must not have side effects
++&#9;// outside tx. Context cancellation must not commit.
++&#9;InTx(ctx context.Context, fn func(tx Tx) error) error
++}
++
++// Tx is the set of atomic operations reconciliation needs.
++type Tx interface {
++&#9;// ResolveUser returns the account id keyed by the exact pair (issuer,
++&#9;// subject), compared byte for byte. It never matches by email or name and
++&#9;// returns ErrAccountNotFound when no account exists.
++&#9;ResolveUser(ctx context.Context, issuer, subject string) (access.UserID, error)
++
++&#9;// ReplaceSyncedMemberships atomically replaces the complete synchronized
++&#9;// membership set of userID with grants:
++&#9;//
++&#9;//   - existing synchronized rows not present in grants are removed;
++&#9;//   - each grant upserts one synchronized row for its tenant (idempotent,
++&#9;//     no duplicate rows);
++&#9;//   - SourceManual rows are never modified or deleted, including a manual
++&#9;//     row for the same tenant and user;
++&#9;//   - validation happens before any observable change: an unknown or
++&#9;//     invalid user yields ErrAccountNotFound, a non-canonical tenant, owner
++&#9;//     or unknown role, zero expiry or duplicate tenant yields
++&#9;//     ErrInvalidGrant, and a missing or personal target tenant yields
++&#9;//     ErrInvalidTarget. A failed call leaves the previous state intact.
++&#9;ReplaceSyncedMemberships(ctx context.Context, userID access.UserID, grants []Grant) error
++
++&#9;// ListMemberships returns every manual and synchronized row for userID
++&#9;// (including expired rows), sorted deterministically by tenant id then
++&#9;// source. It returns ErrAccountNotFound for an unknown account.
++&#9;ListMemberships(ctx context.Context, userID access.UserID) ([]Membership, error)
++}</pre></details></section>
+<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/spaces/README.md#L1">gateway/internal/spaces/README.md:1</a><details><summary>Source changes · +5 −2</summary><pre>diff --git a/gateway/internal/spaces/README.md b/gateway/internal/spaces/README.md
+index 146e9ef..f9cd7f3 100644
+--- a/gateway/internal/spaces/README.md
++++ b/gateway/internal/spaces/README.md
+@@ -12,6 +12,7 @@ fait partie du lot #8. Le service de création vérifie la même liste à chaque
+
+ ```json
+ {
++  &quot;can_create_group&quot;: true,
+   &quot;tenants&quot;: [
+     { &quot;id&quot;: &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;, &quot;kind&quot;: &quot;personal&quot;, &quot;name&quot;: null, &quot;role&quot;: &quot;owner&quot; },
+     { &quot;id&quot;: &quot;9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d&quot;, &quot;kind&quot;: &quot;group&quot;, &quot;name&quot;: &quot;Plateforme&quot;, &quot;role&quot;: &quot;member&quot; }
+@@ -21,15 +22,16 @@ fait partie du lot #8. Le service de création vérifie la même liste à chaque
+
+ | Champ | Valeur |
+ |---|---|
++| `can_create_group` | Champ facultatif à la racine, présent avec la valeur `true` si la création est autorisée. |
+ | `id` | UUID canonique minuscule du tenant. |
+ | `kind` | `personal` ou `group`. |
+ | `name` | Nom du groupe (`tenants.name`, migration 0002). `null` pour un espace personnel : le client affiche son propre libellé traduit. |
+ | `role` | `owner`, `admin`, `member` ou `reader` : rôle du compte dans ce tenant. |
+
+-- Un compte sans adhésion, ou inconnu de la base, reçoit `{&quot;tenants&quot;:[]}` (200).
++- Un compte sans adhésion, ou inconnu de la base, reçoit un tableau `tenants` vide (200).
+ - Tri déterministe : l&#x27;espace personnel d&#x27;abord, puis les groupes par nom (sans
+   tenir compte de la casse, puis nom exact), puis par `id`.
+-- Aucun champ supplémentaire : l&#x27;enveloppe est un objet, comme `GET /v1/tenants/{id}/agents`.
++- L’autorisation de créer un groupe est indépendante des adhésions existantes.
+
+ Erreurs, en `application/problem+json` (`{code,title,status,request_id}`, type
+ `httpapi.Problem`), sans identité, nom, requête SQL ni texte de cause :
+@@ -80,6 +82,7 @@ un : le libellé est une affaire de traduction côté client.
+ h, err := spaces.New(spaces.Config{
+     Authenticator: auth,   // httpapi.Authenticator du serveur
+     DB:            db,     // *sql.DB, driver pgx (github.com/jackc/pgx/v5/stdlib)
++    GroupCreators: creators, // nil masque la création
+     Policy:        policy, // provision.ParsePolicy(...)
+ })
+ mux.Handle(spaces.Pattern, h)</pre></details></section>
+<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/spaces/doc.go#L1">gateway/internal/spaces/doc.go:1</a><details><summary>Source changes · +4 −0</summary><pre>diff --git a/gateway/internal/spaces/doc.go b/gateway/internal/spaces/doc.go
+index deb361a..29272a0 100644
+--- a/gateway/internal/spaces/doc.go
++++ b/gateway/internal/spaces/doc.go
+@@ -8,6 +8,10 @@
+ //&#9;{&quot;tenants&quot;:[{&quot;id&quot;:&quot;&lt;uuid&gt;&quot;,&quot;kind&quot;:&quot;personal&quot;,&quot;name&quot;:null,&quot;role&quot;:&quot;owner&quot;},
+ //&#9;            {&quot;id&quot;:&quot;&lt;uuid&gt;&quot;,&quot;kind&quot;:&quot;group&quot;,&quot;name&quot;:&quot;Plateforme&quot;,&quot;role&quot;:&quot;member&quot;}]}
+ //
++// The top-level can_create_group field is present and true only when the
++// policy exposes groups and GroupCreators allows this identity. Omission
++// means creation is unavailable, regardless of the account’s memberships.
++//
+ // Every entry has exactly id, kind, name and role. name is the group name
+ // (tenants.name, migration 0002) for a group and null for a personal space: the
+ // client shows its own translated label for it. An account without any space</pre></details></section>
+<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/internal/spaces/spaces.go#L55">gateway/internal/spaces/spaces.go:55</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/internal/spaces/spaces.go b/gateway/internal/spaces/spaces.go
+index 0154dcc..66c983c 100644
+--- a/gateway/internal/spaces/spaces.go
++++ b/gateway/internal/spaces/spaces.go
+@@ -26,7 +26,7 @@ import (
+ // exact pattern.
+ const Pattern = &quot;/v1/tenants&quot;
+
+-// Config holds everything a Handler needs. There is no default for any field.
++// Config holds everything a Handler needs. GroupCreators is optional and defaults to deny.
+ type Config struct {
+ &#9;// Authenticator establishes the identity from server-verified material.
+ &#9;Authenticator httpapi.Authenticator</pre></details></section>
+<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/migrations/sql/0011_group_sync.down.sql#L6">gateway/migrations/sql/0011_group_sync.down.sql:6</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/gateway/migrations/sql/0011_group_sync.down.sql b/gateway/migrations/sql/0011_group_sync.down.sql
+new file mode 100644
+index 0000000..696ecc8
+--- /dev/null
++++ b/gateway/migrations/sql/0011_group_sync.down.sql
+@@ -0,0 +1,10 @@
++-- Rollback of 0011_group_sync. It removes the synchronized memberships table,
++-- its trigger/function and the effective_memberships view. Manual memberships
++-- and the 0001/0002 objects are untouched.
++BEGIN;
++
++DROP VIEW IF EXISTS effective_memberships;
++DROP TABLE IF EXISTS synced_memberships;
++DROP FUNCTION IF EXISTS enforce_synced_membership_group_only();
++
++COMMIT;</pre></details></section>
+<section id="f30"><a href="https://github.com/pcolson-inherent/OpenHands/blob/eb2ca2ad2e4b9bb6a0fe4b821078f1e8b0c022ac/gateway/migrations/sql/0011_group_sync.up.sql#L15">gateway/migrations/sql/0011_group_sync.up.sql:15</a><details><summary>Source changes · +123 −0</summary><pre>diff --git a/gateway/migrations/sql/0011_group_sync.up.sql b/gateway/migrations/sql/0011_group_sync.up.sql
+new file mode 100644
+index 0000000..2e68d35
+--- /dev/null
++++ b/gateway/migrations/sql/0011_group_sync.up.sql
+@@ -0,0 +1,123 @@
++-- 0011_group_sync: synchronized memberships derived from verified OIDC groups
++-- (#11 / T05).
++--
++-- Synchronized rows live in their own table so the manual memberships table
++-- and its (tenant_id, user_id) primary key and trigger invariants from 0001
++-- stay untouched. A user can therefore hold a manual membership and a
++-- synchronized membership in the same group tenant at the same time.
++--
++-- Synchronization never grants owner, never targets a personal tenant and
++-- always carries a strict expiry. The effective_memberships view exposes one
++-- row per (tenant_id, user_id, role) with the strongest active role for access
++-- consumers.
++BEGIN;
++
++CREATE TABLE synced_memberships (
++    tenant_id uuid NOT NULL,
++    user_id uuid NOT NULL,
++    role text NOT NULL,
++    expires_at timestamptz NOT NULL,
++    created_at timestamptz NOT NULL DEFAULT now(),
++    PRIMARY KEY (tenant_id, user_id),
++    CONSTRAINT synced_memberships_role_check
++        CHECK (role IN (&#x27;admin&#x27;, &#x27;member&#x27;, &#x27;reader&#x27;)),
++    CONSTRAINT synced_memberships_tenant_id_fkey
++        FOREIGN KEY (tenant_id) REFERENCES tenants (id) ON DELETE CASCADE,
++    CONSTRAINT synced_memberships_user_id_fkey
++        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
++);
++
++COMMENT ON TABLE synced_memberships IS
++    &#x27;Synchronized memberships derived from verified OIDC groups. Separate from manual memberships; never owner and never targeting a personal tenant.&#x27;;
++COMMENT ON COLUMN synced_memberships.expires_at IS
++    &#x27;Strict expiry: the synchronized membership is inactive at expires_at and after.&#x27;;
++
++CREATE INDEX synced_memberships_user_id_idx ON synced_memberships (user_id);
++CREATE INDEX synced_memberships_expires_at_idx ON synced_memberships (expires_at);
++
++CREATE FUNCTION enforce_synced_membership_group_only()
++RETURNS trigger
++LANGUAGE plpgsql
++AS $$
++DECLARE
++    v_kind text;
++BEGIN
++    -- Use the same tenant lock as manual mutations. Group readers hold
++    -- FOR SHARE until they finish their authorization and catalog read.
++    IF TG_OP = &#x27;DELETE&#x27; THEN
++        PERFORM id FROM tenants WHERE id = OLD.tenant_id FOR NO KEY UPDATE;
++        RETURN OLD;
++    END IF;
++    IF TG_OP = &#x27;UPDATE&#x27; AND (OLD.tenant_id, OLD.user_id) IS DISTINCT FROM (NEW.tenant_id, NEW.user_id) THEN
++        RAISE EXCEPTION &#x27;immutable synchronized membership key&#x27; USING ERRCODE = &#x27;23514&#x27;;
++    END IF;
++
++    SELECT kind INTO v_kind
++    FROM tenants
++    WHERE id = NEW.tenant_id FOR NO KEY UPDATE;
++
++    IF NOT FOUND OR v_kind &lt;&gt; &#x27;group&#x27; THEN
++        RAISE EXCEPTION &#x27;synced memberships only target group tenants&#x27;
++            USING ERRCODE = &#x27;23514&#x27;;
++    END IF;
++
++    RETURN NEW;
++END;
++$$;
++
++CREATE TRIGGER synced_memberships_group_only
++    BEFORE INSERT OR UPDATE OR DELETE ON synced_memberships
++    FOR EACH ROW EXECUTE FUNCTION enforce_synced_membership_group_only();
++
++-- Effective memberships for access decisions: exactly (tenant_id, user_id,
++-- role), at most one row per (tenant_id, user_id), strongest role wins.
++-- Manual rows never expire; synchronized rows are considered only on group
++-- tenants, only for sync roles (never owner) and only while expires_at &gt; statement_timestamp()
++-- (strict boundary). Expired synchronized rows are ignored, so a manual row in
++-- the same tenant remains effective.
++CREATE VIEW effective_memberships AS
++SELECT DISTINCT ON (tenant_id, user_id)
++       tenant_id,
++       user_id,
++       role
++FROM (
++    SELECT m.tenant_id,
++           m.user_id,
++           m.role,
++           CASE m.role
++               WHEN &#x27;owner&#x27; THEN 4
++               WHEN &#x27;admin&#x27; THEN 3
++               WHEN &#x27;member&#x27; THEN 2
++               WHEN &#x27;reader&#x27; THEN 1
++               ELSE 0
++           END AS role_rank
++    FROM memberships m
++    UNION ALL
++    SELECT s.tenant_id,
++           s.user_id,
++           s.role,
++           CASE s.role
++               WHEN &#x27;admin&#x27; THEN 3
++               WHEN &#x27;member&#x27; THEN 2
++               WHEN &#x27;reader&#x27; THEN 1
++               ELSE 0
++           END AS role_rank
++    FROM synced_memberships s
++    JOIN tenants t ON t.id = s.tenant_id
++    WHERE t.kind = &#x27;group&#x27;
++      AND s.role IN (&#x27;admin&#x27;, &#x27;member&#x27;, &#x27;reader&#x27;)
++      AND s.expires_at &gt; statement_timestamp()
++) AS candidates
++WHERE role_rank &gt; 0
++ORDER BY tenant_id, user_id, role_rank DESC;
++
++COMMENT ON VIEW effective_memberships IS
++    &#x27;Effective memberships for access consumers: exactly (tenant_id, user_id, role), at most one row per (tenant_id, user_id). Combines manual memberships with non-expired synchronized memberships on group tenants, takes the strongest role (owner &gt; admin &gt; member &gt; reader), ignores expired synchronized rows and never returns a synchronized owner. Read synced_memberships or memberships when the membership source or expiry is required.&#x27;;
++COMMENT ON COLUMN effective_memberships.tenant_id IS
++    &#x27;Tenant whose effective membership this row describes.&#x27;;
++COMMENT ON COLUMN effective_memberships.user_id IS
++    &#x27;Gateway account whose effective membership this row describes.&#x27;;
++COMMENT ON COLUMN effective_memberships.role IS
++    &#x27;Strongest active role for the (tenant_id, user_id) pair: owner, admin, member or reader.&#x27;;
++
++COMMIT;</pre></details></section>
+</main>
