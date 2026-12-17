@@ -1,0 +1,3916 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Transferring ownership safely</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Transferring ownership safely</b><a href="#f0">api/openapi.json · +90 −0</a><a href="#f1">gateway/managed.go · +15 −1</a><a href="#f2">gateway/memberships_test.go · +82 −0</a><a href="#f3">httpapi/contract_test.go · +5 −0</a><a href="#f4">memberships/README.md · +180 −0</a><a href="#f5">memberships/archive.go · +73 −0</a><a href="#f6">memberships/archive_test.go · +211 −0</a><a href="#f7">memberships/concurrency_test.go · +347 −0</a><a href="#f8">memberships/doc.go · +37 −0</a><a href="#f9">memberships/errors.go · +63 −0</a><a href="#f10">memberships/handler.go · +371 −0</a><a href="#f11">memberships/handler_test.go · +342 −0</a><a href="#f12">memberships/harness_test.go · +384 −0</a><a href="#f13">memberships/policy_test.go · +124 −0</a><a href="#f14">memberships/postgres.go · +68 −0</a><a href="#f15">memberships/postgres_test.go · +225 −0</a><a href="#f16">memberships/service.go · +389 −0</a><a href="#f17">memberships/service_test.go · +541 −0</a><a href="#f18">memberships/session.go · +69 −0</a><a href="#f19">memberships/session_test.go · +132 −0</a></nav><main><h1>One group, one transaction</h1><p>Previously, group membership changes required database access. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/cmd/gateway/memberships_test.go#L10">managed gateway test</a> now drives five mutations with session cookies and CSRF tokens.</p>
+<svg viewBox="0 0 760 170" role="img" aria-label="Before transfer Alice owns the group and Bob is a member. One transaction makes Bob owner and Alice admin."><rect x="4" y="12" width="216" height="138" rx="12" fill="#c6eee1"/><rect x="540" y="12" width="216" height="138" rx="12" fill="#c6eee1"/><path d="M220 83H539l-12 -7v14l12 -7" stroke="#345467" fill="#345467"/><rect x="264" y="53" width="232" height="60" rx="12" fill="#ffdec0"/><text x="112" y="48">Before</text><text x="112" y="84">Alice · owner</text><text x="112" y="118">Bob · member</text><text x="380" y="88">Lock → check → commit</text><text x="648" y="48">After</text><text x="648" y="84">Alice · admin</text><text x="648" y="118">Bob · owner</text></svg>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/service.go#L246">tenant lock</a> serializes competing changes in the same group. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/service.go#L127">transfer</a> changes both roles together. The former owner may then <a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/service.go#L117">leave</a> while keeping their personal space.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +90 −0</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+index b7e65d8..7e0c923 100644
+--- a/gateway/api/openapi.json
++++ b/gateway/api/openapi.json
+@@ -52,6 +52,93 @@
+         }
+       }
+     },
++    &quot;/v1/tenants/{tenant_id}/members&quot;: {
++      &quot;post&quot;: {
++        &quot;operationId&quot;: &quot;addGroupMember&quot;,
++        &quot;security&quot;: [{&quot;webSession&quot;: []}],
++        &quot;parameters&quot;: [{&quot;$ref&quot;: &quot;#/components/parameters/TenantId&quot;}, {&quot;name&quot;: &quot;Origin&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}, {&quot;name&quot;: &quot;X-CSRF-Token&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}],
++        &quot;requestBody&quot;: {&quot;required&quot;: true, &quot;content&quot;: {&quot;application/json&quot;: {&quot;schema&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;user_id&quot;, &quot;role&quot;], &quot;properties&quot;: {&quot;user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;role&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;]}}, &quot;additionalProperties&quot;: false}}}},
++        &quot;responses&quot;: {
++          &quot;201&quot;: {&quot;description&quot;: &quot;Group membership updated.&quot;, &quot;content&quot;: {&quot;application/json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/Member&quot;}}}},
++          &quot;401&quot;: {&quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot;},
++          &quot;400&quot;: {&quot;description&quot;: &quot;Invalid identifier or input&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;403&quot;: {&quot;description&quot;: &quot;Origin, CSRF or membership permission denied&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;404&quot;: {&quot;description&quot;: &quot;Account or membership not found&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;409&quot;: {&quot;description&quot;: &quot;Ownership or membership conflict&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;413&quot;: {&quot;description&quot;: &quot;Request too large&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;415&quot;: {&quot;description&quot;: &quot;Expected application/json&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;503&quot;: {&quot;description&quot;: &quot;Session or storage unavailable&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}}
++        }
++      }
++    },
++    &quot;/v1/tenants/{tenant_id}/members/{user_id}&quot;: {
++      &quot;patch&quot;: {
++        &quot;operationId&quot;: &quot;changeGroupMemberRole&quot;,
++        &quot;security&quot;: [{&quot;webSession&quot;: []}],
++        &quot;parameters&quot;: [{&quot;$ref&quot;: &quot;#/components/parameters/TenantId&quot;}, {&quot;name&quot;: &quot;Origin&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}, {&quot;name&quot;: &quot;X-CSRF-Token&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}, {&quot;name&quot;: &quot;user_id&quot;, &quot;in&quot;: &quot;path&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}}],
++        &quot;requestBody&quot;: {&quot;required&quot;: true, &quot;content&quot;: {&quot;application/json&quot;: {&quot;schema&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;role&quot;], &quot;properties&quot;: {&quot;role&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;]}}, &quot;additionalProperties&quot;: false}}}},
++        &quot;responses&quot;: {
++          &quot;200&quot;: {&quot;description&quot;: &quot;Group membership updated.&quot;, &quot;content&quot;: {&quot;application/json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/Member&quot;}}}},
++          &quot;401&quot;: {&quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot;},
++          &quot;400&quot;: {&quot;description&quot;: &quot;Invalid identifier or input&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;403&quot;: {&quot;description&quot;: &quot;Origin, CSRF or membership permission denied&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;404&quot;: {&quot;description&quot;: &quot;Account or membership not found&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;409&quot;: {&quot;description&quot;: &quot;Ownership or membership conflict&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;413&quot;: {&quot;description&quot;: &quot;Request too large&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;415&quot;: {&quot;description&quot;: &quot;Expected application/json&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;503&quot;: {&quot;description&quot;: &quot;Session or storage unavailable&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}}
++        }
++      },
++      &quot;delete&quot;: {
++        &quot;operationId&quot;: &quot;removeGroupMember&quot;,
++        &quot;security&quot;: [{&quot;webSession&quot;: []}],
++        &quot;parameters&quot;: [{&quot;$ref&quot;: &quot;#/components/parameters/TenantId&quot;}, {&quot;name&quot;: &quot;Origin&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}, {&quot;name&quot;: &quot;X-CSRF-Token&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}, {&quot;name&quot;: &quot;user_id&quot;, &quot;in&quot;: &quot;path&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}}],
++        &quot;responses&quot;: {
++          &quot;204&quot;: {&quot;description&quot;: &quot;Group membership updated.&quot;},
++          &quot;401&quot;: {&quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot;},
++          &quot;400&quot;: {&quot;description&quot;: &quot;Invalid identifier or input&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;403&quot;: {&quot;description&quot;: &quot;Origin, CSRF or membership permission denied&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;404&quot;: {&quot;description&quot;: &quot;Account or membership not found&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;409&quot;: {&quot;description&quot;: &quot;Ownership or membership conflict&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;503&quot;: {&quot;description&quot;: &quot;Session or storage unavailable&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}}
++        }
++      }
++    },
++    &quot;/v1/tenants/{tenant_id}/leave&quot;: {
++      &quot;post&quot;: {
++        &quot;operationId&quot;: &quot;leaveGroup&quot;,
++        &quot;security&quot;: [{&quot;webSession&quot;: []}],
++        &quot;parameters&quot;: [{&quot;$ref&quot;: &quot;#/components/parameters/TenantId&quot;}, {&quot;name&quot;: &quot;Origin&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}, {&quot;name&quot;: &quot;X-CSRF-Token&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}],
++        &quot;responses&quot;: {
++          &quot;204&quot;: {&quot;description&quot;: &quot;Group membership updated.&quot;},
++          &quot;401&quot;: {&quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot;},
++          &quot;400&quot;: {&quot;description&quot;: &quot;Invalid identifier or input&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;403&quot;: {&quot;description&quot;: &quot;Origin, CSRF or membership permission denied&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;404&quot;: {&quot;description&quot;: &quot;Account or membership not found&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;409&quot;: {&quot;description&quot;: &quot;Ownership or membership conflict&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;503&quot;: {&quot;description&quot;: &quot;Session or storage unavailable&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}}
++        }
++      }
++    },
++    &quot;/v1/tenants/{tenant_id}/ownership-transfer&quot;: {
++      &quot;post&quot;: {
++        &quot;operationId&quot;: &quot;transferGroupOwnership&quot;,
++        &quot;security&quot;: [{&quot;webSession&quot;: []}],
++        &quot;parameters&quot;: [{&quot;$ref&quot;: &quot;#/components/parameters/TenantId&quot;}, {&quot;name&quot;: &quot;Origin&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}, {&quot;name&quot;: &quot;X-CSRF-Token&quot;, &quot;in&quot;: &quot;header&quot;, &quot;required&quot;: true, &quot;schema&quot;: {&quot;type&quot;: &quot;string&quot;}}],
++        &quot;requestBody&quot;: {&quot;required&quot;: true, &quot;content&quot;: {&quot;application/json&quot;: {&quot;schema&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;user_id&quot;], &quot;properties&quot;: {&quot;user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}}, &quot;additionalProperties&quot;: false}}}},
++        &quot;responses&quot;: {
++          &quot;200&quot;: {&quot;description&quot;: &quot;Group membership updated.&quot;, &quot;content&quot;: {&quot;application/json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/OwnershipChange&quot;}}}},
++          &quot;401&quot;: {&quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot;},
++          &quot;400&quot;: {&quot;description&quot;: &quot;Invalid identifier or input&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;403&quot;: {&quot;description&quot;: &quot;Origin, CSRF or membership permission denied&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;404&quot;: {&quot;description&quot;: &quot;Account or membership not found&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;409&quot;: {&quot;description&quot;: &quot;Ownership or membership conflict&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;413&quot;: {&quot;description&quot;: &quot;Request too large&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;415&quot;: {&quot;description&quot;: &quot;Expected application/json&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}},
++          &quot;503&quot;: {&quot;description&quot;: &quot;Session or storage unavailable&quot;, &quot;content&quot;: {&quot;application/problem+json&quot;: {&quot;schema&quot;: {&quot;$ref&quot;: &quot;#/components/schemas/MembershipProblem&quot;}}}}
++        }
++      }
++    },
+     &quot;/v1/tenants/{tenant_id}/agents&quot;: {
+       &quot;get&quot;: {
+         &quot;operationId&quot;: &quot;listTenantAgents&quot;,
+@@ -146,6 +233,9 @@
+           &quot;agents&quot;: { &quot;type&quot;: &quot;array&quot;, &quot;items&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Agent&quot; } }
+         }
+       },
++      &quot;Member&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;user_id&quot;, &quot;role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;role&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;]}}, &quot;additionalProperties&quot;: false},
++      &quot;OwnershipChange&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;owner_user_id&quot;, &quot;former_owner_role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;owner_user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;former_owner_role&quot;: {&quot;const&quot;: &quot;admin&quot;}}, &quot;additionalProperties&quot;: false},
++      &quot;MembershipProblem&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;title&quot;, &quot;status&quot;, &quot;code&quot;], &quot;properties&quot;: {&quot;title&quot;: {&quot;type&quot;: &quot;string&quot;}, &quot;status&quot;: {&quot;type&quot;: &quot;integer&quot;}, &quot;code&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;invalid_user&quot;, &quot;invalid_role&quot;, &quot;invalid_body&quot;, &quot;payload_too_large&quot;, &quot;unsupported_media_type&quot;, &quot;forbidden&quot;, &quot;not_found&quot;, &quot;owner_must_transfer&quot;, &quot;conflict&quot;, &quot;unavailable&quot;, &quot;origin_not_allowed&quot;, &quot;invalid_csrf_token&quot;]}, &quot;request_id&quot;: {&quot;type&quot;: &quot;string&quot;}}},
+       &quot;Problem&quot;: {
+         &quot;type&quot;: &quot;object&quot;,
+         &quot;description&quot;: &quot;RFC 9457 problem details. Never contains tokens, identity, or upstream error text.&quot;,</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/cmd/gateway/managed.go#L69">gateway/cmd/gateway/managed.go:69</a><details><summary>Source changes · +15 −1</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index 206b91e..17a8d38 100644
+--- a/gateway/cmd/gateway/managed.go
++++ b/gateway/cmd/gateway/managed.go
+@@ -14,6 +14,7 @@ import (
+ &#9;&quot;github.com/jackc/pgx/v5/stdlib&quot;
+
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/memberships&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
+ &#9;provisionpg &quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore&quot;
+@@ -51,6 +52,7 @@ type managedStack struct {
+ &#9;pool   *pgxpool.Pool
+ &#9;db     *sql.DB
+
++&#9;members      http.Handler
+ &#9;sessions     *session.Manager
+ &#9;auth         *oidc.Authenticator
+ &#9;transactions *sessionpg.TransactionStore
+@@ -122,6 +124,13 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;&#9;return nil, err
+ &#9;}
+
++&#9;m.members, err = memberships.NewPostgresHandler(memberships.Config{
++&#9;&#9;DB: m.db, Sessions: m.sessions, Policy: cfg.Policy, Logger: m.logger,
++&#9;})
++&#9;if err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;membership handler: %w&quot;, err)
++&#9;}
++
+ &#9;accounts, err := provisionpg.New(m.db)
+ &#9;if err != nil {
+ &#9;&#9;return nil, fmt.Errorf(&quot;account store: %w&quot;, err)
+@@ -186,7 +195,12 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
+ // mount puts the browser routes (/auth/login, /auth/callback, /auth/session,
+ // /auth/logout) and the session middleware around the gateway handler.
+ func (m *managedStack) mount(gateway http.Handler) http.Handler {
+-&#9;return m.sessions.Handler(m.auth, gateway)
++&#9;mux := http.NewServeMux()
++&#9;for _, pattern := range memberships.Patterns() {
++&#9;&#9;mux.Handle(pattern, m.members)
++&#9;}
++&#9;mux.Handle(&quot;/&quot;, gateway)
++&#9;return m.sessions.Handler(m.auth, mux)
+ }
+
+ // Check is the readiness check of the identity dependency: PostgreSQL</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/cmd/gateway/memberships_test.go#L11">gateway/cmd/gateway/memberships_test.go:11</a><details><summary>Source changes · +82 −0</summary><pre>diff --git a/gateway/cmd/gateway/memberships_test.go b/gateway/cmd/gateway/memberships_test.go
+new file mode 100644
+index 0000000..4cb5f10
+--- /dev/null
++++ b/gateway/cmd/gateway/memberships_test.go
+@@ -0,0 +1,82 @@
++package main
++
++import (
++&#9;&quot;encoding/json&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;strconv&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++)
++
++func TestManagedMembershipLifecycle(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db})
++&#9;owner, other := g.browser(), g.browser()
++&#9;g.login(owner)
++&#9;provider.loginAs(&quot;user-2&quot;)
++&#9;g.login(other)
++&#9;ownerToken, otherToken := g.csrf(owner), g.csrf(other)
++&#9;var group, user string
++&#9;err := db.DB.QueryRow(`WITH created AS (
++ INSERT INTO tenants(kind,name) VALUES (&#x27;group&#x27;,&#x27;Team&#x27;) RETURNING id
++ ), assigned AS (
++ INSERT INTO memberships(tenant_id,user_id,role)
++ SELECT created.id,r.user_id,&#x27;owner&#x27; FROM created,external_references r WHERE r.subject=&#x27;user-1&#x27;
++ RETURNING tenant_id)
++ SELECT assigned.tenant_id,r.user_id FROM assigned,external_references r WHERE r.subject=&#x27;user-2&#x27;`).Scan(&amp;group, &amp;user)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;var spec struct {
++&#9;&#9;Paths map[string]map[string]struct {
++&#9;&#9;&#9;Responses map[string]json.RawMessage `json:&quot;responses&quot;`
++&#9;&#9;} `json:&quot;paths&quot;`
++&#9;}
++&#9;resp, body := g.do(owner, &quot;GET&quot;, &quot;/v1/openapi.json&quot;, nil)
++&#9;if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &amp;spec) != nil {
++&#9;&#9;t.Fatal(&quot;missing OpenAPI document&quot;)
++&#9;}
++&#9;call := func(c *http.Client, token, method, path, body string, want int) {
++&#9;&#9;t.Helper()
++&#9;&#9;req, err := http.NewRequest(method, g.origin+&quot;/v1/tenants/&quot;+group+path, strings.NewReader(body))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;req.Header.Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++&#9;&#9;req.Header.Set(&quot;Origin&quot;, g.origin)
++&#9;&#9;req.Header.Set(&quot;X-CSRF-Token&quot;, token)
++&#9;&#9;resp, err := c.Do(req)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;defer resp.Body.Close()
++&#9;&#9;pattern := &quot;/v1/tenants/{tenant_id}&quot; + strings.Replace(path, user, &quot;{user_id}&quot;, 1)
++&#9;&#9;if spec.Paths[pattern][strings.ToLower(method)].Responses[strconv.Itoa(resp.StatusCode)] == nil {
++&#9;&#9;&#9;t.Errorf(&quot;undocumented response %s %s %d&quot;, method, pattern, resp.StatusCode)
++&#9;&#9;}
++&#9;&#9;if resp.StatusCode != want {
++&#9;&#9;&#9;t.Fatalf(&quot;%s %s = %d, want %d&quot;, method, path, resp.StatusCode, want)
++&#9;&#9;}
++&#9;}
++&#9;add := `{&quot;user_id&quot;:&quot;` + user + `&quot;,&quot;role&quot;:&quot;reader&quot;}`
++&#9;call(g.browser(), &quot;&quot;, &quot;POST&quot;, &quot;/members&quot;, add, 401)
++&#9;call(owner, &quot;&quot;, &quot;POST&quot;, &quot;/members&quot;, add, 403)
++&#9;call(owner, ownerToken, &quot;POST&quot;, &quot;/members&quot;, add, 201)
++&#9;call(other, otherToken, &quot;PATCH&quot;, &quot;/members/&quot;+user, `{&quot;role&quot;:&quot;admin&quot;}`, 403)
++&#9;call(owner, ownerToken, &quot;DELETE&quot;, &quot;/members/&quot;+user, &quot;&quot;, 204)
++&#9;call(owner, ownerToken, &quot;POST&quot;, &quot;/members&quot;, add, 201)
++&#9;call(owner, ownerToken, &quot;PATCH&quot;, &quot;/members/&quot;+user, `{&quot;role&quot;:&quot;member&quot;}`, 200)
++&#9;call(owner, ownerToken, &quot;POST&quot;, &quot;/ownership-transfer&quot;, `{&quot;user_id&quot;:&quot;`+user+`&quot;}`, 200)
++&#9;call(owner, ownerToken, &quot;POST&quot;, &quot;/leave&quot;, &quot;&quot;, 204)
++&#9;if db.count(t, `SELECT count(*) FROM memberships WHERE tenant_id=$1 AND user_id=$2 AND role=&#x27;owner&#x27;`, group, user) != 1 {
++&#9;&#9;t.Fatal(&quot;missing new owner&quot;)
++&#9;}
++&#9;call(owner, ownerToken, &quot;DELETE&quot;, &quot;/members/&quot;+user, &quot;&quot;, 403)
++&#9;if db.count(t, `SELECT count(*) FROM external_references r
++ JOIN tenants t ON t.personal_owner_user_id=r.user_id
++ JOIN memberships m ON m.tenant_id=t.id AND m.user_id=r.user_id
++ WHERE r.subject=&#x27;user-1&#x27; AND t.kind=&#x27;personal&#x27; AND m.role=&#x27;owner&#x27;`) != 1 {
++&#9;&#9;t.Fatal(&quot;leaving group removed personal ownership&quot;)
++&#9;}
++&#9;g.assertNoSecretInLogs()
++}</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/httpapi/contract_test.go#L55">gateway/internal/httpapi/contract_test.go:55</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
+index 32ddcf4..07c47e2 100644
+--- a/gateway/internal/httpapi/contract_test.go
++++ b/gateway/internal/httpapi/contract_test.go
+@@ -127,6 +127,11 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
+
+ &#9;documented := map[string]bool{}
+ &#9;for path, ops := range s.Paths {
++&#9;&#9;// Memberships run on the managed router in TestManagedMembershipLifecycle.
++&#9;&#9;switch path {
++&#9;&#9;case &quot;/v1/tenants/{tenant_id}/members&quot;, &quot;/v1/tenants/{tenant_id}/members/{user_id}&quot;, &quot;/v1/tenants/{tenant_id}/leave&quot;, &quot;/v1/tenants/{tenant_id}/ownership-transfer&quot;:
++&#9;&#9;&#9;continue
++&#9;&#9;}
+ &#9;&#9;for method, op := range ops {
+ &#9;&#9;&#9;for status := range op.Responses {
+ &#9;&#9;&#9;&#9;documented[strings.ToUpper(method)+&quot; &quot;+path+&quot; &quot;+status] = true</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/README.md#L1">gateway/internal/memberships/README.md:1</a><details><summary>Source changes · +180 −0</summary><pre>diff --git a/gateway/internal/memberships/README.md b/gateway/internal/memberships/README.md
+new file mode 100644
+index 0000000..aefc611
+--- /dev/null
++++ b/gateway/internal/memberships/README.md
+@@ -0,0 +1,180 @@
++# Gestion des membres, départs et transfert de propriété (issue #10)
++
++Package `memberships` : ajout d&#x27;un compte existant, changement de rôle, retrait,
++départ et transfert de propriété d&#x27;un groupe, chacun dans une transaction
++PostgreSQL (`database/sql`, driver pgx v5), plus les handlers HTTP testables.
++En mode géré, `cmd/gateway` monte `NewPostgresHandler` derrière le middleware de session.
++Le contrat figure dans `api/openapi.json`.
++
++## Ce qui est réutilisé
++
++- `access.Decide` (#9) décide chaque action sur des faits lus en base. Aucune
++  règle de rôle n&#x27;est recopiée ici.
++- Les rôles et le schéma sont ceux de #4/#9 (migration 0001, non modifiée).
++- L&#x27;acteur est le compte de la session serveur (`Authenticator`, relié à #6 et
++  au compte provisionné par #7). Rien dans les en-têtes, la requête ou le corps
++  ne désigne un acteur ou un tenant : un corps contenant un champ inconnu
++  (`actor`, `tenant_id`, `issuer`...) est refusé en 400.
++
++## Garanties transactionnelles
++
++Chaque opération, en `READ COMMITTED` :
++
++1. verrouille la ligne du tenant (`FOR NO KEY UPDATE`) : les opérations d&#x27;un
++   même groupe s&#x27;exécutent l&#x27;une après l&#x27;autre, les autres groupes ne sont pas
++   bloqués ;
++2. interroge l&#x27;`ArchiveGuard` (voir plus bas) ;
++3. lit et verrouille l&#x27;adhésion de l&#x27;acteur et celle de la cible ;
++4. appelle `access.Decide` ;
++5. écrit en recomptant les propriétaires, puis valide. Les triggers différés de
++   la migration 0001 revérifient au commit (`ErrConflict`) : filet de sécurité.
++
++| Opération | Effet |
++|---|---|
++| `Add` | ajoute un compte existant en `admin`, `member` ou `reader`. Jamais `owner`, jamais soi-même, jamais dans un tenant personnel. |
++| `ChangeRole` | change le rôle d&#x27;un membre non propriétaire. Jamais son propre rôle. |
++| `Remove` | retire un autre membre non propriétaire. |
++| `Leave` | supprime l&#x27;adhésion de ce groupe uniquement : le tenant personnel, le compte et les autres groupes sont intacts. Un propriétaire reçoit `ErrOwnerMustTransfer`. |
++| `TransferOwnership` | promeut un `admin` ou `member` en `owner` et rétrograde l&#x27;acteur en `admin`, dans la même transaction. |
++
++Le dernier propriétaire ne peut pas être supprimé ni rétrogradé :
++`deleteMember` et `setRole` recomptent les propriétaires sous le verrou du tenant
++(`ErrLastOwner`), même si la matrice de #9 est assouplie un jour. Une
++promotion précède la rétrogradation dans un transfert, donc le groupe a toujours
++au moins un propriétaire.
++
++## Archivage (#8) : colonne réelle, fail-closed
++
++Le cycle de vie d&#x27;un groupe (#8) archive en écrivant `tenants.archived_at`
++(migration `0002_groups`). `PostgresArchiveGuard()` lit
++`archived_at IS NOT NULL` **dans la transaction du service, après le verrou de la
++ligne du tenant** : l&#x27;archivage de `groups/pgstore` prend le même verrou
++(`FOR UPDATE`), donc un archivage concurrent est soit déjà visible, soit attend
++la fin de l&#x27;opération d&#x27;adhésion. Il ne peut pas s&#x27;intercaler entre la lecture
++de l&#x27;état et l&#x27;écriture (testé, voir plus bas).
++
++`NewService` exige toujours un `ArchiveGuard` non nul. Toute erreur (tenant
++introuvable, colonne absente parce que 0002 n&#x27;est pas appliquée, panne) donne
++`ErrUnavailable` (503) sans écriture. Un groupe archivé n&#x27;accepte que le départ
++(règle de `Decide`). `FailClosedArchive` et `ArchiveGuardFunc` restent pour les
++appelants qui ne doivent pas répondre.
++
++## Politique de comptes
++
++`NewService` et `Config.Policy` prennent la politique du provisionneur
++(`provision.Policy`, `GATEWAY_ACCOUNT_POLICY`). Elle est obligatoire, sans
++valeur par défaut : une valeur vide ou inconnue empêche la construction.
++
++| Politique | Comportement |
++|---|---|
++| `personal` | **fermé** : toute opération est refusée (`DeniedError`, raison `ReasonGroupsDisabled`, 403 `forbidden` identique aux autres refus) avant tout accès à la base. L&#x27;authentification passe d&#x27;abord (401/503 inchangés). |
++| `groups` | ouvert. Pas de tenant personnel provisionné ; un tenant personnel hérité d&#x27;un ancien mode `both` reste inaccessible (`Decide`). |
++| `both` | ouvert. Le départ d&#x27;un groupe préserve le tenant personnel. |
++
++## Identité de session
++
++`NewSessionAuthenticator(db, sessions)` adapte `httpapi.Authenticator` (la
++session serveur de #6, après son `Middleware`) à l&#x27;`Authenticator` du package :
++la paire OIDC `(issuer, subject)` de la session est résolue en compte par
++`external_references` (comparaison exacte, jamais l&#x27;email). Pas de session :
++`ErrUnauthenticated` (401). Identité sans compte : 401. Session indisponible,
++identité vide ou panne de base : 503. Aucun texte d&#x27;erreur ne contient l&#x27;issuer
++ou le subject. Aucune en-tête, requête ou corps ne désigne l&#x27;acteur.
++
++## Constructeur pour le montage
++
++```go
++memberships.NewPostgresHandler(memberships.Config{
++    DB:       db,                 // pool avec migrations 0001 et 0002
++    Sessions: sessionManager,     // httpapi.Authenticator (session.Manager)
++    Policy:   cfg.Auth.Policy,    // provision.Policy
++    Logger:   logger,             // optionnel
++}) (http.Handler, error)
++
++memberships.Patterns() []string   // motifs ServeMux à enregistrer
++```
++
++Le constructeur ne monte rien et ne modifie pas le routeur global : l&#x27;appelant
++enregistre le handler sur chaque motif de `Patterns()` et l&#x27;enveloppe du
++`Middleware` de session (Origin, CSRF, rotation), faute de quoi
++`Authenticate` répond 503.
++
++## Routes en mode géré
++
++| Route | Succès |
++|---|---|
++| `POST /v1/tenants/{tenant_id}/members` `{&quot;user_id&quot;,&quot;role&quot;}` | 201 |
++| `PATCH /v1/tenants/{tenant_id}/members/{user_id}` `{&quot;role&quot;}` | 200 |
++| `DELETE /v1/tenants/{tenant_id}/members/{user_id}` | 204 |
++| `POST /v1/tenants/{tenant_id}/leave` | 204 |
++| `POST /v1/tenants/{tenant_id}/ownership-transfer` `{&quot;user_id&quot;}` | 200 |
++
++Ordre : authentification (401, 503), syntaxe du chemin (400), corps (400, 413,
++415), puis le service : 403 pour tout refus de `Decide` (même corps pour un
++tenant absent et un tenant dont l&#x27;appelant n&#x27;est pas membre, la raison reste
++dans les journaux), 404 compte à ajouter inconnu (pour un gestionnaire
++seulement), 409 `owner_must_transfer` ou `conflict`, 503 pour toute autre
++défaillance (base, archivage inconnu). Erreurs en `application/problem+json`.
++
++## kagent
++
++Aucun appel à kagent : ces actions sont purement SQL et `Decide` reçoit le
++niveau kagent « indisponible » (valeur zéro). Une panne de kagent ne peut donc
++ni ouvrir ni bloquer un changement d&#x27;adhésion, et aucun accès hors du tenant
++autorisé n&#x27;en dépend.
++
++## Tests
++
++Prérequis : Docker. Les tests démarrent un PostgreSQL jetable
++(`postgres:18-alpine`, port lié à 127.0.0.1, mot de passe aléatoire, sans
++volume), appliquent les **vraies** migrations
++`../../migrations/sql/0001_identity_tenancy.up.sql` et `0002_groups.up.sql` sur
++une base neuve par test, puis suppriment le conteneur.
++
++```bash
++cd gateway
++go vet ./internal/memberships/
++MEMBERSHIPS_PG_REQUIRED=1 go test -race -count=1 ./internal/memberships/
++```
++
++- `POSTGRES_IMAGE` change l&#x27;image ; `MEMBERSHIPS_PG_ADMIN_DSN` utilise un
++  serveur **jetable** déjà démarré (des bases y sont créées, jamais supprimées) ;
++  `MEMBERSHIPS_PG_REQUIRED=1` échoue au lieu d&#x27;ignorer les tests sans serveur.
++- `concurrency_test.go` : deux retraits concurrents des deux derniers
++  propriétaires, retraits concurrents d&#x27;un même membre, transfert contre départ
++  de l&#x27;héritier, deux transferts du même propriétaire, transfert contre retrait
++  de sa cible, ajouts concurrents, archivage (colonne réelle) pendant un ajout.
++  Chaque test boucle sur 25 tours.
++- `archive_test.go` : garde sur `tenants.archived_at`, absence de la colonne
++  (0001 seule) refusée en 503, et archivage par le vrai store de #8
++  (`groups/pgstore`) contre ajout, transfert et départ ; l&#x27;archivage attend une
++  opération d&#x27;adhésion en cours (déterministe).
++- `policy_test.go` : `personal` fermé sans accès base, `groups` et `both`,
++  tenant personnel préservé, tenant personnel hérité inaccessible.
++- `session_test.go` : résolution `(issuer, subject)` exacte, échecs fermés.
++- `postgres_test.go` : constructeur, parcours complet par l&#x27;identité de session
++  sur un vrai groupe, politique `personal`, groupe archivé, `Patterns()`.
++- `service_test.go`, `handler_test.go` : rôles, auto-promotion, isolation entre
++  tenants, codes HTTP, corps stricts, refus indiscernables.
++
++Sans le verrou du tenant, sans lecture réelle de `archived_at` ou avec la
++politique `personal` ouverte, ces tests échouent (vérifié par mutation).
++
++## Dépendances
++
++Aucune nouvelle dépendance : `go.mod` de la gateway porte déjà pgx v5.13.0 et ses
++indirectes. Seuls les tests importent le driver, `groups/pgstore` et
++`groups` ; le code de production importe `access`, `tenant`, `httpapi` et
++`provision` (types `Policy` seulement).
++
++## Limites
++
++- Pas de route de liste des membres (`membership.list` existe dans `Decide`).
++- Le départ supprime l&#x27;adhésion. La coupure des flux et sessions kagent déjà
++  ouverts (#18) et la purge des conversations restent à faire.
++- Pas de synchronisation des groupes Keycloak : un second propriétaire ne peut
++  apparaître que par un autre chemin (aucun ici), d&#x27;où la garde défensive.
++- Un propriétaire d&#x27;un groupe archivé ne peut ni transférer (groupe archivé) ni
++  partir (propriétaire) : règle de `Decide`, inchangée ici.
++- Aucun test ne tourne contre un vrai serveur kagent : aucune de ces actions n&#x27;en
++  dépend.</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/archive.go#L40">gateway/internal/memberships/archive.go:40</a><details><summary>Source changes · +73 −0</summary><pre>diff --git a/gateway/internal/memberships/archive.go b/gateway/internal/memberships/archive.go
+new file mode 100644
+index 0000000..5501315
+--- /dev/null
++++ b/gateway/internal/memberships/archive.go
+@@ -0,0 +1,73 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// DBTX is the part of *sql.Tx an ArchiveGuard may use.
++type DBTX interface {
++&#9;ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
++&#9;QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
++&#9;QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
++}
++
++// ArchiveGuard tells whether a group is archived. It is mandatory: NewService
++// refuses a nil guard so that no change can reach an archived group by
++// omission. PostgresArchiveGuard is the production guard; FailClosedArchive
++// and ArchiveGuardFunc exist for callers that cannot or must not answer.
++//
++// Contract:
++//   - Archived is called inside the membership transaction, after the tenant
++//     row is locked, and must read through q (never through another
++//     connection) so that an archive that commits concurrently is either seen
++//     or waits for this transaction.
++//   - Any doubt is an error: a read failure, a tenant it cannot classify, a
++//     state it does not understand. The operation is then refused with
++//     ErrUnavailable and nothing is written. Returning (false, nil) asserts
++//     that the group is active, so it must never be a default.
++type ArchiveGuard interface {
++&#9;Archived(ctx context.Context, q DBTX, id tenant.ID) (bool, error)
++}
++
++// ArchiveGuardFunc adapts a function to ArchiveGuard.
++type ArchiveGuardFunc func(ctx context.Context, q DBTX, id tenant.ID) (bool, error)
++
++// Archived implements ArchiveGuard.
++func (f ArchiveGuardFunc) Archived(ctx context.Context, q DBTX, id tenant.ID) (bool, error) {
++&#9;return f(ctx, q, id)
++}
++
++// ErrArchiveUnknown is returned by FailClosedArchive.
++var ErrArchiveUnknown = errors.New(&quot;memberships: archive state is not wired&quot;)
++
++// FailClosedArchive is the placeholder until #8 is integrated: it never
++// answers, so every operation is refused with ErrUnavailable. It is not a
++// default: NewService rejects a nil guard.
++var FailClosedArchive ArchiveGuard = ArchiveGuardFunc(
++&#9;func(context.Context, DBTX, tenant.ID) (bool, error) { return false, ErrArchiveUnknown })
++
++type postgresArchive struct{}
++
++// PostgresArchiveGuard reads the archive state of the group lifecycle (#8, migration
++// 0002_groups): tenants.archived_at IS NOT NULL. It reads through the
++// transaction it is given, after Service locked the tenant row, so an archive
++// that commits concurrently is either already visible or waits for the
++// membership transaction (groups/pgstore archives under the same row lock).
++//
++// It fails closed: a tenant it cannot find, a column that does not exist
++// (migration 0002 missing) or any other failure is an error, never &quot;active&quot;.
++func PostgresArchiveGuard() ArchiveGuard { return postgresArchive{} }
++
++func (postgresArchive) Archived(ctx context.Context, q DBTX, id tenant.ID) (bool, error) {
++&#9;var archived bool
++&#9;err := q.QueryRowContext(ctx,
++&#9;&#9;`SELECT archived_at IS NOT NULL FROM tenants WHERE id = $1::uuid`, id.String()).Scan(&amp;archived)
++&#9;if err != nil {
++&#9;&#9;return false, err
++&#9;}
++&#9;return archived, nil
++}</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/archive_test.go#L14">gateway/internal/memberships/archive_test.go:14</a><details><summary>Source changes · +211 −0</summary><pre>diff --git a/gateway/internal/memberships/archive_test.go b/gateway/internal/memberships/archive_test.go
+new file mode 100644
+index 0000000..1bfac8c
+--- /dev/null
++++ b/gateway/internal/memberships/archive_test.go
+@@ -0,0 +1,211 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++func TestPostgresArchiveGuardReadsTheArchivedAtColumn(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;db := testDB(t, 4)
++&#9;f := fixture{t: t, db: db}
++&#9;owner, personal := f.user()
++&#9;g := f.realGroup(owner)
++
++&#9;read := func(id tenant.ID) (bool, error) {
++&#9;&#9;tx, err := db.BeginTx(ctx, nil)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;defer tx.Rollback()
++&#9;&#9;return PostgresArchiveGuard().Archived(ctx, tx, id)
++&#9;}
++
++&#9;if archived, err := read(g); err != nil || archived {
++&#9;&#9;t.Fatalf(&quot;a new group is active: archived=%v err=%v&quot;, archived, err)
++&#9;}
++&#9;if archived, err := read(personal); err != nil || archived {
++&#9;&#9;t.Fatalf(&quot;a personal tenant is never archived: archived=%v err=%v&quot;, archived, err)
++&#9;}
++&#9;if err := f.realArchive(ctx, owner, g); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if archived, err := read(g); err != nil || !archived {
++&#9;&#9;t.Fatalf(&quot;a group archived by the lifecycle is archived: archived=%v err=%v&quot;, archived, err)
++&#9;}
++&#9;if _, err := read(mustTenant(t, newUUID())); err == nil {
++&#9;&#9;t.Fatal(&quot;an unknown tenant is not classified: the guard must fail, not answer false&quot;)
++&#9;}
++}
++
++// Without migration 0002 there is no archived_at column: whatever the group
++// looks like, the guard cannot answer and every operation is refused with
++// nothing written.
++func TestMissingArchiveColumnFailsClosed(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;db := newDB(t, 4, migrationPaths[0])
++&#9;f := fixture{t: t, db: db}
++&#9;owner, _ := f.user()
++&#9;member, _ := f.user()
++&#9;candidate, _ := f.user()
++&#9;gid := newUUID()
++&#9;g := mustTenant(t, gid)
++&#9;f.tx(
++&#9;&#9;[]any{`INSERT INTO tenants (id, kind) VALUES ($1, &#x27;group&#x27;)`, gid},
++&#9;&#9;[]any{`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1, $2, &#x27;owner&#x27;)`, gid, owner.String()},
++&#9;)
++&#9;f.member(g, member, access.RoleMember)
++
++&#9;svc, err := NewService(db, PostgresArchiveGuard(), provision.PolicyBoth)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := svc.Add(ctx, owner, g, candidate, access.RoleReader); !errors.Is(err, ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;add: %v&quot;, err)
++&#9;}
++&#9;if err := svc.Leave(ctx, member, g); !errors.Is(err, ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;leave: %v&quot;, err)
++&#9;}
++&#9;if f.members(g) != 2 || f.roleOf(g, candidate) != &quot;&quot; {
++&#9;&#9;t.Fatal(&quot;nothing may be written when the archive column cannot be read&quot;)
++&#9;}
++}
++
++// The group lifecycle store (#8) and the membership service archive and change
++// the same tenant row. Whatever the interleaving, a membership change is either
++// committed before the archive or refused because of it, never written into an
++// archived group afterwards.
++func TestRealArchiveRacingAnAdd(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;svc, f := newService(t, active)
++
++&#9;for i := 0; i &lt; rounds; i++ {
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;candidate, _ := f.user()
++&#9;&#9;g := f.realGroup(owner)
++
++&#9;&#9;errs := race(
++&#9;&#9;&#9;func() error { _, err := svc.Add(ctx, owner, g, candidate, access.RoleReader); return err },
++&#9;&#9;&#9;func() error { return f.realArchive(ctx, owner, g) },
++&#9;&#9;)
++&#9;&#9;if errs[1] != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: the owner&#x27;s archive must succeed: %v&quot;, i, errs[1])
++&#9;&#9;}
++&#9;&#9;if !f.archived(g) {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: the group must end archived&quot;, i)
++&#9;&#9;}
++&#9;&#9;switch role := f.roleOf(g, candidate); {
++&#9;&#9;case errs[0] == nil &amp;&amp; role == access.RoleReader:
++&#9;&#9;&#9;// Added before the archive.
++&#9;&#9;case errs[0] != nil &amp;&amp; role == &quot;&quot; &amp;&amp; reasonOf(t, errs[0]) == access.ReasonTenantArchived:
++&#9;&#9;&#9;// Refused because the archive won.
++&#9;&#9;default:
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: add err=%v stored role=%q&quot;, i, errs[0], role)
++&#9;&#9;}
++&#9;&#9;requireValidGroup(t, f, g)
++&#9;}
++}
++
++// Ownership transfer against the owner&#x27;s archive: archiving needs the owner
++// role and transferring needs an active group, so exactly one of them wins.
++func TestRealArchiveRacingAnOwnershipTransfer(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;svc, f := newService(t, active)
++
++&#9;for i := 0; i &lt; rounds; i++ {
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;heir, _ := f.user()
++&#9;&#9;g := f.realGroup(owner)
++&#9;&#9;f.member(g, heir, access.RoleAdmin)
++
++&#9;&#9;errs := race(
++&#9;&#9;&#9;func() error { return svc.TransferOwnership(ctx, owner, g, heir) },
++&#9;&#9;&#9;func() error { return f.realArchive(ctx, owner, g) },
++&#9;&#9;)
++&#9;&#9;if successes(errs) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: exactly one of transfer/archive wins, got %v&quot;, i, errs)
++&#9;&#9;}
++&#9;&#9;if errs[0] == nil {
++&#9;&#9;&#9;if f.roleOf(g, heir) != access.RoleOwner || f.roleOf(g, owner) != access.RoleAdmin || f.archived(g) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;round %d: transfer won but state is wrong&quot;, i)
++&#9;&#9;&#9;}
++&#9;&#9;} else {
++&#9;&#9;&#9;if reasonOf(t, errs[0]) != access.ReasonTenantArchived || f.roleOf(g, heir) != access.RoleAdmin || !f.archived(g) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;round %d: archive won, transfer must be refused and write nothing: %v&quot;, i, errs[0])
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;requireValidGroup(t, f, g)
++&#9;}
++}
++
++// Leaving stays possible whether or not the archive lands first.
++func TestRealArchiveRacingALeave(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;svc, f := newService(t, active)
++
++&#9;for i := 0; i &lt; rounds; i++ {
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;member, personal := f.user()
++&#9;&#9;g := f.realGroup(owner)
++&#9;&#9;f.member(g, member, access.RoleMember)
++
++&#9;&#9;errs := race(
++&#9;&#9;&#9;func() error { return svc.Leave(ctx, member, g) },
++&#9;&#9;&#9;func() error { return f.realArchive(ctx, owner, g) },
++&#9;&#9;)
++&#9;&#9;if errs[0] != nil || errs[1] != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: leave and archive both succeed: %v&quot;, i, errs)
++&#9;&#9;}
++&#9;&#9;if f.roleOf(g, member) != &quot;&quot; || f.roleOf(personal, member) != access.RoleOwner || !f.archived(g) {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: leave must remove only the group membership of an archived group&quot;, i)
++&#9;&#9;}
++&#9;}
++}
++
++// The reverse of TestArchiveCommittingDuringAnAddIsSeen, deterministic: a
++// membership change has read &quot;active&quot; under the tenant lock and is paused
++// before it writes. The real archive must wait for it, so the add lands in a
++// group that was still active, and the archive commits right after.
++func TestRealArchiveWaitsForAMembershipChangeInFlight(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;reached, release := make(chan struct{}), make(chan struct{})
++&#9;guard := ArchiveGuardFunc(func(ctx context.Context, q DBTX, id tenant.ID) (bool, error) {
++&#9;&#9;archived, err := PostgresArchiveGuard().Archived(ctx, q, id)
++&#9;&#9;close(reached)
++&#9;&#9;&lt;-release
++&#9;&#9;return archived, err
++&#9;})
++&#9;svc, f := newService(t, guard)
++&#9;owner, _ := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.realGroup(owner)
++
++&#9;added := make(chan error, 1)
++&#9;go func() { _, err := svc.Add(ctx, owner, g, cand, access.RoleReader); added &lt;- err }()
++&#9;&lt;-reached
++
++&#9;archived := make(chan error, 1)
++&#9;go func() { archived &lt;- f.realArchive(ctx, owner, g) }()
++&#9;select {
++&#9;case err := &lt;-archived:
++&#9;&#9;t.Fatalf(&quot;the archive must wait for the membership change holding the tenant lock, finished with %v&quot;, err)
++&#9;case &lt;-time.After(500 * time.Millisecond):
++&#9;}
++
++&#9;close(release)
++&#9;if err := &lt;-added; err != nil {
++&#9;&#9;t.Fatalf(&quot;the add saw an active group and must succeed: %v&quot;, err)
++&#9;}
++&#9;if err := &lt;-archived; err != nil {
++&#9;&#9;t.Fatalf(&quot;the archive must succeed once the add committed: %v&quot;, err)
++&#9;}
++&#9;if f.roleOf(g, cand) != access.RoleReader || !f.archived(g) {
++&#9;&#9;t.Fatal(&quot;the member was added to the active group, then the group was archived&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/concurrency_test.go#L17">gateway/internal/memberships/concurrency_test.go:17</a><details><summary>Source changes · +347 −0</summary><pre>diff --git a/gateway/internal/memberships/concurrency_test.go b/gateway/internal/memberships/concurrency_test.go
+new file mode 100644
+index 0000000..5b41735
+--- /dev/null
++++ b/gateway/internal/memberships/concurrency_test.go
+@@ -0,0 +1,347 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// race runs the functions at the same time, released together, and returns
++// their errors in order.
++func race(fns ...func() error) []error {
++&#9;errs := make([]error, len(fns))
++&#9;start := make(chan struct{})
++&#9;var wg sync.WaitGroup
++&#9;for i, fn := range fns {
++&#9;&#9;wg.Add(1)
++&#9;&#9;go func() {
++&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;&lt;-start
++&#9;&#9;&#9;errs[i] = fn()
++&#9;&#9;}()
++&#9;}
++&#9;close(start)
++&#9;wg.Wait()
++&#9;return errs
++}
++
++func successes(errs []error) (n int) {
++&#9;for _, err := range errs {
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;n++
++&#9;&#9;}
++&#9;}
++&#9;return n
++}
++
++// requireValidGroup asserts what the schema promises after any interleaving:
++// the group has an owner.
++func requireValidGroup(t *testing.T, f fixture, g tenant.ID) {
++&#9;t.Helper()
++&#9;if f.owners(g) &lt; 1 {
++&#9;&#9;t.Fatalf(&quot;group %s has no owner&quot;, g)
++&#9;}
++}
++
++const rounds = 25
++
++// Two removals racing for the last two owners: whatever the interleaving, one
++// owner survives. Removing an owner is refused by access.Decide, so this goes
++// through the transactional guard directly (what protects the group if the
++// matrix is relaxed or another path reuses it).
++func TestTwoConcurrentOwnerRemovalsNeverLeaveAGroupWithoutOwner(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++
++&#9;for i := 0; i &lt; rounds; i++ {
++&#9;&#9;o1, _ := f.user()
++&#9;&#9;o2, _ := f.user()
++&#9;&#9;g := f.group(o1, o2)
++
++&#9;&#9;removal := func(u access.UserID) func() error {
++&#9;&#9;&#9;return func() error {
++&#9;&#9;&#9;&#9;tx, err := svc.db.BeginTx(ctx, &amp;sql.TxOptions{Isolation: sql.LevelReadCommitted})
++&#9;&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;defer tx.Rollback()
++&#9;&#9;&#9;&#9;if _, found, err := lockTenant(ctx, tx, g); err != nil || !found {
++&#9;&#9;&#9;&#9;&#9;return errors.Join(err, errors.New(&quot;tenant not locked&quot;))
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if err := deleteMember(ctx, tx, g, u); err != nil {
++&#9;&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return tx.Commit()
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;errs := race(removal(o1), removal(o2))
++
++&#9;&#9;if successes(errs) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: exactly one removal may succeed, got %v&quot;, i, errs)
++&#9;&#9;}
++&#9;&#9;for _, err := range errs {
++&#9;&#9;&#9;if err != nil &amp;&amp; !errors.Is(err, ErrLastOwner) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;round %d: the loser must get ErrLastOwner, got %v&quot;, i, err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if f.owners(g) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: owners = %d&quot;, i, f.owners(g))
++&#9;&#9;}
++&#9;}
++}
++
++// Two administrators removing the same member at once: one removal, one clean
++// refusal.
++func TestConcurrentRemovalsOfOneMember(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;for i := 0; i &lt; rounds; i++ {
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;a1, _ := f.user()
++&#9;&#9;a2, _ := f.user()
++&#9;&#9;m, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.member(g, a1, access.RoleAdmin)
++&#9;&#9;f.member(g, a2, access.RoleAdmin)
++&#9;&#9;f.member(g, m, access.RoleMember)
++
++&#9;&#9;errs := race(
++&#9;&#9;&#9;func() error { return svc.Remove(ctx, a1, g, m) },
++&#9;&#9;&#9;func() error { return svc.Remove(ctx, a2, g, m) },
++&#9;&#9;&#9;func() error { return svc.Remove(ctx, owner, g, m) },
++&#9;&#9;)
++&#9;&#9;if successes(errs) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: one removal wins, got %v&quot;, i, errs)
++&#9;&#9;}
++&#9;&#9;for _, err := range errs {
++&#9;&#9;&#9;if err != nil &amp;&amp; !errors.Is(err, ErrForbidden) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;round %d: losers are refused, got %v&quot;, i, err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;requireValidGroup(t, f, g)
++&#9;}
++}
++
++// The owner transfers to an heir while the heir leaves: the heir cannot leave
++// as owner and the transfer cannot target someone gone.
++func TestTransferRacingWithTheHeirLeaving(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;var transfers, leaves int
++&#9;for i := 0; i &lt; rounds; i++ {
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;heir, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.member(g, heir, access.RoleAdmin)
++
++&#9;&#9;errs := race(
++&#9;&#9;&#9;func() error { return svc.TransferOwnership(ctx, owner, g, heir) },
++&#9;&#9;&#9;func() error { return svc.Leave(ctx, heir, g) },
++&#9;&#9;)
++&#9;&#9;requireValidGroup(t, f, g)
++&#9;&#9;if f.owners(g) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: owners = %d (%v)&quot;, i, f.owners(g), errs)
++&#9;&#9;}
++&#9;&#9;switch {
++&#9;&#9;case errs[0] == nil &amp;&amp; errors.Is(errs[1], ErrOwnerMustTransfer):
++&#9;&#9;&#9;transfers++ // the heir became owner first and cannot leave
++&#9;&#9;&#9;if f.roleOf(g, heir) != access.RoleOwner || f.roleOf(g, owner) != access.RoleAdmin {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;round %d: bad roles after transfer&quot;, i)
++&#9;&#9;&#9;}
++&#9;&#9;case errs[1] == nil &amp;&amp; errors.Is(errs[0], ErrForbidden):
++&#9;&#9;&#9;leaves++ // the heir left first: the transfer has no target
++&#9;&#9;&#9;if f.roleOf(g, owner) != access.RoleOwner || f.roleOf(g, heir) != &quot;&quot; {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;round %d: bad roles after leave&quot;, i)
++&#9;&#9;&#9;}
++&#9;&#9;default:
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: impossible outcome %v&quot;, i, errs)
++&#9;&#9;}
++&#9;}
++&#9;t.Logf(&quot;interleavings seen: transfer first %d, leave first %d&quot;, transfers, leaves)
++}
++
++// The same owner transfers to two different heirs at once: only one transfer
++// can happen and there is one owner.
++func TestConcurrentTransfersFromOneOwner(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;for i := 0; i &lt; rounds; i++ {
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;h1, _ := f.user()
++&#9;&#9;h2, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.member(g, h1, access.RoleAdmin)
++&#9;&#9;f.member(g, h2, access.RoleMember)
++
++&#9;&#9;errs := race(
++&#9;&#9;&#9;func() error { return svc.TransferOwnership(ctx, owner, g, h1) },
++&#9;&#9;&#9;func() error { return svc.TransferOwnership(ctx, owner, g, h2) },
++&#9;&#9;)
++&#9;&#9;if successes(errs) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: exactly one transfer, got %v&quot;, i, errs)
++&#9;&#9;}
++&#9;&#9;for _, err := range errs {
++&#9;&#9;&#9;if err != nil &amp;&amp; !errors.Is(err, ErrForbidden) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;round %d: the loser is refused (it is no longer owner), got %v&quot;, i, err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if f.owners(g) != 1 || f.roleOf(g, owner) != access.RoleAdmin {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: one owner and the former owner is an admin&quot;, i)
++&#9;&#9;}
++&#9;}
++}
++
++// A transfer racing with the removal of its target by an administrator.
++func TestTransferRacingWithTheRemovalOfItsTarget(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;for i := 0; i &lt; rounds; i++ {
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;admin, _ := f.user()
++&#9;&#9;m, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.member(g, admin, access.RoleAdmin)
++&#9;&#9;f.member(g, m, access.RoleMember)
++
++&#9;&#9;errs := race(
++&#9;&#9;&#9;func() error { return svc.TransferOwnership(ctx, owner, g, m) },
++&#9;&#9;&#9;func() error { return svc.Remove(ctx, admin, g, m) },
++&#9;&#9;)
++&#9;&#9;if successes(errs) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: exactly one wins, got %v&quot;, i, errs)
++&#9;&#9;}
++&#9;&#9;requireValidGroup(t, f, g)
++&#9;&#9;if f.owners(g) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: owners = %d&quot;, i, f.owners(g))
++&#9;&#9;}
++&#9;&#9;if r := f.roleOf(g, m); r != &quot;&quot; &amp;&amp; r != access.RoleOwner {
++&#9;&#9;&#9;t.Fatalf(&quot;round %d: the target is gone or the owner, got %q&quot;, i, r)
++&#9;&#9;}
++&#9;}
++}
++
++// Many callers add the same account at once: one membership, the others see
++// &quot;already a member&quot;.
++func TestConcurrentAddsOfOneAccount(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.group(owner)
++&#9;fns := make([]func() error, 8)
++&#9;for i := range fns {
++&#9;&#9;role := []access.Role{access.RoleMember, access.RoleReader}[i%2]
++&#9;&#9;fns[i] = func() error { _, err := svc.Add(ctx, owner, g, cand, role); return err }
++&#9;}
++&#9;errs := race(fns...)
++&#9;if successes(errs) != 1 {
++&#9;&#9;t.Fatalf(&quot;exactly one add wins, got %v&quot;, errs)
++&#9;}
++&#9;for _, err := range errs {
++&#9;&#9;if err != nil &amp;&amp; !errors.Is(err, ErrForbidden) {
++&#9;&#9;&#9;t.Fatalf(&quot;losers are refused, got %v&quot;, err)
++&#9;&#9;}
++&#9;}
++&#9;if f.members(g) != 2 {
++&#9;&#9;t.Fatalf(&quot;members = %d&quot;, f.members(g))
++&#9;}
++}
++
++// Operations on different tenants do not wait for each other.
++func TestTenantLockDoesNotSerializeOtherTenants(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;o1, _ := f.user()
++&#9;o2, _ := f.user()
++&#9;c, _ := f.user()
++&#9;g1, g2 := f.group(o1), f.group(o2)
++
++&#9;tx, err := svc.db.BeginTx(ctx, nil)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;if _, _, err := lockTenant(ctx, tx, g1); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;done := make(chan error, 1)
++&#9;go func() { _, err := svc.Add(ctx, o2, g2, c, access.RoleReader); done &lt;- err }()
++&#9;select {
++&#9;case err := &lt;-done:
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;case &lt;-time.After(10 * time.Second):
++&#9;&#9;t.Fatal(&quot;an operation on another tenant must not wait&quot;)
++&#9;}
++}
++
++// A group archived by the real lifecycle write (tenants.archived_at, set while
++// holding the tenant row lock, as groups/pgstore does) commits while an add is
++// in flight. The add must wait for it and then see the archive.
++func TestArchiveCommittingDuringAnAddIsSeen(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;svc, f := newService(t, active)
++
++&#9;owner, _ := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.group(owner)
++
++&#9;archiver, err := svc.db.BeginTx(ctx, nil)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer archiver.Rollback()
++&#9;if _, _, err := lockTenant(ctx, archiver, g); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := archiver.ExecContext(ctx, `UPDATE tenants SET archived_at = now(), updated_at = now() WHERE id = $1::uuid`, g.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;done := make(chan error, 1)
++&#9;go func() { _, err := svc.Add(ctx, owner, g, cand, access.RoleReader); done &lt;- err }()
++&#9;waitForTenantLockWaiter(t, svc.db, done)
++&#9;if err := archiver.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;err = &lt;-done
++&#9;if reasonOf(t, err) != access.ReasonTenantArchived {
++&#9;&#9;t.Fatalf(&quot;the add must see the archive, got %v&quot;, err)
++&#9;}
++&#9;if f.roleOf(g, cand) != &quot;&quot; {
++&#9;&#9;t.Fatal(&quot;nothing may be written into an archived group&quot;)
++&#9;}
++}
++
++// waitForTenantLockWaiter blocks until a membership operation is waiting on a
++// tenant row lock, failing if the operation finished instead.
++func waitForTenantLockWaiter(t *testing.T, db *sql.DB, done &lt;-chan error) {
++&#9;t.Helper()
++&#9;deadline := time.Now().Add(10 * time.Second)
++&#9;for {
++&#9;&#9;var waiting int
++&#9;&#9;if err := db.QueryRow(
++&#9;&#9;&#9;`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = &#x27;Lock&#x27; AND query LIKE &#x27;%FOR NO KEY UPDATE%&#x27;`).Scan(&amp;waiting); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if waiting &gt; 0 {
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;select {
++&#9;&#9;case err := &lt;-done:
++&#9;&#9;&#9;t.Fatalf(&quot;the operation must wait for the tenant lock, finished with %v&quot;, err)
++&#9;&#9;default:
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;t.Fatal(&quot;the operation never reached the tenant lock&quot;)
++&#9;&#9;}
++&#9;&#9;time.Sleep(20 * time.Millisecond)
++&#9;}
++}</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/doc.go#L1">gateway/internal/memberships/doc.go:1</a><details><summary>Source changes · +37 −0</summary><pre>diff --git a/gateway/internal/memberships/doc.go b/gateway/internal/memberships/doc.go
+new file mode 100644
+index 0000000..db9450f
+--- /dev/null
++++ b/gateway/internal/memberships/doc.go
+@@ -0,0 +1,37 @@
++// Package memberships implements the managed-mode membership management of
++// the gateway (issue #10): add an existing account to a group, change a role,
++// remove a member, leave a group and transfer ownership, each in one
++// PostgreSQL transaction, with the HTTP handlers on top.
++//
++// Authorisation is not reimplemented here. Every operation loads the facts
++// from the database (tenant, actor membership, target membership) and asks
++// access.Decide (issue #9); the acting account comes from the server-side
++// session, never from a request field. What this package adds is what a pure
++// function cannot decide: the transactional guarantees.
++//
++//   - Serialization per tenant: the tenant row is locked first, so membership
++//     operations of one group run one after the other and the facts Decide
++//     used are still true when the write happens. Other groups are not
++//     blocked.
++//   - Last owner: demoting or deleting an owner membership re-counts the
++//     owners under that lock and fails with ErrLastOwner; the deferred
++//     triggers of migration 0001 re-check at commit as a backstop. Ownership
++//     moves through TransferOwnership only: the target is promoted and the
++//     actor becomes an admin in the same transaction.
++//   - Leaving deletes the membership of that group only. The personal tenant,
++//     the account and its other groups are untouched.
++//   - Archive: Service requires an ArchiveGuard, called inside the transaction
++//     under the tenant lock and failing closed (ErrUnavailable).
++//     PostgresArchiveGuard reads tenants.archived_at (migration 0002), the
++//     column the group lifecycle (issue #8) writes under the same row lock.
++//   - Policy: the account policy is mandatory. &quot;personal&quot; closes every
++//     operation before the database is read; &quot;groups&quot; and &quot;both&quot; open them.
++//
++// Identity: NewSessionAuthenticator maps the (issuer, subject) of the
++// server-side session to the account stored in external_references.
++// NewPostgresHandler assembles Service, guard, policy and authenticator for
++// the orchestrator, which mounts the handler on Patterns without this package
++// touching the global router.
++//
++// These routes are local to the managed gateway and never call kagent.
++package memberships</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/errors.go#L44">gateway/internal/memberships/errors.go:44</a><details><summary>Source changes · +63 −0</summary><pre>diff --git a/gateway/internal/memberships/errors.go b/gateway/internal/memberships/errors.go
+new file mode 100644
+index 0000000..077285f
+--- /dev/null
++++ b/gateway/internal/memberships/errors.go
+@@ -0,0 +1,63 @@
++package memberships
++
++import (
++&#9;&quot;errors&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++)
++
++// Outcomes of the membership operations. Their text is static: it never holds
++// an account id, a tenant id or the text of a database failure.
++var (
++&#9;// ErrForbidden is the refusal of access.Decide, including a tenant that
++&#9;// does not exist or in which the actor has no membership. Use errors.As
++&#9;// with *DeniedError for the closed reason code.
++&#9;ErrForbidden = errors.New(&quot;memberships: forbidden&quot;)
++&#9;// ErrNotFound reports that the account to add does not exist. It is only
++&#9;// returned to an actor already authorised to add members.
++&#9;ErrNotFound = errors.New(&quot;memberships: account not found&quot;)
++&#9;// ErrOwnerMustTransfer reports that an owner asked to leave. An owner
++&#9;// transfers ownership first.
++&#9;ErrOwnerMustTransfer = errors.New(&quot;memberships: an owner must transfer ownership before leaving&quot;)
++&#9;// ErrLastOwner reports a change that would leave a group without owner.
++&#9;ErrLastOwner = errors.New(&quot;memberships: a group must keep an owner&quot;)
++&#9;// ErrConflict reports a change that lost a race against another writer or
++&#9;// broke a database invariant. Nothing was written.
++&#9;ErrConflict = errors.New(&quot;memberships: conflict&quot;)
++&#9;// ErrUnavailable reports that the operation could not be decided or
++&#9;// completed (database failure, archive state unknown). There is no
++&#9;// fallback: nothing was written. The cause is reachable with errors.Unwrap
++&#9;// but is not part of Error().
++&#9;ErrUnavailable = errors.New(&quot;memberships: unavailable&quot;)
++)
++
++// ReasonGroupsDisabled is the DeniedError reason when the account policy has no
++// groups (personal). It is a log code like the access reasons and, like them,
++// is never shown to a client: the HTTP answer is the common 403.
++const ReasonGroupsDisabled access.Reason = &quot;groups_disabled&quot;
++
++// DeniedError is an ErrForbidden carrying the decision reason. Reasons are a
++// closed set of codes with no user data, safe to log. They must not be shown
++// to clients: they distinguish cases an outsider must not tell apart.
++type DeniedError struct{ Reason access.Reason }
++
++func (e *DeniedError) Error() string        { return ErrForbidden.Error() }
++func (e *DeniedError) Is(target error) bool { return target == ErrForbidden }
++
++// unavailableError hides the cause text but keeps it for errors.Is/As.
++type unavailableError struct{ cause error }
++
++func (e *unavailableError) Error() string        { return ErrUnavailable.Error() }
++func (e *unavailableError) Unwrap() error        { return e.cause }
++func (e *unavailableError) Is(target error) bool { return target == ErrUnavailable }
++
++func unavailable(cause error) error { return &amp;unavailableError{cause: cause} }
++
++// conflictError hides the cause text but keeps it for errors.Is/As.
++type conflictError struct{ cause error }
++
++func (e *conflictError) Error() string        { return ErrConflict.Error() }
++func (e *conflictError) Unwrap() error        { return e.cause }
++func (e *conflictError) Is(target error) bool { return target == ErrConflict }
++
++func conflict(cause error) error { return &amp;conflictError{cause: cause} }</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/handler.go#L51">gateway/internal/memberships/handler.go:51</a><details><summary>Source changes · +371 −0</summary><pre>diff --git a/gateway/internal/memberships/handler.go b/gateway/internal/memberships/handler.go
+new file mode 100644
+index 0000000..e97f6cb
+--- /dev/null
++++ b/gateway/internal/memberships/handler.go
+@@ -0,0 +1,371 @@
++package memberships
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;io&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;mime&quot;
++&#9;&quot;net/http&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// ErrUnauthenticated is returned by Authenticator when the request carries no
++// valid server-side session. Any other error from it is a 503.
++var ErrUnauthenticated = errors.New(&quot;memberships: unauthenticated&quot;)
++
++// Authenticator establishes the acting account from server-verified material,
++// typically the server-side session created at login (#6), which is bound to
++// the account provisioned by #7. It must never read an identity from a
++// request header, query parameter or body.
++type Authenticator interface {
++&#9;Authenticate(r *http.Request) (access.UserID, error)
++}
++
++// maxBody bounds a request body: the largest valid one is a few dozen bytes.
++const maxBody = 1 &lt;&lt; 10
++
++// NewHandler returns the membership routes. It is not mounted by this package:
++// the caller mounts it, and the routes are not part of api/openapi.json yet.
++//
++//&#9;POST   /v1/tenants/{tenant_id}/members            {&quot;user_id&quot;,&quot;role&quot;}  201 {tenant_id,user_id,role}
++//&#9;PATCH  /v1/tenants/{tenant_id}/members/{user_id}  {&quot;role&quot;}            200 {tenant_id,user_id,role}
++//&#9;DELETE /v1/tenants/{tenant_id}/members/{user_id}                      204
++//&#9;POST   /v1/tenants/{tenant_id}/leave                                  204
++//&#9;POST   /v1/tenants/{tenant_id}/ownership-transfer {&quot;user_id&quot;}         200 {tenant_id,owner_user_id,former_owner_role}
++//
++// Evaluation order: authentication (401, 503), path syntax (400), body (400,
++// 413, 415), then the Service (403, 404, 409, 503). The acting account and the
++// tenant come from the session and the path only; bodies are decoded strictly
++// and unknown fields, such as an &quot;actor&quot; or a &quot;tenant_id&quot;, are a 400.
++//
++// Errors are RFC 9457 application/problem+json with a closed code set. Every
++// refusal of access.Decide is the same 403 &quot;forbidden&quot;: the reason code goes to
++// the log only, so an outsider cannot tell a missing tenant from a tenant they
++// are not in. Any unclassified failure is a 503.
++func NewHandler(svc *Service, auth Authenticator, log *slog.Logger) (http.Handler, error) {
++&#9;if svc == nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: nil service&quot;)
++&#9;}
++&#9;if auth == nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: nil authenticator&quot;)
++&#9;}
++&#9;if log == nil {
++&#9;&#9;log = slog.New(slog.NewTextHandler(io.Discard, nil))
++&#9;}
++&#9;h := &amp;handler{svc: svc, auth: auth, log: log, mux: http.NewServeMux()}
++&#9;for _, r := range routes {
++&#9;&#9;h.mux.HandleFunc(r.pattern, h.route(r.steps(h)))
++&#9;}
++&#9;h.mux.HandleFunc(&quot;/&quot;, func(w http.ResponseWriter, _ *http.Request) { h.problem(w, nil, http.StatusNotFound, &quot;not_found&quot;) })
++&#9;return h, nil
++}
++
++// routes are the served patterns with the step each method runs. Patterns
++// exposes them to the caller that mounts the handler.
++var routes = []struct {
++&#9;pattern string
++&#9;steps   func(h *handler) map[string]step
++}{
++&#9;{&quot;/v1/tenants/{tenant_id}/members&quot;, func(h *handler) map[string]step {
++&#9;&#9;return map[string]step{http.MethodPost: h.add}
++&#9;}},
++&#9;{&quot;/v1/tenants/{tenant_id}/members/{user_id}&quot;, func(h *handler) map[string]step {
++&#9;&#9;return map[string]step{http.MethodPatch: h.changeRole, http.MethodDelete: h.remove}
++&#9;}},
++&#9;{&quot;/v1/tenants/{tenant_id}/leave&quot;, func(h *handler) map[string]step {
++&#9;&#9;return map[string]step{http.MethodPost: h.leave}
++&#9;}},
++&#9;{&quot;/v1/tenants/{tenant_id}/ownership-transfer&quot;, func(h *handler) map[string]step {
++&#9;&#9;return map[string]step{http.MethodPost: h.transfer}
++&#9;}},
++}
++
++type handler struct {
++&#9;svc  *Service
++&#9;auth Authenticator
++&#9;log  *slog.Logger
++&#9;mux  *http.ServeMux
++}
++
++// call is what a route handler receives once the caller is authenticated and
++// the tenant path segment is valid.
++type call struct {
++&#9;actor  access.UserID
++&#9;tenant tenant.ID
++&#9;r      *http.Request
++}
++
++// step performs one route and returns the HTTP status and JSON body to write,
++// or an error to map.
++type step func(c call) (status int, body any, err error)
++
++func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
++&#9;id := make([]byte, 16)
++&#9;_, _ = rand.Read(id)
++&#9;w.Header().Set(&quot;X-Request-Id&quot;, hex.EncodeToString(id))
++&#9;w.Header().Set(&quot;Cache-Control&quot;, &quot;no-store&quot;)
++&#9;w.Header().Set(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)
++&#9;h.mux.ServeHTTP(w, r)
++}
++
++func (h *handler) route(methods map[string]step) http.HandlerFunc {
++&#9;return func(w http.ResponseWriter, r *http.Request) {
++&#9;&#9;st, ok := methods[r.Method]
++&#9;&#9;if !ok {
++&#9;&#9;&#9;allow := &quot;&quot;
++&#9;&#9;&#9;for _, m := range []string{http.MethodPatch, http.MethodPost, http.MethodDelete} {
++&#9;&#9;&#9;&#9;if _, ok := methods[m]; ok {
++&#9;&#9;&#9;&#9;&#9;if allow != &quot;&quot; {
++&#9;&#9;&#9;&#9;&#9;&#9;allow += &quot;, &quot;
++&#9;&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;&#9;allow += m
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;&#9;w.Header().Set(&quot;Allow&quot;, allow)
++&#9;&#9;&#9;h.problem(w, r, http.StatusMethodNotAllowed, &quot;method_not_allowed&quot;)
++&#9;&#9;&#9;return
++&#9;&#9;}
++
++&#9;&#9;actor, err := h.auth.Authenticate(r)
++&#9;&#9;switch {
++&#9;&#9;case errors.Is(err, ErrUnauthenticated):
++&#9;&#9;&#9;w.Header().Set(&quot;WWW-Authenticate&quot;, `Session realm=&quot;canvas&quot;`)
++&#9;&#9;&#9;h.problem(w, r, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;&#9;&#9;return
++&#9;&#9;case err != nil:
++&#9;&#9;&#9;h.problem(w, r, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;&#9;return
++&#9;&#9;}
++
++&#9;&#9;tid, err := tenant.Parse(r.PathValue(&quot;tenant_id&quot;))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;h.problem(w, r, http.StatusBadRequest, &quot;invalid_tenant&quot;)
++&#9;&#9;&#9;return
++&#9;&#9;}
++
++&#9;&#9;status, body, err := st(call{actor: actor, tenant: tid, r: r})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;h.fail(w, r, err)
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;h.log.LogAttrs(r.Context(), slog.LevelInfo, &quot;membership&quot;,
++&#9;&#9;&#9;slog.String(&quot;route&quot;, r.Method+&quot; &quot;+r.Pattern), slog.Int(&quot;status&quot;, status),
++&#9;&#9;&#9;slog.String(&quot;request_id&quot;, w.Header().Get(&quot;X-Request-Id&quot;)))
++&#9;&#9;if body == nil {
++&#9;&#9;&#9;w.WriteHeader(status)
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;h.json(w, r, status, body)
++&#9;}
++}
++
++// errBadRequest carries the problem code of a request that cannot be read.
++type errBadRequest struct {
++&#9;status int
++&#9;code   string
++}
++
++func (e *errBadRequest) Error() string { return &quot;memberships: &quot; + e.code }
++
++type memberBody struct {
++&#9;TenantID string `json:&quot;tenant_id&quot;`
++&#9;UserID   string `json:&quot;user_id&quot;`
++&#9;Role     string `json:&quot;role&quot;`
++}
++
++func memberResponse(m Member) memberBody {
++&#9;return memberBody{TenantID: m.TenantID.String(), UserID: m.UserID.String(), Role: string(m.Role)}
++}
++
++func (h *handler) add(c call) (int, any, error) {
++&#9;var in struct {
++&#9;&#9;UserID string `json:&quot;user_id&quot;`
++&#9;&#9;Role   string `json:&quot;role&quot;`
++&#9;}
++&#9;if err := decode(c.r, &amp;in); err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;target, role, err := parseTargetAndRole(in.UserID, in.Role)
++&#9;if err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;m, err := h.svc.Add(c.r.Context(), c.actor, c.tenant, target, role)
++&#9;if err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;return http.StatusCreated, memberResponse(m), nil
++}
++
++func (h *handler) changeRole(c call) (int, any, error) {
++&#9;target, err := access.ParseUserID(c.r.PathValue(&quot;user_id&quot;))
++&#9;if err != nil {
++&#9;&#9;return 0, nil, &amp;errBadRequest{http.StatusBadRequest, &quot;invalid_user&quot;}
++&#9;}
++&#9;var in struct {
++&#9;&#9;Role string `json:&quot;role&quot;`
++&#9;}
++&#9;if err := decode(c.r, &amp;in); err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;role, err := parseRole(in.Role)
++&#9;if err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;m, err := h.svc.ChangeRole(c.r.Context(), c.actor, c.tenant, target, role)
++&#9;if err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;return http.StatusOK, memberResponse(m), nil
++}
++
++func (h *handler) remove(c call) (int, any, error) {
++&#9;target, err := access.ParseUserID(c.r.PathValue(&quot;user_id&quot;))
++&#9;if err != nil {
++&#9;&#9;return 0, nil, &amp;errBadRequest{http.StatusBadRequest, &quot;invalid_user&quot;}
++&#9;}
++&#9;if err := h.svc.Remove(c.r.Context(), c.actor, c.tenant, target); err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;return http.StatusNoContent, nil, nil
++}
++
++func (h *handler) leave(c call) (int, any, error) {
++&#9;if err := h.svc.Leave(c.r.Context(), c.actor, c.tenant); err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;return http.StatusNoContent, nil, nil
++}
++
++func (h *handler) transfer(c call) (int, any, error) {
++&#9;var in struct {
++&#9;&#9;UserID string `json:&quot;user_id&quot;`
++&#9;}
++&#9;if err := decode(c.r, &amp;in); err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;target, err := access.ParseUserID(in.UserID)
++&#9;if err != nil {
++&#9;&#9;return 0, nil, &amp;errBadRequest{http.StatusBadRequest, &quot;invalid_user&quot;}
++&#9;}
++&#9;if err := h.svc.TransferOwnership(c.r.Context(), c.actor, c.tenant, target); err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;return http.StatusOK, struct {
++&#9;&#9;TenantID        string `json:&quot;tenant_id&quot;`
++&#9;&#9;OwnerUserID     string `json:&quot;owner_user_id&quot;`
++&#9;&#9;FormerOwnerRole string `json:&quot;former_owner_role&quot;`
++&#9;}{c.tenant.String(), target.String(), string(access.RoleAdmin)}, nil
++}
++
++func parseTargetAndRole(user, role string) (access.UserID, access.Role, error) {
++&#9;target, err := access.ParseUserID(user)
++&#9;if err != nil {
++&#9;&#9;return access.UserID{}, &quot;&quot;, &amp;errBadRequest{http.StatusBadRequest, &quot;invalid_user&quot;}
++&#9;}
++&#9;r, err := parseRole(role)
++&#9;return target, r, err
++}
++
++// parseRole accepts the four stored roles. Whether the role may be granted is
++// the access core&#x27;s decision (a 403), not a syntax error.
++func parseRole(s string) (access.Role, error) {
++&#9;switch r := access.Role(s); r {
++&#9;case access.RoleOwner, access.RoleAdmin, access.RoleMember, access.RoleReader:
++&#9;&#9;return r, nil
++&#9;}
++&#9;return &quot;&quot;, &amp;errBadRequest{http.StatusBadRequest, &quot;invalid_role&quot;}
++}
++
++// decode reads one strict JSON object: JSON content type, bounded size, no
++// unknown field, no trailing data.
++func decode(r *http.Request, dst any) error {
++&#9;if mt, _, err := mime.ParseMediaType(r.Header.Get(&quot;Content-Type&quot;)); err != nil || mt != &quot;application/json&quot; {
++&#9;&#9;return &amp;errBadRequest{http.StatusUnsupportedMediaType, &quot;unsupported_media_type&quot;}
++&#9;}
++&#9;body := http.MaxBytesReader(nil, r.Body, maxBody)
++&#9;dec := json.NewDecoder(body)
++&#9;dec.DisallowUnknownFields()
++&#9;if err := dec.Decode(dst); err != nil {
++&#9;&#9;var tooBig *http.MaxBytesError
++&#9;&#9;if errors.As(err, &amp;tooBig) {
++&#9;&#9;&#9;return &amp;errBadRequest{http.StatusRequestEntityTooLarge, &quot;payload_too_large&quot;}
++&#9;&#9;}
++&#9;&#9;return &amp;errBadRequest{http.StatusBadRequest, &quot;invalid_body&quot;}
++&#9;}
++&#9;if _, err := dec.Token(); !errors.Is(err, io.EOF) {
++&#9;&#9;return &amp;errBadRequest{http.StatusBadRequest, &quot;invalid_body&quot;}
++&#9;}
++&#9;return nil
++}
++
++func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
++&#9;var bad *errBadRequest
++&#9;var denied *DeniedError
++&#9;switch {
++&#9;case errors.As(err, &amp;bad):
++&#9;&#9;h.problem(w, r, bad.status, bad.code)
++&#9;case errors.As(err, &amp;denied):
++&#9;&#9;h.log.LogAttrs(r.Context(), slog.LevelInfo, &quot;membership refused&quot;,
++&#9;&#9;&#9;slog.String(&quot;route&quot;, r.Method+&quot; &quot;+r.Pattern), slog.String(&quot;reason&quot;, string(denied.Reason)),
++&#9;&#9;&#9;slog.String(&quot;request_id&quot;, w.Header().Get(&quot;X-Request-Id&quot;)))
++&#9;&#9;h.problem(w, r, http.StatusForbidden, &quot;forbidden&quot;)
++&#9;case errors.Is(err, ErrNotFound):
++&#9;&#9;h.problem(w, r, http.StatusNotFound, &quot;not_found&quot;)
++&#9;case errors.Is(err, ErrOwnerMustTransfer):
++&#9;&#9;h.problem(w, r, http.StatusConflict, &quot;owner_must_transfer&quot;)
++&#9;case errors.Is(err, ErrLastOwner), errors.Is(err, ErrConflict):
++&#9;&#9;h.problem(w, r, http.StatusConflict, &quot;conflict&quot;)
++&#9;default:
++&#9;&#9;// ErrUnavailable and anything unclassified: fail closed.
++&#9;&#9;h.log.LogAttrs(r.Context(), slog.LevelError, &quot;membership unavailable&quot;,
++&#9;&#9;&#9;slog.String(&quot;route&quot;, r.Method+&quot; &quot;+r.Pattern), slog.String(&quot;request_id&quot;, w.Header().Get(&quot;X-Request-Id&quot;)))
++&#9;&#9;h.problem(w, r, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;}
++}
++
++var problemTitles = map[string]string{
++&#9;&quot;unauthenticated&quot;:        &quot;Authentication required&quot;,
++&#9;&quot;invalid_tenant&quot;:         &quot;Invalid tenant identifier&quot;,
++&#9;&quot;invalid_user&quot;:           &quot;Invalid account identifier&quot;,
++&#9;&quot;invalid_role&quot;:           &quot;Invalid role&quot;,
++&#9;&quot;invalid_body&quot;:           &quot;Invalid request body&quot;,
++&#9;&quot;payload_too_large&quot;:      &quot;Request body too large&quot;,
++&#9;&quot;unsupported_media_type&quot;: &quot;Content type must be application/json&quot;,
++&#9;&quot;forbidden&quot;:              &quot;This membership change is not allowed&quot;,
++&#9;&quot;not_found&quot;:              &quot;Not found&quot;,
++&#9;&quot;method_not_allowed&quot;:     &quot;Method not allowed&quot;,
++&#9;&quot;owner_must_transfer&quot;:    &quot;An owner must transfer ownership before leaving&quot;,
++&#9;&quot;conflict&quot;:               &quot;The membership changed concurrently or would break a group invariant&quot;,
++&#9;&quot;unavailable&quot;:            &quot;Service unavailable&quot;,
++}
++
++type problem struct {
++&#9;Code      string `json:&quot;code&quot;`
++&#9;Title     string `json:&quot;title&quot;`
++&#9;Status    int    `json:&quot;status&quot;`
++&#9;RequestID string `json:&quot;request_id&quot;`
++}
++
++func (h *handler) problem(w http.ResponseWriter, _ *http.Request, status int, code string) {
++&#9;body, _ := json.Marshal(problem{Code: code, Title: problemTitles[code], Status: status, RequestID: w.Header().Get(&quot;X-Request-Id&quot;)})
++&#9;w.Header().Set(&quot;Content-Type&quot;, &quot;application/problem+json&quot;)
++&#9;w.WriteHeader(status)
++&#9;_, _ = w.Write(append(body, &#x27;\n&#x27;))
++}
++
++func (h *handler) json(w http.ResponseWriter, r *http.Request, status int, v any) {
++&#9;var buf bytes.Buffer
++&#9;if err := json.NewEncoder(&amp;buf).Encode(v); err != nil {
++&#9;&#9;h.problem(w, r, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;return
++&#9;}
++&#9;w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++&#9;w.WriteHeader(status)
++&#9;_, _ = w.Write(buf.Bytes())
++}</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/handler_test.go#L18">gateway/internal/memberships/handler_test.go:18</a><details><summary>Source changes · +342 −0</summary><pre>diff --git a/gateway/internal/memberships/handler_test.go b/gateway/internal/memberships/handler_test.go
+new file mode 100644
+index 0000000..8f8fc05
+--- /dev/null
++++ b/gateway/internal/memberships/handler_test.go
+@@ -0,0 +1,342 @@
++package memberships
++
++import (
++&#9;&quot;encoding/json&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++)
++
++// session is the test double of the server-side session: the account it holds
++// is the only identity the handler may use.
++type session struct{ actor *access.UserID }
++
++func (s session) Authenticate(*http.Request) (access.UserID, error) {
++&#9;if s.actor == nil {
++&#9;&#9;return access.UserID{}, ErrUnauthenticated
++&#9;}
++&#9;return *s.actor, nil
++}
++
++type authFunc func(*http.Request) (access.UserID, error)
++
++func (f authFunc) Authenticate(r *http.Request) (access.UserID, error) { return f(r) }
++
++type api struct {
++&#9;t *testing.T
++&#9;h http.Handler
++}
++
++func newAPI(t *testing.T, guard ArchiveGuard, auth Authenticator) (api, *Service, fixture) {
++&#9;t.Helper()
++&#9;svc, f := newService(t, guard)
++&#9;h, err := NewHandler(svc, auth, nil)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return api{t: t, h: h}, svc, f
++}
++
++type result struct {
++&#9;status int
++&#9;header http.Header
++&#9;body   string
++}
++
++func (a api) do(method, path, body string, hdr ...string) result {
++&#9;a.t.Helper()
++&#9;r := httptest.NewRequest(method, path, strings.NewReader(body))
++&#9;if body != &quot;&quot; {
++&#9;&#9;r.Header.Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++&#9;}
++&#9;for i := 0; i+1 &lt; len(hdr); i += 2 {
++&#9;&#9;r.Header.Set(hdr[i], hdr[i+1])
++&#9;}
++&#9;w := httptest.NewRecorder()
++&#9;a.h.ServeHTTP(w, r)
++&#9;return result{w.Code, w.Header(), w.Body.String()}
++}
++
++func (r result) code(t *testing.T) string {
++&#9;t.Helper()
++&#9;var p struct {
++&#9;&#9;Code      string `json:&quot;code&quot;`
++&#9;&#9;Status    int    `json:&quot;status&quot;`
++&#9;&#9;RequestID string `json:&quot;request_id&quot;`
++&#9;}
++&#9;if err := json.Unmarshal([]byte(r.body), &amp;p); err != nil {
++&#9;&#9;t.Fatalf(&quot;not a problem body: %q&quot;, r.body)
++&#9;}
++&#9;if p.Status != r.status || p.RequestID == &quot;&quot; || r.header.Get(&quot;Content-Type&quot;) != &quot;application/problem+json&quot; {
++&#9;&#9;t.Fatalf(&quot;malformed problem: %+v %q&quot;, p, r.header.Get(&quot;Content-Type&quot;))
++&#9;}
++&#9;return p.Code
++}
++
++func asActor(u access.UserID) Authenticator { return session{actor: &amp;u} }
++
++func TestHandlerEndToEnd(t *testing.T) {
++&#9;var current access.UserID
++&#9;auth := authFunc(func(*http.Request) (access.UserID, error) { return current, nil })
++&#9;a, _, f := newAPI(t, active, auth)
++
++&#9;owner, _ := f.user()
++&#9;admin, _ := f.user()
++&#9;member, memberPersonal := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.group(owner)
++&#9;base := &quot;/v1/tenants/&quot; + g.String()
++&#9;as := func(u access.UserID) { current = u }
++
++&#9;// add
++&#9;as(owner)
++&#9;res := a.do(&quot;POST&quot;, base+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+admin.String()+`&quot;,&quot;role&quot;:&quot;admin&quot;}`)
++&#9;if res.status != 201 || !strings.Contains(res.body, `&quot;role&quot;:&quot;admin&quot;`) || f.roleOf(g, admin) != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;add: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;as(admin)
++&#9;if res = a.do(&quot;POST&quot;, base+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+member.String()+`&quot;,&quot;role&quot;:&quot;member&quot;}`); res.status != 201 {
++&#9;&#9;t.Fatalf(&quot;admin add: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;// change role
++&#9;if res = a.do(&quot;PATCH&quot;, base+&quot;/members/&quot;+member.String(), `{&quot;role&quot;:&quot;reader&quot;}`); res.status != 200 || f.roleOf(g, member) != access.RoleReader {
++&#9;&#9;t.Fatalf(&quot;patch: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;// the member leaves: 204, group access cut, personal tenant kept
++&#9;as(member)
++&#9;if res = a.do(&quot;POST&quot;, base+&quot;/leave&quot;, &quot;&quot;); res.status != 204 || res.body != &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;leave: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if f.roleOf(g, member) != &quot;&quot; || f.roleOf(memberPersonal, member) != access.RoleOwner {
++&#9;&#9;t.Fatal(&quot;leave must cut the group and keep the personal tenant&quot;)
++&#9;}
++&#9;if res = a.do(&quot;POST&quot;, base+&quot;/leave&quot;, &quot;&quot;); res.status != 403 {
++&#9;&#9;t.Fatalf(&quot;second leave: %d&quot;, res.status)
++&#9;}
++&#9;// remove
++&#9;as(owner)
++&#9;if res = a.do(&quot;POST&quot;, base+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+cand.String()+`&quot;,&quot;role&quot;:&quot;reader&quot;}`); res.status != 201 {
++&#9;&#9;t.Fatalf(&quot;add cand: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if res = a.do(&quot;DELETE&quot;, base+&quot;/members/&quot;+cand.String(), &quot;&quot;); res.status != 204 || f.roleOf(g, cand) != &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;remove: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;// the owner cannot leave, must transfer
++&#9;if res = a.do(&quot;POST&quot;, base+&quot;/leave&quot;, &quot;&quot;); res.status != 409 || res.code(t) != &quot;owner_must_transfer&quot; {
++&#9;&#9;t.Fatalf(&quot;owner leave: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;// transfer
++&#9;res = a.do(&quot;POST&quot;, base+&quot;/ownership-transfer&quot;, `{&quot;user_id&quot;:&quot;`+admin.String()+`&quot;}`)
++&#9;if res.status != 200 || !strings.Contains(res.body, `&quot;former_owner_role&quot;:&quot;admin&quot;`) {
++&#9;&#9;t.Fatalf(&quot;transfer: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if f.roleOf(g, admin) != access.RoleOwner || f.roleOf(g, owner) != access.RoleAdmin || f.owners(g) != 1 {
++&#9;&#9;t.Fatal(&quot;transfer not applied&quot;)
++&#9;}
++}
++
++func TestHandlerAuthentication(t *testing.T) {
++&#9;t.Run(&quot;no session is 401 with the login challenge, and nothing is read&quot;, func(t *testing.T) {
++&#9;&#9;a, _, f := newAPI(t, active, session{})
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;res := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/leave&quot;, &quot;&quot;)
++&#9;&#9;if res.status != 401 || res.code(t) != &quot;unauthenticated&quot; || res.header.Get(&quot;WWW-Authenticate&quot;) == &quot;&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;an authenticator failure is 503&quot;, func(t *testing.T) {
++&#9;&#9;a, _, f := newAPI(t, active, authFunc(func(*http.Request) (access.UserID, error) {
++&#9;&#9;&#9;return access.UserID{}, errors.New(&quot;session store down&quot;)
++&#9;&#9;}))
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;res := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/leave&quot;, &quot;&quot;)
++&#9;&#9;if res.status != 503 || res.code(t) != &quot;unavailable&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;})
++}
++
++// The acting account is the session&#x27;s. Nothing a browser sends can replace it
++// or the tenant.
++func TestHandlerTakesIdentityFromTheSessionOnly(t *testing.T) {
++&#9;member, owner := access.UserID{}, access.UserID{}
++&#9;a, _, f := newAPI(t, active, authFunc(func(*http.Request) (access.UserID, error) { return member, nil }))
++&#9;owner, _ = f.user()
++&#9;member, _ = f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, member, access.RoleMember)
++&#9;base := &quot;/v1/tenants/&quot; + g.String()
++
++&#9;spoof := []string{
++&#9;&#9;&quot;X-User-Id&quot;, owner.String(), &quot;X-Forwarded-User&quot;, owner.String(), &quot;X-Actor&quot;, owner.String(),
++&#9;&#9;&quot;X-Tenant-Id&quot;, newUUID(), &quot;Authorization&quot;, &quot;Bearer &quot; + owner.String(),
++&#9;}
++&#9;if res := a.do(&quot;POST&quot;, base+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+cand.String()+`&quot;,&quot;role&quot;:&quot;reader&quot;}`, spoof...); res.status != 403 {
++&#9;&#9;t.Fatalf(&quot;headers must not change the actor: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;for _, body := range []string{
++&#9;&#9;`{&quot;user_id&quot;:&quot;` + cand.String() + `&quot;,&quot;role&quot;:&quot;reader&quot;,&quot;actor&quot;:&quot;` + owner.String() + `&quot;}`,
++&#9;&#9;`{&quot;user_id&quot;:&quot;` + cand.String() + `&quot;,&quot;role&quot;:&quot;reader&quot;,&quot;tenant_id&quot;:&quot;` + g.String() + `&quot;}`,
++&#9;&#9;`{&quot;user_id&quot;:&quot;` + cand.String() + `&quot;,&quot;role&quot;:&quot;reader&quot;,&quot;issuer&quot;:&quot;x&quot;,&quot;subject&quot;:&quot;y&quot;}`,
++&#9;} {
++&#9;&#9;if res := a.do(&quot;POST&quot;, base+&quot;/members&quot;, body); res.status != 400 || res.code(t) != &quot;invalid_body&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;a body naming an identity is refused: %d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;}
++&#9;// Self promotion through the API.
++&#9;if res := a.do(&quot;PATCH&quot;, base+&quot;/members/&quot;+member.String(), `{&quot;role&quot;:&quot;admin&quot;}`); res.status != 403 {
++&#9;&#9;t.Fatalf(&quot;self promotion: %d&quot;, res.status)
++&#9;}
++&#9;if res := a.do(&quot;POST&quot;, base+&quot;/ownership-transfer&quot;, `{&quot;user_id&quot;:&quot;`+member.String()+`&quot;}`); res.status != 403 {
++&#9;&#9;t.Fatalf(&quot;self transfer: %d&quot;, res.status)
++&#9;}
++&#9;if f.roleOf(g, member) != access.RoleMember || f.roleOf(g, cand) != &quot;&quot; {
++&#9;&#9;t.Fatal(&quot;nothing may be written&quot;)
++&#9;}
++}
++
++func TestHandlerRejectsMalformedRequests(t *testing.T) {
++&#9;owner := access.UserID{}
++&#9;a, _, f := newAPI(t, active, authFunc(func(*http.Request) (access.UserID, error) { return owner, nil }))
++&#9;owner, _ = f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.group(owner)
++&#9;base := &quot;/v1/tenants/&quot; + g.String()
++&#9;ok := `{&quot;user_id&quot;:&quot;` + cand.String() + `&quot;,&quot;role&quot;:&quot;reader&quot;}`
++
++&#9;cases := []struct {
++&#9;&#9;name         string
++&#9;&#9;method, path string
++&#9;&#9;body         string
++&#9;&#9;hdr          []string
++&#9;&#9;status       int
++&#9;&#9;code         string
++&#9;}{
++&#9;&#9;{&quot;tenant not a uuid&quot;, &quot;POST&quot;, &quot;/v1/tenants/not-a-uuid/members&quot;, ok, nil, 400, &quot;invalid_tenant&quot;},
++&#9;&#9;{&quot;uppercase tenant&quot;, &quot;POST&quot;, &quot;/v1/tenants/&quot; + strings.ToUpper(g.String()) + &quot;/leave&quot;, &quot;&quot;, nil, 400, &quot;invalid_tenant&quot;},
++&#9;&#9;{&quot;nil tenant&quot;, &quot;POST&quot;, &quot;/v1/tenants/00000000-0000-0000-0000-000000000000/leave&quot;, &quot;&quot;, nil, 400, &quot;invalid_tenant&quot;},
++&#9;&#9;{&quot;user not a uuid&quot;, &quot;DELETE&quot;, base + &quot;/members/alice@example.test&quot;, &quot;&quot;, nil, 400, &quot;invalid_user&quot;},
++&#9;&#9;{&quot;body user not a uuid&quot;, &quot;POST&quot;, base + &quot;/members&quot;, `{&quot;user_id&quot;:&quot;alice@example.test&quot;,&quot;role&quot;:&quot;reader&quot;}`, nil, 400, &quot;invalid_user&quot;},
++&#9;&#9;{&quot;unknown role&quot;, &quot;POST&quot;, base + &quot;/members&quot;, `{&quot;user_id&quot;:&quot;` + cand.String() + `&quot;,&quot;role&quot;:&quot;root&quot;}`, nil, 400, &quot;invalid_role&quot;},
++&#9;&#9;{&quot;empty body&quot;, &quot;POST&quot;, base + &quot;/members&quot;, &quot;&quot;, nil, 415, &quot;unsupported_media_type&quot;},
++&#9;&#9;{&quot;wrong content type&quot;, &quot;POST&quot;, base + &quot;/members&quot;, ok, []string{&quot;Content-Type&quot;, &quot;text/plain&quot;}, 415, &quot;unsupported_media_type&quot;},
++&#9;&#9;{&quot;trailing data&quot;, &quot;POST&quot;, base + &quot;/members&quot;, ok + `{}`, nil, 400, &quot;invalid_body&quot;},
++&#9;&#9;{&quot;not json&quot;, &quot;PATCH&quot;, base + &quot;/members/&quot; + cand.String(), `nope`, nil, 400, &quot;invalid_body&quot;},
++&#9;&#9;{&quot;huge body&quot;, &quot;POST&quot;, base + &quot;/members&quot;, `{&quot;user_id&quot;:&quot;` + strings.Repeat(&quot;a&quot;, 4096) + `&quot;}`, nil, 413, &quot;payload_too_large&quot;},
++&#9;&#9;{&quot;wrong method&quot;, &quot;GET&quot;, base + &quot;/members&quot;, &quot;&quot;, nil, 405, &quot;method_not_allowed&quot;},
++&#9;&#9;{&quot;unknown route&quot;, &quot;GET&quot;, &quot;/v1/tenants/&quot; + g.String() + &quot;/nothing&quot;, &quot;&quot;, nil, 404, &quot;not_found&quot;},
++&#9;}
++&#9;for _, c := range cases {
++&#9;&#9;t.Run(c.name, func(t *testing.T) {
++&#9;&#9;&#9;res := a.do(c.method, c.path, c.body, c.hdr...)
++&#9;&#9;&#9;if res.status != c.status || res.code(t) != c.code {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;got %d %s, want %d %s&quot;, res.status, res.body, c.status, c.code)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++&#9;if f.members(g) != 1 {
++&#9;&#9;t.Fatal(&quot;malformed requests write nothing&quot;)
++&#9;}
++}
++
++func TestHandlerRefusalsDoNotRevealWhyOrWhether(t *testing.T) {
++&#9;var current access.UserID
++&#9;a, _, f := newAPI(t, active, authFunc(func(*http.Request) (access.UserID, error) { return current, nil }))
++&#9;ownerB, _ := f.user()
++&#9;outsider, _ := f.user()
++&#9;gB := f.group(ownerB)
++&#9;current = outsider
++
++&#9;missing := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+newUUID()+&quot;/leave&quot;, &quot;&quot;)
++&#9;foreign := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+gB.String()+&quot;/leave&quot;, &quot;&quot;)
++&#9;if missing.status != 403 || foreign.status != 403 || missing.code(t) != &quot;forbidden&quot; || foreign.code(t) != &quot;forbidden&quot; {
++&#9;&#9;t.Fatalf(&quot;%d %s / %d %s&quot;, missing.status, missing.body, foreign.status, foreign.body)
++&#9;}
++&#9;strip := func(s string) string { // the request id is the only difference
++&#9;&#9;var m map[string]any
++&#9;&#9;_ = json.Unmarshal([]byte(s), &amp;m)
++&#9;&#9;delete(m, &quot;request_id&quot;)
++&#9;&#9;b, _ := json.Marshal(m)
++&#9;&#9;return string(b)
++&#9;}
++&#9;if strip(missing.body) != strip(foreign.body) {
++&#9;&#9;t.Fatal(&quot;a missing tenant and a tenant the caller is not in must be indistinguishable&quot;)
++&#9;}
++&#9;for _, leak := range []string{&quot;not_member&quot;, &quot;archived&quot;, &quot;role_not_permitted&quot;, &quot;personal&quot;} {
++&#9;&#9;if strings.Contains(foreign.body, leak) {
++&#9;&#9;&#9;t.Fatalf(&quot;the decision reason must stay in the log: %s&quot;, foreign.body)
++&#9;&#9;}
++&#9;}
++}
++
++func TestHandlerOutcomes(t *testing.T) {
++&#9;var current access.UserID
++&#9;auth := authFunc(func(*http.Request) (access.UserID, error) { return current, nil })
++
++&#9;t.Run(&quot;unknown account to add is 404 for a manager&quot;, func(t *testing.T) {
++&#9;&#9;a, _, f := newAPI(t, active, auth)
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;current = owner
++&#9;&#9;res := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+newUUID()+`&quot;,&quot;role&quot;:&quot;reader&quot;}`)
++&#9;&#9;if res.status != 404 || res.code(t) != &quot;not_found&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;an unwired archive guard is a 503 and writes nothing&quot;, func(t *testing.T) {
++&#9;&#9;a, _, f := newAPI(t, FailClosedArchive, auth)
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;cand, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;current = owner
++&#9;&#9;res := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+cand.String()+`&quot;,&quot;role&quot;:&quot;reader&quot;}`)
++&#9;&#9;if res.status != 503 || res.code(t) != &quot;unavailable&quot; || f.members(g) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;a database failure is a 503&quot;, func(t *testing.T) {
++&#9;&#9;a, svc, f := newAPI(t, active, auth)
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;current = owner
++&#9;&#9;_ = svc.db.Close()
++&#9;&#9;res := a.do(&quot;DELETE&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/members/&quot;+newUUID(), &quot;&quot;)
++&#9;&#9;if res.status != 503 || res.code(t) != &quot;unavailable&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;an archived group can be left but not changed&quot;, func(t *testing.T) {
++&#9;&#9;a, _, f := newAPI(t, active, auth)
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;m, _ := f.user()
++&#9;&#9;cand, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.member(g, m, access.RoleMember)
++&#9;&#9;f.archive(g)
++&#9;&#9;current = owner
++&#9;&#9;if res := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+cand.String()+`&quot;,&quot;role&quot;:&quot;reader&quot;}`); res.status != 403 {
++&#9;&#9;&#9;t.Fatalf(&quot;add in archived group: %d&quot;, res.status)
++&#9;&#9;}
++&#9;&#9;current = m
++&#9;&#9;if res := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/leave&quot;, &quot;&quot;); res.status != 204 {
++&#9;&#9;&#9;t.Fatalf(&quot;leave archived group: %d&quot;, res.status)
++&#9;&#9;}
++&#9;})
++}
++
++func TestNewHandlerRequiresItsDependencies(t *testing.T) {
++&#9;svc, _ := newService(t, active)
++&#9;if _, err := NewHandler(nil, session{}, nil); err == nil {
++&#9;&#9;t.Fatal(&quot;nil service&quot;)
++&#9;}
++&#9;if _, err := NewHandler(svc, nil, nil); err == nil {
++&#9;&#9;t.Fatal(&quot;nil authenticator&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/harness_test.go#L51">gateway/internal/memberships/harness_test.go:51</a><details><summary>Source changes · +384 −0</summary><pre>diff --git a/gateway/internal/memberships/harness_test.go b/gateway/internal/memberships/harness_test.go
+new file mode 100644
+index 0000000..88961d2
+--- /dev/null
++++ b/gateway/internal/memberships/harness_test.go
+@@ -0,0 +1,384 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;path/filepath&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;_ &quot;github.com/jackc/pgx/v5/stdlib&quot; // database/sql driver &quot;pgx&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// The tests run against a throwaway PostgreSQL server. Either TestMain starts
++// a container (random name, random password, port bound to 127.0.0.1, no
++// volume, removed at the end), or the caller supplies a disposable server:
++//
++//&#9;POSTGRES_IMAGE            image to run (default postgres:18-alpine)
++//&#9;MEMBERSHIPS_PG_ADMIN_DSN  DSN of an already running DISPOSABLE server, used
++//&#9;                          instead of starting a container. Databases are
++//&#9;                          created on it and never dropped.
++//&#9;MEMBERSHIPS_PG_REQUIRED=1 fail instead of skipping when no server is available
++//
++// Every test gets its own database with the real migrations 0001 (identity and
++// tenancy, #4) and 0002 (group lifecycle columns, #8) applied.
++
++var migrationPaths = []string{
++&#9;&quot;../../migrations/sql/0001_identity_tenancy.up.sql&quot;,
++&#9;&quot;../../migrations/sql/0002_groups.up.sql&quot;,
++}
++
++var (
++&#9;adminDSN string
++&#9;skipWhy  string
++&#9;dbCount  atomic.Int64
++&#9;runID    = randomHex(4)
++)
++
++func TestMain(m *testing.M) {
++&#9;cleanup, err := startPostgres()
++&#9;if err != nil {
++&#9;&#9;if os.Getenv(&quot;MEMBERSHIPS_PG_REQUIRED&quot;) == &quot;1&quot; {
++&#9;&#9;&#9;fmt.Fprintln(os.Stderr, &quot;memberships tests: PostgreSQL is required:&quot;, err)
++&#9;&#9;&#9;os.Exit(1)
++&#9;&#9;}
++&#9;&#9;skipWhy = err.Error()
++&#9;}
++&#9;code := m.Run()
++&#9;if cleanup != nil {
++&#9;&#9;cleanup()
++&#9;}
++&#9;os.Exit(code)
++}
++
++func randomHex(n int) string {
++&#9;b := make([]byte, n)
++&#9;if _, err := rand.Read(b); err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;return hex.EncodeToString(b)
++}
++
++func docker(args ...string) (string, error) {
++&#9;out, err := exec.Command(&quot;docker&quot;, args...).CombinedOutput()
++&#9;return strings.TrimSpace(string(out)), err
++}
++
++func waitReady(dsn string) error {
++&#9;db, err := sql.Open(&quot;pgx&quot;, dsn)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;defer db.Close()
++&#9;deadline := time.Now().Add(90 * time.Second)
++&#9;for {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;&#9;err = db.PingContext(ctx)
++&#9;&#9;cancel()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;return nil
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;return fmt.Errorf(&quot;postgres did not become ready: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;time.Sleep(300 * time.Millisecond)
++&#9;}
++}
++
++func startPostgres() (cleanup func(), err error) {
++&#9;if dsn := os.Getenv(&quot;MEMBERSHIPS_PG_ADMIN_DSN&quot;); dsn != &quot;&quot; {
++&#9;&#9;adminDSN = dsn
++&#9;&#9;return nil, waitReady(dsn)
++&#9;}
++&#9;if _, err := exec.LookPath(&quot;docker&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker not found: %w&quot;, err)
++&#9;}
++&#9;image := os.Getenv(&quot;POSTGRES_IMAGE&quot;)
++&#9;if image == &quot;&quot; {
++&#9;&#9;image = &quot;postgres:18-alpine&quot;
++&#9;}
++&#9;name, password := &quot;memberships-pgtest-&quot;+randomHex(6), randomHex(16)
++&#9;if out, err := docker(&quot;run&quot;, &quot;-d&quot;, &quot;--rm&quot;, &quot;--name&quot;, name,
++&#9;&#9;&quot;-e&quot;, &quot;POSTGRES_PASSWORD=&quot;+password,
++&#9;&#9;&quot;-p&quot;, &quot;127.0.0.1::5432&quot;,
++&#9;&#9;&quot;--tmpfs&quot;, &quot;/var/lib/postgresql&quot;,
++&#9;&#9;image, &quot;-c&quot;, &quot;fsync=off&quot;, &quot;-c&quot;, &quot;max_connections=300&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker run %s: %v: %s&quot;, image, err, out)
++&#9;}
++&#9;cleanup = func() { _, _ = docker(&quot;rm&quot;, &quot;-f&quot;, name) }
++&#9;out, err := docker(&quot;port&quot;, name, &quot;5432/tcp&quot;)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, fmt.Errorf(&quot;docker port: %v: %s&quot;, err, out)
++&#9;}
++&#9;addr := strings.Fields(strings.Split(out, &quot;\n&quot;)[0])[0]
++&#9;adminDSN = fmt.Sprintf(&quot;postgres://postgres:%s@%s/postgres?sslmode=disable&quot;, password, addr)
++&#9;if err := waitReady(adminDSN); err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, err
++&#9;}
++&#9;return cleanup, nil
++}
++
++// testDB returns a pool on a new database with migrations 0001 and 0002 applied.
++func testDB(t *testing.T, maxConns int) *sql.DB {
++&#9;t.Helper()
++&#9;return newDB(t, maxConns, migrationPaths...)
++}
++
++// newDB returns a pool on a new database with the given migration files applied.
++func newDB(t *testing.T, maxConns int, migrations ...string) *sql.DB {
++&#9;t.Helper()
++&#9;if skipWhy != &quot;&quot; {
++&#9;&#9;t.Skip(&quot;no PostgreSQL available: &quot; + skipWhy)
++&#9;}
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++
++&#9;admin, err := sql.Open(&quot;pgx&quot;, adminDSN)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer admin.Close()
++&#9;name := fmt.Sprintf(&quot;memberships_%s_%d&quot;, runID, dbCount.Add(1))
++&#9;if _, err := admin.ExecContext(ctx, &quot;CREATE DATABASE &quot;+name); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;db, err := sql.Open(&quot;pgx&quot;, strings.Replace(adminDSN, &quot;/postgres?&quot;, &quot;/&quot;+name+&quot;?&quot;, 1))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { db.Close() })
++&#9;db.SetMaxOpenConns(maxConns)
++
++&#9;for _, path := range migrations {
++&#9;&#9;migration, err := os.ReadFile(filepath.FromSlash(path))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;the real migration %s is required next to the gateway: %v&quot;, path, err)
++&#9;&#9;}
++&#9;&#9;if _, err := db.ExecContext(ctx, string(migration)); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;apply %s: %v&quot;, path, err)
++&#9;&#9;}
++&#9;}
++&#9;return db
++}
++
++func newUUID() string {
++&#9;b := make([]byte, 16)
++&#9;_, _ = rand.Read(b)
++&#9;b[6] = b[6]&amp;0x0f | 0x40
++&#9;b[8] = b[8]&amp;0x3f | 0x80
++&#9;h := hex.EncodeToString(b)
++&#9;return h[0:8] + &quot;-&quot; + h[8:12] + &quot;-&quot; + h[12:16] + &quot;-&quot; + h[16:20] + &quot;-&quot; + h[20:]
++}
++
++// fixture seeds accounts and tenants directly in SQL, independently of the
++// code under test.
++type fixture struct {
++&#9;t  *testing.T
++&#9;db *sql.DB
++}
++
++func (f fixture) exec(q string, args ...any) {
++&#9;f.t.Helper()
++&#9;if _, err := f.db.Exec(q, args...); err != nil {
++&#9;&#9;f.t.Fatalf(&quot;%s: %v&quot;, q, err)
++&#9;}
++}
++
++// user creates an account with its external reference and its personal tenant.
++func (f fixture) user() (access.UserID, tenant.ID) {
++&#9;f.t.Helper()
++&#9;id := newUUID()
++&#9;tx, err := f.db.Begin()
++&#9;if err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;personal := newUUID()
++&#9;for _, q := range []struct {
++&#9;&#9;sql  string
++&#9;&#9;args []any
++&#9;}{
++&#9;&#9;{`INSERT INTO users (id) VALUES ($1)`, []any{id}},
++&#9;&#9;{`INSERT INTO external_references (user_id, issuer, subject) VALUES ($1, $2, $3)`, []any{id, testIssuer, &quot;sub-&quot; + id}},
++&#9;&#9;{`INSERT INTO tenants (id, kind, personal_owner_user_id) VALUES ($1, &#x27;personal&#x27;, $2)`, []any{personal, id}},
++&#9;&#9;{`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1, $2, &#x27;owner&#x27;)`, []any{personal, id}},
++&#9;} {
++&#9;&#9;if _, err := tx.Exec(q.sql, q.args...); err != nil {
++&#9;&#9;&#9;f.t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return mustUser(f.t, id), mustTenant(f.t, personal)
++}
++
++const testIssuer = &quot;https://idp.test&quot;
++
++// identityOf is the OIDC identity fixture.user stored for u.
++func identityOf(u access.UserID) httpapi.Identity {
++&#9;return httpapi.Identity{Issuer: testIssuer, Subject: &quot;sub-&quot; + u.String()}
++}
++
++// realGroup creates a group through the real group lifecycle store (#8,
++// groups/pgstore) with owner as its initial owner.
++func (f fixture) realGroup(owner access.UserID) tenant.ID {
++&#9;f.t.Helper()
++&#9;store, err := pgstore.New(f.db)
++&#9;if err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;id := mustTenant(f.t, newUUID())
++&#9;oid := identityOf(owner)
++&#9;_, err = store.CreateGroupWithOwner(context.Background(),
++&#9;&#9;groups.Group{ID: id, Kind: groups.KindGroup, Name: &quot;Real group&quot;},
++&#9;&#9;groups.Identity{Issuer: oid.Issuer, Subject: oid.Subject}, groups.RoleOwner)
++&#9;if err != nil {
++&#9;&#9;f.t.Fatalf(&quot;create group: %v&quot;, err)
++&#9;}
++&#9;return id
++}
++
++// realArchive archives a group through the real group lifecycle store.
++func (f fixture) realArchive(ctx context.Context, owner access.UserID, g tenant.ID) error {
++&#9;store, err := pgstore.New(f.db)
++&#9;if err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;i := identityOf(owner)
++&#9;_, err = store.ArchiveGroup(ctx, g, groups.Identity{Issuer: i.Issuer, Subject: i.Subject}, time.Now())
++&#9;return err
++}
++
++// group creates a group tenant with the given owners.
++func (f fixture) group(owners ...access.UserID) tenant.ID {
++&#9;f.t.Helper()
++&#9;id := newUUID()
++&#9;tx, err := f.db.Begin()
++&#9;if err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;if _, err := tx.Exec(`INSERT INTO tenants (id, kind, name) VALUES ($1, &#x27;group&#x27;, $2)`, id, &quot;Group &quot;+id); err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;for _, o := range owners {
++&#9;&#9;if _, err := tx.Exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1, $2, &#x27;owner&#x27;)`, id, o.String()); err != nil {
++&#9;&#9;&#9;f.t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return mustTenant(f.t, id)
++}
++
++// tx runs statements in one transaction: the invariants of migration 0001
++// (an owner per group, an external reference per account) are checked at commit.
++func (f fixture) tx(stmts ...[]any) {
++&#9;f.t.Helper()
++&#9;tx, err := f.db.Begin()
++&#9;if err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;for _, s := range stmts {
++&#9;&#9;if _, err := tx.Exec(s[0].(string), s[1:]...); err != nil {
++&#9;&#9;&#9;f.t.Fatalf(&quot;%v: %v&quot;, s[0], err)
++&#9;&#9;}
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++}
++
++func (f fixture) member(t tenant.ID, u access.UserID, role access.Role) {
++&#9;f.t.Helper()
++&#9;f.exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1, $2, $3)`, t.String(), u.String(), string(role))
++}
++
++// roleOf returns the stored role, or &quot;&quot; when u is not a member of t.
++func (f fixture) roleOf(t tenant.ID, u access.UserID) access.Role {
++&#9;f.t.Helper()
++&#9;var r string
++&#9;err := f.db.QueryRow(`SELECT role FROM memberships WHERE tenant_id = $1 AND user_id = $2`, t.String(), u.String()).Scan(&amp;r)
++&#9;if err == sql.ErrNoRows {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;if err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return access.Role(r)
++}
++
++func (f fixture) owners(t tenant.ID) int {
++&#9;f.t.Helper()
++&#9;var n int
++&#9;if err := f.db.QueryRow(`SELECT count(*) FROM memberships WHERE tenant_id = $1 AND role = &#x27;owner&#x27;`, t.String()).Scan(&amp;n); err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return n
++}
++
++func (f fixture) members(t tenant.ID) int {
++&#9;f.t.Helper()
++&#9;var n int
++&#9;if err := f.db.QueryRow(`SELECT count(*) FROM memberships WHERE tenant_id = $1`, t.String()).Scan(&amp;n); err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return n
++}
++
++func mustUser(t *testing.T, s string) access.UserID {
++&#9;t.Helper()
++&#9;u, err := access.ParseUserID(s)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return u
++}
++
++func mustTenant(t *testing.T, s string) tenant.ID {
++&#9;t.Helper()
++&#9;id, err := tenant.Parse(s)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++// archive archives a group the way the group lifecycle (#8) does: the
++// archived_at column of the tenant row, written under the tenant row lock.
++func (f fixture) archive(t tenant.ID) {
++&#9;f.t.Helper()
++&#9;f.exec(`UPDATE tenants SET archived_at = now(), updated_at = now() WHERE id = $1 AND kind = &#x27;group&#x27;`, t.String())
++}
++
++// archivedAt reports whether the stored tenant row is archived.
++func (f fixture) archived(t tenant.ID) bool {
++&#9;f.t.Helper()
++&#9;var a bool
++&#9;if err := f.db.QueryRow(`SELECT archived_at IS NOT NULL FROM tenants WHERE id = $1`, t.String()).Scan(&amp;a); err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return a
++}
++
++// active is the real archive guard: it reads tenants.archived_at, so a group
++// created by the fixtures is active until fixture.archive archives it.
++var active = PostgresArchiveGuard()</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/policy_test.go#L15">gateway/internal/memberships/policy_test.go:15</a><details><summary>Source changes · +124 −0</summary><pre>diff --git a/gateway/internal/memberships/policy_test.go b/gateway/internal/memberships/policy_test.go
+new file mode 100644
+index 0000000..21c5307
+--- /dev/null
++++ b/gateway/internal/memberships/policy_test.go
+@@ -0,0 +1,124 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++)
++
++// Under the personal policy the deployment has no groups: the membership
++// service is closed before it reads or writes anything, even if a group row
++// exists (left by an earlier &quot;groups&quot; or &quot;both&quot; deployment).
++func TestPersonalPolicyIsClosed(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;svc, f := newServiceWithPolicy(t, active, provision.PolicyPersonal)
++
++&#9;owner, personal := f.user()
++&#9;member, _ := f.user()
++&#9;candidate, _ := f.user()
++&#9;g := f.realGroup(owner)
++&#9;f.member(g, member, access.RoleMember)
++
++&#9;closed := func(name string, err error) {
++&#9;&#9;t.Helper()
++&#9;&#9;if reasonOf(t, err) != ReasonGroupsDisabled {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: want the groups-disabled refusal, got %v&quot;, name, err)
++&#9;&#9;}
++&#9;}
++&#9;_, err := svc.Add(ctx, owner, g, candidate, access.RoleReader)
++&#9;closed(&quot;add&quot;, err)
++&#9;_, err = svc.ChangeRole(ctx, owner, g, member, access.RoleReader)
++&#9;closed(&quot;change role&quot;, err)
++&#9;closed(&quot;remove&quot;, svc.Remove(ctx, owner, g, member))
++&#9;closed(&quot;leave&quot;, svc.Leave(ctx, member, g))
++&#9;closed(&quot;transfer&quot;, svc.TransferOwnership(ctx, owner, g, member))
++&#9;// The personal tenant is not a group either.
++&#9;closed(&quot;leave personal&quot;, svc.Leave(ctx, owner, personal))
++
++&#9;if f.members(g) != 2 || f.roleOf(g, member) != access.RoleMember || f.roleOf(g, candidate) != &quot;&quot; {
++&#9;&#9;t.Fatal(&quot;a closed policy must write nothing&quot;)
++&#9;}
++}
++
++func TestPersonalPolicyRefusesBeforeTouchingTheDatabase(t *testing.T) {
++&#9;svc, f := newServiceWithPolicy(t, active, provision.PolicyPersonal)
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++&#9;_ = svc.db.Close() // any query would now be an ErrUnavailable
++
++&#9;err := svc.Leave(context.Background(), owner, g)
++&#9;if errors.Is(err, ErrUnavailable) || reasonOf(t, err) != ReasonGroupsDisabled {
++&#9;&#9;t.Fatalf(&quot;the closed policy must answer without the database, got %v&quot;, err)
++&#9;}
++}
++
++// Under &quot;groups&quot; accounts have no personal tenant, under &quot;both&quot; they have one:
++// in both cases leaving a group removes that membership only.
++func TestGroupsAndBothPoliciesOpenGroupMembership(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;for _, policy := range []provision.Policy{provision.PolicyGroups, provision.PolicyBoth} {
++&#9;&#9;t.Run(string(policy), func(t *testing.T) {
++&#9;&#9;&#9;svc, f := newServiceWithPolicy(t, active, policy)
++&#9;&#9;&#9;owner, ownerPersonal := f.user()
++&#9;&#9;&#9;member, memberPersonal := f.user()
++&#9;&#9;&#9;candidate, _ := f.user()
++&#9;&#9;&#9;g := f.realGroup(owner)
++
++&#9;&#9;&#9;if policy == provision.PolicyGroups {
++&#9;&#9;&#9;&#9;// No personal tenant is provisioned under this policy.
++&#9;&#9;&#9;&#9;f.exec(`DELETE FROM tenants WHERE id = ANY($1::uuid[])`, &quot;{&quot;+ownerPersonal.String()+&quot;,&quot;+memberPersonal.String()+&quot;}&quot;)
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;if _, err := svc.Add(ctx, owner, g, member, access.RoleMember); err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;add: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if _, err := svc.Add(ctx, owner, g, candidate, access.RoleReader); err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;add: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if _, err := svc.ChangeRole(ctx, owner, g, member, access.RoleAdmin); err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;change role: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if err := svc.Remove(ctx, member, g, candidate); err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;remove: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if err := svc.TransferOwnership(ctx, owner, g, member); err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;transfer: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if err := svc.Leave(ctx, owner, g); err != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;leave: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.roleOf(g, member) != access.RoleOwner || f.owners(g) != 1 || f.members(g) != 1 {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;the group must end with the heir as its only owner&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;var users int
++&#9;&#9;&#9;if err := f.db.QueryRow(`SELECT count(*) FROM users`).Scan(&amp;users); err != nil || users != 3 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;accounts must be intact: %d %v&quot;, users, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if policy == provision.PolicyBoth &amp;&amp; f.roleOf(ownerPersonal, owner) != access.RoleOwner {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;leaving a group must preserve the personal tenant&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++// A personal tenant left behind by an earlier &quot;both&quot; deployment stays out of
++// reach of the membership service under &quot;groups&quot;.
++func TestGroupsPolicyDoesNotExposeAStalePersonalTenant(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;svc, f := newServiceWithPolicy(t, active, provision.PolicyGroups)
++&#9;owner, personal := f.user()
++&#9;other, _ := f.user()
++
++&#9;if _, err := svc.Add(ctx, owner, personal, other, access.RoleReader); err == nil {
++&#9;&#9;t.Fatal(&quot;nobody joins a personal tenant&quot;)
++&#9;}
++&#9;if err := svc.Leave(ctx, owner, personal); err == nil {
++&#9;&#9;t.Fatal(&quot;a personal tenant cannot be left&quot;)
++&#9;}
++&#9;if f.members(personal) != 1 || f.roleOf(personal, owner) != access.RoleOwner {
++&#9;&#9;t.Fatal(&quot;the personal tenant must be untouched&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/postgres.go#L41">gateway/internal/memberships/postgres.go:41</a><details><summary>Source changes · +68 −0</summary><pre>diff --git a/gateway/internal/memberships/postgres.go b/gateway/internal/memberships/postgres.go
+new file mode 100644
+index 0000000..bcf6ee8
+--- /dev/null
++++ b/gateway/internal/memberships/postgres.go
+@@ -0,0 +1,68 @@
++package memberships
++
++import (
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;net/http&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++)
++
++// Config is what the orchestrator provides to mount the membership routes on
++// the real PostgreSQL schema. Every field except Logger is required.
++type Config struct {
++&#9;// DB is the gateway pool, with migrations 0001 (identity and tenancy) and
++&#9;// 0002 (groups, archived_at) applied. It is shared with the other stores.
++&#9;DB *sql.DB
++&#9;// Sessions is the server-side session layer (the session Manager, as an
++&#9;// httpapi.Authenticator). Its Middleware must wrap the returned handler:
++&#9;// it enforces the Origin and CSRF checks of mutations and resolves the
++&#9;// session that Authenticate then reads.
++&#9;Sessions httpapi.Authenticator
++&#9;// Policy is the account policy the provisioner runs with
++&#9;// (GATEWAY_ACCOUNT_POLICY). &quot;personal&quot; closes every route (403 after
++&#9;// authentication); &quot;groups&quot; and &quot;both&quot; open them.
++&#9;Policy provision.Policy
++&#9;// Logger receives one line per request outcome. Optional.
++&#9;Logger *slog.Logger
++}
++
++// NewPostgresHandler builds the membership API for the managed gateway: the
++// session identity (issuer, subject) is resolved to the account in
++// external_references, the group state is read from tenants.archived_at under
++// the tenant row lock, and every change runs in one PostgreSQL transaction.
++//
++// It is a constructor only: nothing is mounted. The returned handler serves
++// the routes of Patterns and answers 404 elsewhere, so the caller registers it
++// for those patterns without touching the other routes of /v1/tenants/....
++// Configuration errors are returned at construction and no handler is built.
++func NewPostgresHandler(cfg Config) (http.Handler, error) {
++&#9;if cfg.DB == nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: nil database&quot;)
++&#9;}
++&#9;if cfg.Sessions == nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: nil session authenticator&quot;)
++&#9;}
++&#9;svc, err := NewService(cfg.DB, PostgresArchiveGuard(), cfg.Policy)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;auth, err := NewSessionAuthenticator(cfg.DB, cfg.Sessions)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;return NewHandler(svc, auth, cfg.Logger)
++}
++
++// Patterns are the net/http ServeMux patterns (method-less, Go 1.22 wildcard
++// syntax) the handler serves. Register the handler of NewPostgresHandler on
++// each one; the handler itself answers 405 with Allow for an unsupported method.
++func Patterns() []string {
++&#9;out := make([]string, len(routes))
++&#9;for i, r := range routes {
++&#9;&#9;out[i] = r.pattern
++&#9;}
++&#9;return out
++}</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/postgres_test.go#L16">gateway/internal/memberships/postgres_test.go:16</a><details><summary>Source changes · +225 −0</summary><pre>diff --git a/gateway/internal/memberships/postgres_test.go b/gateway/internal/memberships/postgres_test.go
+new file mode 100644
+index 0000000..e086e23
+--- /dev/null
++++ b/gateway/internal/memberships/postgres_test.go
+@@ -0,0 +1,225 @@
++package memberships
++
++import (
++&#9;&quot;net/http&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++)
++
++// sessionAs is a session layer holding one identity, switchable by the test.
++type sessionAs struct{ current *httpapi.Identity }
++
++func (s sessionAs) Authenticate(*http.Request) (httpapi.Identity, error) {
++&#9;if *s.current == (httpapi.Identity{}) {
++&#9;&#9;return httpapi.Identity{}, httpapi.ErrUnauthenticated
++&#9;}
++&#9;return *s.current, nil
++}
++
++// newMounted builds the handler the way the orchestrator will: from a pool, the
++// session authenticator, and the account policy only.
++func newMounted(t *testing.T, policy provision.Policy) (api, fixture, *httpapi.Identity) {
++&#9;t.Helper()
++&#9;db := testDB(t, 20)
++&#9;var who httpapi.Identity
++&#9;cur := &amp;who
++&#9;h, err := NewPostgresHandler(Config{DB: db, Sessions: sessionAs{current: cur}, Policy: policy})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return api{t: t, h: h}, fixture{t: t, db: db}, cur
++}
++
++func TestNewPostgresHandlerRefusesAnIncompleteConfiguration(t *testing.T) {
++&#9;db := testDB(t, 2)
++&#9;ok := Config{DB: db, Sessions: sessions{}, Policy: provision.PolicyBoth}
++&#9;if _, err := NewPostgresHandler(ok); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for name, mutate := range map[string]func(*Config){
++&#9;&#9;&quot;no database&quot;: func(c *Config) { c.DB = nil },
++&#9;&#9;&quot;no sessions&quot;: func(c *Config) { c.Sessions = nil },
++&#9;&#9;&quot;no policy&quot;:   func(c *Config) { c.Policy = &quot;&quot; },
++&#9;&#9;&quot;bad policy&quot;:  func(c *Config) { c.Policy = &quot;Both&quot; },
++&#9;} {
++&#9;&#9;c := ok
++&#9;&#9;mutate(&amp;c)
++&#9;&#9;if h, err := NewPostgresHandler(c); err == nil || h != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;%s must be refused&quot;, name)
++&#9;&#9;}
++&#9;}
++}
++
++func TestPostgresHandlerLifecycleFromTheSessionIdentity(t *testing.T) {
++&#9;for _, policy := range []provision.Policy{provision.PolicyGroups, provision.PolicyBoth} {
++&#9;&#9;t.Run(string(policy), func(t *testing.T) {
++&#9;&#9;&#9;a, f, who := newMounted(t, policy)
++&#9;&#9;&#9;owner, ownerPersonal := f.user()
++&#9;&#9;&#9;heir, _ := f.user()
++&#9;&#9;&#9;g := f.realGroup(owner)
++&#9;&#9;&#9;base := &quot;/v1/tenants/&quot; + g.String()
++
++&#9;&#9;&#9;*who = identityOf(owner)
++&#9;&#9;&#9;if res := a.do(&quot;POST&quot;, base+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+heir.String()+`&quot;,&quot;role&quot;:&quot;member&quot;}`); res.status != 201 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;add: %d %s&quot;, res.status, res.body)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if res := a.do(&quot;PATCH&quot;, base+&quot;/members/&quot;+heir.String(), `{&quot;role&quot;:&quot;admin&quot;}`); res.status != 200 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;change role: %d %s&quot;, res.status, res.body)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if res := a.do(&quot;POST&quot;, base+&quot;/ownership-transfer&quot;, `{&quot;user_id&quot;:&quot;`+heir.String()+`&quot;}`); res.status != 200 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;transfer: %d %s&quot;, res.status, res.body)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.roleOf(g, heir) != access.RoleOwner || f.roleOf(g, owner) != access.RoleAdmin {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;roles after transfer&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if res := a.do(&quot;POST&quot;, base+&quot;/leave&quot;, &quot;&quot;); res.status != 204 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;leave: %d %s&quot;, res.status, res.body)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.roleOf(g, owner) != &quot;&quot; || f.roleOf(ownerPersonal, owner) != access.RoleOwner {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;leaving removes the group membership and keeps the personal tenant&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.owners(g) != 1 {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;one owner remains&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++// The acting account is the one of the session, whatever the request says.
++func TestPostgresHandlerIgnoresEveryRequestIdentity(t *testing.T) {
++&#9;a, f, who := newMounted(t, provision.PolicyBoth)
++&#9;owner, _ := f.user()
++&#9;outsider, _ := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.realGroup(owner)
++
++&#9;*who = identityOf(outsider)
++&#9;res := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+cand.String()+`&quot;,&quot;role&quot;:&quot;reader&quot;}`,
++&#9;&#9;&quot;X-User&quot;, owner.String(), &quot;X-Forwarded-User&quot;, owner.String(), &quot;Authorization&quot;, &quot;Bearer &quot;+owner.String())
++&#9;if res.status != 403 || res.code(t) != &quot;forbidden&quot; || f.roleOf(g, cand) != &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;an outsider session must not act as the owner: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if res := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+cand.String()+`&quot;,&quot;role&quot;:&quot;reader&quot;,&quot;actor&quot;:&quot;`+owner.String()+`&quot;}`); res.status != 400 {
++&#9;&#9;t.Fatalf(&quot;an actor field in the body is a 400, got %d&quot;, res.status)
++&#9;}
++}
++
++func TestPostgresHandlerAuthenticationOutcomes(t *testing.T) {
++&#9;db := testDB(t, 4)
++&#9;f := fixture{t: t, db: db}
++&#9;owner, _ := f.user()
++&#9;g := f.realGroup(owner)
++&#9;path := &quot;/v1/tenants/&quot; + g.String() + &quot;/leave&quot;
++
++&#9;build := func(s httpapi.Authenticator) api {
++&#9;&#9;h, err := NewPostgresHandler(Config{DB: db, Sessions: s, Policy: provision.PolicyBoth})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return api{t: t, h: h}
++&#9;}
++&#9;t.Run(&quot;no session is 401&quot;, func(t *testing.T) {
++&#9;&#9;res := build(sessions{err: httpapi.ErrUnauthenticated}).do(&quot;POST&quot;, path, &quot;&quot;)
++&#9;&#9;if res.status != 401 || res.code(t) != &quot;unauthenticated&quot; || res.header.Get(&quot;WWW-Authenticate&quot;) == &quot;&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;a valid session without an account is 401&quot;, func(t *testing.T) {
++&#9;&#9;res := build(sessions{id: httpapi.Identity{Issuer: testIssuer, Subject: &quot;nobody&quot;}}).do(&quot;POST&quot;, path, &quot;&quot;)
++&#9;&#9;if res.status != 401 {
++&#9;&#9;&#9;t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;an unavailable session layer is 503&quot;, func(t *testing.T) {
++&#9;&#9;res := build(sessions{err: httpapi.ErrUnavailable}).do(&quot;POST&quot;, path, &quot;&quot;)
++&#9;&#9;if res.status != 503 || res.code(t) != &quot;unavailable&quot; || f.roleOf(g, owner) != access.RoleOwner {
++&#9;&#9;&#9;t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++&#9;&#9;}
++&#9;})
++}
++
++// The personal policy closes the API: same refusal as any other forbidden
++// request, after authentication, with nothing read or written.
++func TestPostgresHandlerPersonalPolicyIsClosed(t *testing.T) {
++&#9;a, f, who := newMounted(t, provision.PolicyPersonal)
++&#9;owner, _ := f.user()
++&#9;member, _ := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.realGroup(owner)
++&#9;f.member(g, member, access.RoleMember)
++&#9;base := &quot;/v1/tenants/&quot; + g.String()
++
++&#9;calls := []struct{ method, path, body string }{
++&#9;&#9;{&quot;POST&quot;, base + &quot;/members&quot;, `{&quot;user_id&quot;:&quot;` + cand.String() + `&quot;,&quot;role&quot;:&quot;reader&quot;}`},
++&#9;&#9;{&quot;PATCH&quot;, base + &quot;/members/&quot; + member.String(), `{&quot;role&quot;:&quot;reader&quot;}`},
++&#9;&#9;{&quot;DELETE&quot;, base + &quot;/members/&quot; + member.String(), &quot;&quot;},
++&#9;&#9;{&quot;POST&quot;, base + &quot;/leave&quot;, &quot;&quot;},
++&#9;&#9;{&quot;POST&quot;, base + &quot;/ownership-transfer&quot;, `{&quot;user_id&quot;:&quot;` + member.String() + `&quot;}`},
++&#9;}
++&#9;ref := a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+newUUID()+&quot;/leave&quot;, &quot;&quot;)
++&#9;if ref.status != 401 {
++&#9;&#9;t.Fatalf(&quot;unauthenticated callers still get a 401: %d&quot;, ref.status)
++&#9;}
++&#9;*who = identityOf(owner)
++&#9;for _, c := range calls {
++&#9;&#9;res := a.do(c.method, c.path, c.body)
++&#9;&#9;if res.status != 403 || res.code(t) != &quot;forbidden&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;%s %s: %d %s&quot;, c.method, c.path, res.status, res.body)
++&#9;&#9;}
++&#9;}
++&#9;if f.members(g) != 2 || f.roleOf(g, cand) != &quot;&quot; || f.roleOf(g, member) != access.RoleMember {
++&#9;&#9;t.Fatal(&quot;a closed policy writes nothing&quot;)
++&#9;}
++}
++
++func TestPostgresHandlerArchivedGroupOnTheRealColumn(t *testing.T) {
++&#9;a, f, who := newMounted(t, provision.PolicyBoth)
++&#9;owner, _ := f.user()
++&#9;member, memberPersonal := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.realGroup(owner)
++&#9;f.member(g, member, access.RoleMember)
++&#9;if err := f.realArchive(t.Context(), owner, g); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;base := &quot;/v1/tenants/&quot; + g.String()
++
++&#9;*who = identityOf(owner)
++&#9;if res := a.do(&quot;POST&quot;, base+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+cand.String()+`&quot;,&quot;role&quot;:&quot;reader&quot;}`); res.status != 403 {
++&#9;&#9;t.Fatalf(&quot;add to an archived group: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if res := a.do(&quot;POST&quot;, base+&quot;/ownership-transfer&quot;, `{&quot;user_id&quot;:&quot;`+member.String()+`&quot;}`); res.status != 403 {
++&#9;&#9;t.Fatalf(&quot;transfer in an archived group: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;*who = identityOf(member)
++&#9;if res := a.do(&quot;POST&quot;, base+&quot;/leave&quot;, &quot;&quot;); res.status != 204 {
++&#9;&#9;t.Fatalf(&quot;leave an archived group: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if f.roleOf(g, member) != &quot;&quot; || f.roleOf(memberPersonal, member) != access.RoleOwner {
++&#9;&#9;t.Fatal(&quot;leave keeps the personal tenant&quot;)
++&#9;}
++}
++
++func TestPatternsAreServedByTheHandler(t *testing.T) {
++&#9;a, _, _ := newMounted(t, provision.PolicyBoth)
++&#9;pats := Patterns()
++&#9;if len(pats) != 4 {
++&#9;&#9;t.Fatalf(&quot;patterns: %v&quot;, pats)
++&#9;}
++&#9;for _, p := range pats {
++&#9;&#9;path := strings.NewReplacer(&quot;{tenant_id}&quot;, newUUID(), &quot;{user_id}&quot;, newUUID()).Replace(p)
++&#9;&#9;served := false
++&#9;&#9;for _, m := range []string{&quot;POST&quot;, &quot;PATCH&quot;, &quot;DELETE&quot;} {
++&#9;&#9;&#9;if res := a.do(m, path, &quot;&quot;); res.status == 401 { // reached auth: the route exists
++&#9;&#9;&#9;&#9;served = true
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if !served {
++&#9;&#9;&#9;t.Fatalf(&quot;pattern %s is not served by the handler&quot;, p)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/service.go#L58">gateway/internal/memberships/service.go:58</a><details><summary>Source changes · +389 −0</summary><pre>diff --git a/gateway/internal/memberships/service.go b/gateway/internal/memberships/service.go
+new file mode 100644
+index 0000000..904dca1
+--- /dev/null
++++ b/gateway/internal/memberships/service.go
+@@ -0,0 +1,389 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// maxAttempts bounds the re-runs of a transaction that lost a conflict
++// (serialization failure, deadlock).
++const maxAttempts = 3
++
++// Member is a membership row.
++type Member struct {
++&#9;TenantID tenant.ID
++&#9;UserID   access.UserID
++&#9;Role     access.Role
++}
++
++// Service applies membership changes in PostgreSQL, one transaction per call.
++//
++// Every operation follows the same steps, in one transaction at READ
++// COMMITTED:
++//
++//  1. lock the tenant row (FOR NO KEY UPDATE). Membership operations of one
++//     tenant therefore run one after the other: the facts read next cannot be
++//     changed by another operation until this one ends, which is what keeps
++//     &quot;at least one owner&quot; true under concurrency. Other tenants are not
++//     affected.
++//  2. ask the ArchiveGuard whether the group is archived (fail closed).
++//  3. load the actor membership and the target membership, with row locks.
++//  4. call access.Decide with those server-side facts: the actor is the
++//     account the caller authenticated, never a request field.
++//  5. write, guarding the last owner again, and commit. The deferred triggers
++//     of migration 0001 re-check the owner and personal tenant invariants at
++//     commit; a violation there rolls everything back as ErrConflict.
++//
++// Nothing here talks to kagent: membership rights live in the gateway
++// database and access.Decide asks kagent for nothing on these actions. The
++// request carries the zero (unavailable) kagent level, so no code path can
++// rely on it.
++type Service struct {
++&#9;db      *sql.DB
++&#9;archive ArchiveGuard
++&#9;groups  bool // the account policy exposes groups
++}
++
++// NewService returns a Service. The archive guard is mandatory: with nil the
++// service would be unable to refuse changes to an archived group. The account
++// policy (the one the provisioner runs with) is mandatory too and has no
++// default: under &quot;personal&quot; there are no groups and every operation is refused
++// before the database is touched (ReasonGroupsDisabled); &quot;groups&quot; and &quot;both&quot;
++// open group membership.
++func NewService(db *sql.DB, archive ArchiveGuard, policy provision.Policy) (*Service, error) {
++&#9;if db == nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: nil database&quot;)
++&#9;}
++&#9;if archive == nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: an archive guard is required&quot;)
++&#9;}
++&#9;if _, err := provision.ParsePolicy(string(policy)); err != nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: an account policy is required (personal, groups or both)&quot;)
++&#9;}
++&#9;return &amp;Service{db: db, archive: archive, groups: policy != provision.PolicyPersonal}, nil
++}
++
++// Add adds an existing account to a group with role. Only admin, member and
++// reader can be granted; ownership moves only through TransferOwnership.
++func (s *Service) Add(ctx context.Context, actor access.UserID, t tenant.ID, target access.UserID, role access.Role) (Member, error) {
++&#9;err := s.execute(ctx, op{action: access.ActionMembershipAdd, actor: actor, tenant: t, target: &amp;target, newRole: role},
++&#9;&#9;func(ctx context.Context, tx *sql.Tx, _ facts) error {
++&#9;&#9;&#9;ok, err := userExists(ctx, tx, target)
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if !ok {
++&#9;&#9;&#9;&#9;return ErrNotFound
++&#9;&#9;&#9;}
++&#9;&#9;&#9;_, err = tx.ExecContext(ctx,
++&#9;&#9;&#9;&#9;`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, $3)`,
++&#9;&#9;&#9;&#9;t.String(), target.String(), string(role))
++&#9;&#9;&#9;return err
++&#9;&#9;})
++&#9;if err != nil {
++&#9;&#9;return Member{}, err
++&#9;}
++&#9;return Member{TenantID: t, UserID: target, Role: role}, nil
++}
++
++// ChangeRole changes the role of a member to admin, member or reader.
++func (s *Service) ChangeRole(ctx context.Context, actor access.UserID, t tenant.ID, target access.UserID, role access.Role) (Member, error) {
++&#9;err := s.execute(ctx, op{action: access.ActionMembershipChangeRole, actor: actor, tenant: t, target: &amp;target, newRole: role},
++&#9;&#9;func(ctx context.Context, tx *sql.Tx, f facts) error {
++&#9;&#9;&#9;return setRole(ctx, tx, t, target, f.target.Role, role)
++&#9;&#9;})
++&#9;if err != nil {
++&#9;&#9;return Member{}, err
++&#9;}
++&#9;return Member{TenantID: t, UserID: target, Role: role}, nil
++}
++
++// Remove removes another account from a group.
++func (s *Service) Remove(ctx context.Context, actor access.UserID, t tenant.ID, target access.UserID) error {
++&#9;return s.execute(ctx, op{action: access.ActionMembershipRemove, actor: actor, tenant: t, target: &amp;target},
++&#9;&#9;func(ctx context.Context, tx *sql.Tx, _ facts) error {
++&#9;&#9;&#9;return deleteMember(ctx, tx, t, target)
++&#9;&#9;})
++}
++
++// Leave removes the actor from a group. Only the membership of that group is
++// deleted: the account, its other groups and its personal tenant are kept. An
++// owner must transfer ownership first (ErrOwnerMustTransfer).
++func (s *Service) Leave(ctx context.Context, actor access.UserID, t tenant.ID) error {
++&#9;return s.execute(ctx, op{action: access.ActionMembershipLeave, actor: actor, tenant: t},
++&#9;&#9;func(ctx context.Context, tx *sql.Tx, _ facts) error {
++&#9;&#9;&#9;return deleteMember(ctx, tx, t, actor)
++&#9;&#9;})
++}
++
++// TransferOwnership makes target (an admin or member) the owner and turns the
++// actor into an admin, atomically: the group has an owner before, during and
++// after, and never two owners created by this call.
++func (s *Service) TransferOwnership(ctx context.Context, actor access.UserID, t tenant.ID, target access.UserID) error {
++&#9;return s.execute(ctx, op{action: access.ActionOwnershipTransfer, actor: actor, tenant: t, target: &amp;target},
++&#9;&#9;func(ctx context.Context, tx *sql.Tx, f facts) error {
++&#9;&#9;&#9;// Promote first so that the last owner guard sees two owners when
++&#9;&#9;&#9;// it checks the demotion of the actor.
++&#9;&#9;&#9;if err := setRole(ctx, tx, t, target, f.target.Role, access.RoleOwner); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return setRole(ctx, tx, t, actor, access.RoleOwner, access.RoleAdmin)
++&#9;&#9;})
++}
++
++// op describes one operation.
++type op struct {
++&#9;action  access.Action
++&#9;actor   access.UserID
++&#9;tenant  tenant.ID
++&#9;target  *access.UserID // nil for Leave
++&#9;newRole access.Role
++}
++
++// facts are the server-side records Decide ran on.
++type facts struct {
++&#9;actor  *access.Membership // nil when the actor is not a member
++&#9;target *access.Target     // nil for Leave
++}
++
++var errRetry = errors.New(&quot;memberships: transaction conflict&quot;)
++
++func (s *Service) execute(ctx context.Context, o op, apply func(context.Context, *sql.Tx, facts) error) error {
++&#9;if !s.groups {
++&#9;&#9;return &amp;DeniedError{Reason: ReasonGroupsDisabled}
++&#9;}
++&#9;var err error
++&#9;for attempt := 0; attempt &lt; maxAttempts; attempt++ {
++&#9;&#9;if err = s.once(ctx, o, apply); !errors.Is(err, errRetry) {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;if ctx.Err() != nil {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;}
++&#9;return unavailable(err)
++}
++
++func (s *Service) once(ctx context.Context, o op, apply func(context.Context, *sql.Tx, facts) error) error {
++&#9;tx, err := s.db.BeginTx(ctx, &amp;sql.TxOptions{Isolation: sql.LevelReadCommitted})
++&#9;if err != nil {
++&#9;&#9;return classify(err)
++&#9;}
++&#9;defer func() { _ = tx.Rollback() }()
++
++&#9;if err := s.run(ctx, tx, o, apply); err != nil {
++&#9;&#9;return classify(err)
++&#9;}
++&#9;return classify(tx.Commit())
++}
++
++func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.Context, *sql.Tx, facts) error) error {
++&#9;rec, found, err := lockTenant(ctx, tx, o.tenant)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if !found {
++&#9;&#9;// Same answer as a tenant the actor is not a member of.
++&#9;&#9;return &amp;DeniedError{Reason: access.ReasonNotMember}
++&#9;}
++
++&#9;archived, err := s.archive.Archived(ctx, tx, o.tenant)
++&#9;if err != nil {
++&#9;&#9;return unavailable(err)
++&#9;}
++&#9;rec.Archived = archived
++
++&#9;var f facts
++&#9;if f.actor, err = loadMembership(ctx, tx, o.tenant, o.actor); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;req := access.Request{
++&#9;&#9;Actor:           o.actor,
++&#9;&#9;Action:          o.action,
++&#9;&#9;Tenant:          rec,
++&#9;&#9;RequestedTenant: o.tenant,
++&#9;&#9;Membership:      f.actor,
++&#9;&#9;NewRole:         o.newRole,
++&#9;&#9;// Kagent is left at its zero value (unavailable): these actions never
++&#9;&#9;// reach kagent.
++&#9;}
++&#9;if o.target != nil {
++&#9;&#9;tm, err := loadMembership(ctx, tx, o.tenant, *o.target)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;f.target = &amp;access.Target{TenantID: o.tenant, UserID: *o.target}
++&#9;&#9;if tm != nil {
++&#9;&#9;&#9;f.target.Role = tm.Role
++&#9;&#9;}
++&#9;&#9;req.Target = f.target
++&#9;}
++
++&#9;if d := access.Decide(req); !d.Allowed {
++&#9;&#9;switch {
++&#9;&#9;case d.Reason == access.ReasonKagentUnavailable:
++&#9;&#9;&#9;return unavailable(errors.New(&quot;memberships: unexpected kagent dependency&quot;))
++&#9;&#9;case o.action == access.ActionMembershipLeave &amp;&amp; d.Reason == access.ReasonRoleNotPermitted &amp;&amp;
++&#9;&#9;&#9;f.actor != nil &amp;&amp; f.actor.Role == access.RoleOwner:
++&#9;&#9;&#9;return ErrOwnerMustTransfer
++&#9;&#9;}
++&#9;&#9;return &amp;DeniedError{Reason: d.Reason}
++&#9;}
++&#9;return apply(ctx, tx, f)
++}
++
++// lockTenant locks the tenant row and returns its stored record, without the
++// archive flag. found is false when the tenant does not exist.
++func lockTenant(ctx context.Context, tx *sql.Tx, id tenant.ID) (rec access.Tenant, found bool, err error) {
++&#9;var kind string
++&#9;var owner sql.NullString
++&#9;err = tx.QueryRowContext(ctx,
++&#9;&#9;`SELECT kind, personal_owner_user_id::text FROM tenants WHERE id = $1::uuid FOR NO KEY UPDATE`,
++&#9;&#9;id.String()).Scan(&amp;kind, &amp;owner)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return access.Tenant{}, false, nil
++&#9;case err != nil:
++&#9;&#9;return access.Tenant{}, false, err
++&#9;}
++&#9;rec = access.Tenant{ID: id, Kind: access.TenantKind(kind)}
++&#9;if owner.Valid {
++&#9;&#9;if rec.PersonalOwner, err = access.ParseUserID(owner.String); err != nil {
++&#9;&#9;&#9;return access.Tenant{}, false, err
++&#9;&#9;}
++&#9;}
++&#9;return rec, true, nil
++}
++
++// loadMembership reads and locks one membership. It returns nil when the
++// account is not a member.
++func loadMembership(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID) (*access.Membership, error) {
++&#9;var role string
++&#9;err := tx.QueryRowContext(ctx,
++&#9;&#9;`SELECT role FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid FOR UPDATE`,
++&#9;&#9;t.String(), u.String()).Scan(&amp;role)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return nil, nil
++&#9;case err != nil:
++&#9;&#9;return nil, err
++&#9;}
++&#9;return &amp;access.Membership{TenantID: t, UserID: u, Role: access.Role(role)}, nil
++}
++
++func userExists(ctx context.Context, tx *sql.Tx, u access.UserID) (bool, error) {
++&#9;var one int
++&#9;// FOR KEY SHARE keeps the account from being deleted before the insert.
++&#9;err := tx.QueryRowContext(ctx, `SELECT 1 FROM users WHERE id = $1::uuid FOR KEY SHARE`, u.String()).Scan(&amp;one)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return false, nil
++&#9;case err != nil:
++&#9;&#9;return false, err
++&#9;}
++&#9;return true, nil
++}
++
++// guardOwnerLoss refuses to take the ownership away from the last owner of a
++// tenant. The tenant row must be locked by the caller: owner membership
++// changes of one tenant are then serialized, so the count cannot change
++// between this check and the write.
++func guardOwnerLoss(ctx context.Context, tx *sql.Tx, t tenant.ID, role access.Role) error {
++&#9;if role != access.RoleOwner {
++&#9;&#9;return nil
++&#9;}
++&#9;rows, err := tx.QueryContext(ctx,
++&#9;&#9;`SELECT user_id FROM memberships WHERE tenant_id = $1::uuid AND role = &#x27;owner&#x27; FOR UPDATE`, t.String())
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;defer rows.Close()
++&#9;owners := 0
++&#9;for rows.Next() {
++&#9;&#9;owners++
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if owners &lt;= 1 {
++&#9;&#9;return ErrLastOwner
++&#9;}
++&#9;return nil
++}
++
++// deleteMember deletes a membership, re-reading its role under the row lock
++// and refusing to delete the last owner. It is independent of access.Decide,
++// which already refuses to remove an owner: the guard also holds if the
++// permission matrix is relaxed or another caller reuses it.
++func deleteMember(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID) error {
++&#9;m, err := loadMembership(ctx, tx, t, u)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if m == nil {
++&#9;&#9;return conflict(errors.New(&quot;membership already gone&quot;))
++&#9;}
++&#9;if err := guardOwnerLoss(ctx, tx, t, m.Role); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;res, err := tx.ExecContext(ctx,
++&#9;&#9;`DELETE FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid AND role = $3`,
++&#9;&#9;t.String(), u.String(), string(m.Role))
++&#9;return mustChangeOne(res, err)
++}
++
++// setRole changes a role, expecting the role that Decide saw, and refuses to
++// demote the last owner.
++func setRole(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID, from, to access.Role) error {
++&#9;if from == access.RoleOwner &amp;&amp; to != access.RoleOwner {
++&#9;&#9;if err := guardOwnerLoss(ctx, tx, t, from); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;}
++&#9;res, err := tx.ExecContext(ctx,
++&#9;&#9;`UPDATE memberships SET role = $4 WHERE tenant_id = $1::uuid AND user_id = $2::uuid AND role = $3`,
++&#9;&#9;t.String(), u.String(), string(from), string(to))
++&#9;return mustChangeOne(res, err)
++}
++
++func mustChangeOne(res sql.Result, err error) error {
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;n, err := res.RowsAffected()
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if n != 1 {
++&#9;&#9;return conflict(errors.New(&quot;membership changed concurrently&quot;))
++&#9;}
++&#9;return nil
++}
++
++// classify maps an error to the closed set of outcomes. Unknown errors are
++// ErrUnavailable: an unclassified failure never grants anything.
++func classify(err error) error {
++&#9;if err == nil {
++&#9;&#9;return nil
++&#9;}
++&#9;for _, known := range []error{ErrForbidden, ErrNotFound, ErrOwnerMustTransfer, ErrLastOwner, ErrConflict, ErrUnavailable, errRetry} {
++&#9;&#9;if errors.Is(err, known) {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;}
++&#9;var state interface{ SQLState() string }
++&#9;if errors.As(err, &amp;state) {
++&#9;&#9;switch state.SQLState() {
++&#9;&#9;case &quot;40001&quot;, &quot;40P01&quot;: // serialization_failure, deadlock_detected
++&#9;&#9;&#9;return errRetry
++&#9;&#9;case &quot;23505&quot;, &quot;23514&quot;, &quot;23503&quot;: // unique, check (deferred invariants), foreign key
++&#9;&#9;&#9;return conflict(err)
++&#9;&#9;}
++&#9;}
++&#9;return unavailable(err)
++}</pre></details></section>
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/service_test.go#L16">gateway/internal/memberships/service_test.go:16</a><details><summary>Source changes · +541 −0</summary><pre>diff --git a/gateway/internal/memberships/service_test.go b/gateway/internal/memberships/service_test.go
+new file mode 100644
+index 0000000..01c9ebe
+--- /dev/null
++++ b/gateway/internal/memberships/service_test.go
+@@ -0,0 +1,541 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// newService returns a Service under the &quot;both&quot; policy: accounts have a
++// personal tenant (as the fixtures create) and groups are open.
++func newService(t *testing.T, guard ArchiveGuard) (*Service, fixture) {
++&#9;t.Helper()
++&#9;return newServiceWithPolicy(t, guard, provision.PolicyBoth)
++}
++
++func newServiceWithPolicy(t *testing.T, guard ArchiveGuard, policy provision.Policy) (*Service, fixture) {
++&#9;t.Helper()
++&#9;db := testDB(t, 20)
++&#9;svc, err := NewService(db, guard, policy)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return svc, fixture{t: t, db: db}
++}
++
++func reasonOf(t *testing.T, err error) access.Reason {
++&#9;t.Helper()
++&#9;var d *DeniedError
++&#9;if !errors.As(err, &amp;d) {
++&#9;&#9;t.Fatalf(&quot;want a *DeniedError, got %v&quot;, err)
++&#9;}
++&#9;return d.Reason
++}
++
++func TestNewServiceRequiresItsDependencies(t *testing.T) {
++&#9;db := testDB(t, 2)
++&#9;if _, err := NewService(db, nil, provision.PolicyBoth); err == nil {
++&#9;&#9;t.Fatal(&quot;a nil archive guard must be refused: the archive check is mandatory&quot;)
++&#9;}
++&#9;if _, err := NewService(nil, active, provision.PolicyBoth); err == nil {
++&#9;&#9;t.Fatal(&quot;a nil database must be refused&quot;)
++&#9;}
++&#9;for _, bad := range []provision.Policy{&quot;&quot;, &quot;Personal&quot;, &quot;all&quot;, &quot;groups &quot;} {
++&#9;&#9;if _, err := NewService(db, active, bad); err == nil {
++&#9;&#9;&#9;t.Fatalf(&quot;policy %q must be refused: there is no default policy&quot;, bad)
++&#9;&#9;}
++&#9;}
++}
++
++func TestAdd(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++
++&#9;owner, _ := f.user()
++&#9;admin, _ := f.user()
++&#9;member, _ := f.user()
++&#9;reader, _ := f.user()
++&#9;outsider, _ := f.user()
++&#9;candidate, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;f.member(g, member, access.RoleMember)
++&#9;f.member(g, reader, access.RoleReader)
++
++&#9;cases := []struct {
++&#9;&#9;name   string
++&#9;&#9;actor  access.UserID
++&#9;&#9;target access.UserID
++&#9;&#9;role   access.Role
++&#9;&#9;want   access.Reason // &quot;&quot; means success
++&#9;}{
++&#9;&#9;{&quot;owner adds an admin&quot;, owner, candidate, access.RoleAdmin, &quot;&quot;},
++&#9;&#9;{&quot;admin may not add an admin&quot;, admin, outsider, access.RoleAdmin, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;owner may not create an owner&quot;, owner, outsider, access.RoleOwner, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;a member cannot add&quot;, member, outsider, access.RoleReader, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;a reader cannot add&quot;, reader, outsider, access.RoleReader, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;adding an existing member is refused&quot;, owner, member, access.RoleReader, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;an outsider cannot add themselves (no self promotion)&quot;, outsider, outsider, access.RoleAdmin, access.ReasonNotMember},
++&#9;&#9;{&quot;a manager cannot add themselves&quot;, admin, admin, access.RoleMember, access.ReasonRoleChangeDenied},
++&#9;}
++&#9;for _, c := range cases {
++&#9;&#9;t.Run(c.name, func(t *testing.T) {
++&#9;&#9;&#9;before := f.members(g)
++&#9;&#9;&#9;m, err := svc.Add(ctx, c.actor, g, c.target, c.role)
++&#9;&#9;&#9;if c.want == &quot;&quot; {
++&#9;&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;Add: %v&quot;, err)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if m.TenantID != g || m.UserID != c.target || m.Role != c.role {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;returned member = %+v&quot;, m)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if got := f.roleOf(g, c.target); got != c.role {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;stored role = %q, want %q&quot;, got, c.role)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if !errors.Is(err, ErrForbidden) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;want ErrForbidden, got %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if got := reasonOf(t, err); got != c.want {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;reason = %q, want %q&quot;, got, c.want)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.members(g) != before {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;a refused add must not write&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;t.Run(&quot;admin adds a member&quot;, func(t *testing.T) {
++&#9;&#9;if _, err := svc.Add(ctx, admin, g, outsider, access.RoleMember); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if f.roleOf(g, outsider) != access.RoleMember {
++&#9;&#9;&#9;t.Fatal(&quot;member not stored&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;an unknown account is not found, only for an authorised actor&quot;, func(t *testing.T) {
++&#9;&#9;ghost := mustUser(t, newUUID())
++&#9;&#9;if _, err := svc.Add(ctx, owner, g, ghost, access.RoleMember); !errors.Is(err, ErrNotFound) {
++&#9;&#9;&#9;t.Fatalf(&quot;authorised actor: want ErrNotFound, got %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if _, err := svc.Add(ctx, reader, g, ghost, access.RoleMember); !errors.Is(err, ErrForbidden) {
++&#9;&#9;&#9;t.Fatalf(&quot;unauthorised actor must learn nothing: got %v&quot;, err)
++&#9;&#9;}
++&#9;})
++}
++
++func TestAddNeverEntersAPersonalTenant(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;alice, alicePersonal := f.user()
++&#9;bob, _ := f.user()
++
++&#9;_, err := svc.Add(context.Background(), alice, alicePersonal, bob, access.RoleMember)
++&#9;if got := reasonOf(t, err); got != access.ReasonPersonalUnsupported {
++&#9;&#9;t.Fatalf(&quot;reason = %q&quot;, got)
++&#9;}
++&#9;if f.members(alicePersonal) != 1 {
++&#9;&#9;t.Fatal(&quot;a personal tenant keeps its single owner&quot;)
++&#9;}
++}
++
++func TestChangeRole(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;admin, _ := f.user()
++&#9;admin2, _ := f.user()
++&#9;member, _ := f.user()
++&#9;reader, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;f.member(g, admin2, access.RoleAdmin)
++&#9;f.member(g, member, access.RoleMember)
++&#9;f.member(g, reader, access.RoleReader)
++
++&#9;cases := []struct {
++&#9;&#9;name   string
++&#9;&#9;actor  access.UserID
++&#9;&#9;target access.UserID
++&#9;&#9;role   access.Role
++&#9;&#9;want   access.Reason
++&#9;}{
++&#9;&#9;{&quot;owner promotes a member to admin&quot;, owner, member, access.RoleAdmin, &quot;&quot;},
++&#9;&#9;{&quot;admin moves a reader to member&quot;, admin, reader, access.RoleMember, &quot;&quot;},
++&#9;&#9;{&quot;admin may not promote to admin&quot;, admin, reader, access.RoleAdmin, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;admin may not touch another admin&quot;, admin, admin2, access.RoleReader, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;nobody changes their own role&quot;, admin, admin, access.RoleMember, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;an admin cannot self promote to owner&quot;, admin, admin, access.RoleOwner, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;owner cannot grant owner (transfer only)&quot;, owner, admin2, access.RoleOwner, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;an owner cannot be demoted here&quot;, admin, owner, access.RoleReader, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;a non member target is refused&quot;, owner, mustUser(t, newUUID()), access.RoleReader, access.ReasonRoleChangeDenied},
++&#9;}
++&#9;for _, c := range cases {
++&#9;&#9;t.Run(c.name, func(t *testing.T) {
++&#9;&#9;&#9;before := f.roleOf(g, c.target)
++&#9;&#9;&#9;m, err := svc.ChangeRole(ctx, c.actor, g, c.target, c.role)
++&#9;&#9;&#9;if c.want == &quot;&quot; {
++&#9;&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;ChangeRole: %v&quot;, err)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if m.Role != c.role || f.roleOf(g, c.target) != c.role {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;role not applied: %+v&quot;, m)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if got := reasonOf(t, err); got != c.want {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;reason = %q, want %q (err %v)&quot;, got, c.want, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.roleOf(g, c.target) != before {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;a refused change must not write&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++&#9;if f.owners(g) != 1 {
++&#9;&#9;t.Fatal(&quot;the owner is untouched&quot;)
++&#9;}
++}
++
++func TestRemove(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;admin, _ := f.user()
++&#9;admin2, _ := f.user()
++&#9;member, _ := f.user()
++&#9;reader, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;f.member(g, admin2, access.RoleAdmin)
++&#9;f.member(g, member, access.RoleMember)
++&#9;f.member(g, reader, access.RoleReader)
++
++&#9;refused := []struct {
++&#9;&#9;name          string
++&#9;&#9;actor, target access.UserID
++&#9;&#9;want          access.Reason
++&#9;}{
++&#9;&#9;{&quot;admin may not remove an admin&quot;, admin, admin2, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;nobody removes the owner&quot;, admin, owner, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;the owner cannot remove themselves&quot;, owner, owner, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;leaving goes through Leave, not Remove&quot;, admin, admin, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;a member cannot remove&quot;, member, reader, access.ReasonRoleNotPermitted},
++&#9;}
++&#9;for _, c := range refused {
++&#9;&#9;t.Run(c.name, func(t *testing.T) {
++&#9;&#9;&#9;before := f.members(g)
++&#9;&#9;&#9;err := svc.Remove(ctx, c.actor, g, c.target)
++&#9;&#9;&#9;if got := reasonOf(t, err); got != c.want {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;reason = %q, want %q&quot;, got, c.want)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.members(g) != before {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;a refused removal must not write&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;if err := svc.Remove(ctx, owner, g, admin); err != nil {
++&#9;&#9;t.Fatalf(&quot;owner removes an admin: %v&quot;, err)
++&#9;}
++&#9;if err := svc.Remove(ctx, admin2, g, member); err != nil {
++&#9;&#9;t.Fatalf(&quot;admin removes a member: %v&quot;, err)
++&#9;}
++&#9;if f.roleOf(g, admin) != &quot;&quot; || f.roleOf(g, member) != &quot;&quot; {
++&#9;&#9;t.Fatal(&quot;removed members are gone&quot;)
++&#9;}
++&#9;if f.owners(g) != 1 {
++&#9;&#9;t.Fatal(&quot;the group keeps its owner&quot;)
++&#9;}
++&#9;if err := svc.Remove(ctx, owner, g, member); !errors.Is(err, ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;removing someone who is not a member: %v&quot;, err)
++&#9;}
++}
++
++func TestLeaveCutsGroupAccessAndKeepsThePersonalTenant(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;leaver, leaverPersonal := f.user()
++&#9;other, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, leaver, access.RoleMember)
++&#9;f.member(g, other, access.RoleReader)
++
++&#9;if err := svc.Leave(ctx, leaver, g); err != nil {
++&#9;&#9;t.Fatalf(&quot;Leave: %v&quot;, err)
++&#9;}
++&#9;if f.roleOf(g, leaver) != &quot;&quot; {
++&#9;&#9;t.Fatal(&quot;the membership must be gone&quot;)
++&#9;}
++&#9;if f.roleOf(leaverPersonal, leaver) != access.RoleOwner || f.members(leaverPersonal) != 1 {
++&#9;&#9;t.Fatal(&quot;the personal tenant must be preserved&quot;)
++&#9;}
++&#9;if f.roleOf(g, owner) != access.RoleOwner || f.roleOf(g, other) != access.RoleReader {
++&#9;&#9;t.Fatal(&quot;other members are untouched&quot;)
++&#9;}
++
++&#9;// Access is cut: every membership action of the former member is refused,
++&#9;// and leaving twice is refused too.
++&#9;if err := svc.Leave(ctx, leaver, g); !errors.Is(err, ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;second leave: %v&quot;, err)
++&#9;}
++&#9;if _, err := svc.Add(ctx, leaver, g, other, access.RoleReader); reasonOf(t, err) != access.ReasonNotMember {
++&#9;&#9;t.Fatalf(&quot;former member acts: %v&quot;, err)
++&#9;}
++&#9;// The personal tenant still serves its owner: the access core agrees.
++&#9;dec := access.Decide(access.Request{
++&#9;&#9;Actor:           leaver,
++&#9;&#9;Action:          access.ActionTenantView,
++&#9;&#9;Tenant:          access.Tenant{ID: leaverPersonal, Kind: access.KindPersonal, PersonalOwner: leaver},
++&#9;&#9;RequestedTenant: leaverPersonal,
++&#9;&#9;Membership:      &amp;access.Membership{TenantID: leaverPersonal, UserID: leaver, Role: access.RoleOwner},
++&#9;})
++&#9;if !dec.Allowed {
++&#9;&#9;t.Fatalf(&quot;personal tenant access: %+v&quot;, dec)
++&#9;}
++}
++
++func TestLeaveOfAnOwnerIsRefusedUntilOwnershipIsTransferred(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;heir, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, heir, access.RoleAdmin)
++
++&#9;if err := svc.Leave(ctx, owner, g); !errors.Is(err, ErrOwnerMustTransfer) {
++&#9;&#9;t.Fatalf(&quot;want ErrOwnerMustTransfer, got %v&quot;, err)
++&#9;}
++&#9;if f.roleOf(g, owner) != access.RoleOwner {
++&#9;&#9;t.Fatal(&quot;the owner is still there&quot;)
++&#9;}
++&#9;if err := svc.TransferOwnership(ctx, owner, g, heir); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := svc.Leave(ctx, owner, g); err != nil {
++&#9;&#9;t.Fatalf(&quot;the former owner is now an admin and may leave: %v&quot;, err)
++&#9;}
++&#9;if f.owners(g) != 1 || f.roleOf(g, heir) != access.RoleOwner {
++&#9;&#9;t.Fatal(&quot;the heir owns the group&quot;)
++&#9;}
++}
++
++func TestTransferOwnership(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;owner, ownerPersonal := f.user()
++&#9;admin, _ := f.user()
++&#9;member, _ := f.user()
++&#9;reader, _ := f.user()
++&#9;outsider, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;f.member(g, member, access.RoleMember)
++&#9;f.member(g, reader, access.RoleReader)
++
++&#9;refused := []struct {
++&#9;&#9;name          string
++&#9;&#9;actor, target access.UserID
++&#9;&#9;want          access.Reason
++&#9;}{
++&#9;&#9;{&quot;to oneself&quot;, owner, owner, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;to a reader&quot;, owner, reader, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;to an outsider&quot;, owner, outsider, access.ReasonRoleChangeDenied},
++&#9;&#9;{&quot;by a non owner&quot;, admin, member, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;a self promotion by a member&quot;, member, member, access.ReasonRoleNotPermitted},
++&#9;}
++&#9;for _, c := range refused {
++&#9;&#9;t.Run(&quot;refused &quot;+c.name, func(t *testing.T) {
++&#9;&#9;&#9;err := svc.TransferOwnership(ctx, c.actor, g, c.target)
++&#9;&#9;&#9;if got := reasonOf(t, err); got != c.want {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;reason = %q, want %q&quot;, got, c.want)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.roleOf(g, owner) != access.RoleOwner || f.owners(g) != 1 {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;a refused transfer must not write&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;t.Run(&quot;a personal tenant has no transfer&quot;, func(t *testing.T) {
++&#9;&#9;err := svc.TransferOwnership(ctx, owner, ownerPersonal, admin)
++&#9;&#9;if got := reasonOf(t, err); got != access.ReasonPersonalUnsupported {
++&#9;&#9;&#9;t.Fatalf(&quot;reason = %q&quot;, got)
++&#9;&#9;}
++&#9;})
++
++&#9;if err := svc.TransferOwnership(ctx, owner, g, member); err != nil {
++&#9;&#9;t.Fatalf(&quot;transfer: %v&quot;, err)
++&#9;}
++&#9;if f.roleOf(g, member) != access.RoleOwner || f.roleOf(g, owner) != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;roles after transfer: member=%q former owner=%q&quot;, f.roleOf(g, member), f.roleOf(g, owner))
++&#9;}
++&#9;if f.owners(g) != 1 {
++&#9;&#9;t.Fatalf(&quot;exactly one owner, got %d&quot;, f.owners(g))
++&#9;}
++&#9;if err := svc.TransferOwnership(ctx, owner, g, admin); !errors.Is(err, ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;the former owner can no longer transfer: %v&quot;, err)
++&#9;}
++}
++
++func TestTenantIsolation(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;ctx := context.Background()
++&#9;ownerA, _ := f.user()
++&#9;ownerB, _ := f.user()
++&#9;onlyB, _ := f.user()
++&#9;gA := f.group(ownerA)
++&#9;gB := f.group(ownerB)
++&#9;f.member(gB, onlyB, access.RoleMember)
++
++&#9;t.Run(&quot;an owner of A has no power in B&quot;, func(t *testing.T) {
++&#9;&#9;if _, err := svc.Add(ctx, ownerA, gB, ownerA, access.RoleAdmin); reasonOf(t, err) != access.ReasonNotMember {
++&#9;&#9;&#9;t.Fatalf(&quot;add in B: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.Remove(ctx, ownerA, gB, onlyB); reasonOf(t, err) != access.ReasonNotMember {
++&#9;&#9;&#9;t.Fatalf(&quot;remove in B: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.TransferOwnership(ctx, ownerA, gB, onlyB); reasonOf(t, err) != access.ReasonNotMember {
++&#9;&#9;&#9;t.Fatalf(&quot;transfer in B: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if f.roleOf(gB, onlyB) != access.RoleMember || f.roleOf(gB, ownerB) != access.RoleOwner || f.roleOf(gB, ownerA) != &quot;&quot; {
++&#9;&#9;&#9;t.Fatal(&quot;tenant B must be untouched&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;a member of B only cannot be reached through A&quot;, func(t *testing.T) {
++&#9;&#9;if err := svc.Remove(ctx, ownerA, gA, onlyB); reasonOf(t, err) != access.ReasonRoleChangeDenied {
++&#9;&#9;&#9;t.Fatalf(&quot;remove from A: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if f.roleOf(gB, onlyB) != access.RoleMember {
++&#9;&#9;&#9;t.Fatal(&quot;membership in B must survive&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;a tenant that does not exist looks like one the actor is not in&quot;, func(t *testing.T) {
++&#9;&#9;missing := mustTenant(t, newUUID())
++&#9;&#9;err1 := svc.Leave(ctx, ownerA, missing)
++&#9;&#9;err2 := svc.Leave(ctx, ownerA, gB)
++&#9;&#9;if reasonOf(t, err1) != access.ReasonNotMember || reasonOf(t, err2) != access.ReasonNotMember {
++&#9;&#9;&#9;t.Fatalf(&quot;got %v / %v&quot;, err1, err2)
++&#9;&#9;}
++&#9;})
++}
++
++func TestMembershipRightsNeverDependOnKagent(t *testing.T) {
++&#9;// Membership changes live in the gateway database. Every success above is
++&#9;// obtained with the zero access.Kagent (unavailable); this pins that no
++&#9;// operation asks kagent for anything.
++&#9;svc, f := newService(t, active)
++&#9;owner, _ := f.user()
++&#9;candidate, _ := f.user()
++&#9;g := f.group(owner)
++&#9;if _, err := svc.Add(context.Background(), owner, g, candidate, access.RoleReader); err != nil {
++&#9;&#9;t.Fatalf(&quot;kagent unavailable must not block a membership change: %v&quot;, err)
++&#9;}
++}
++
++func TestArchiveGuardIsMandatoryAndFailsClosed(t *testing.T) {
++&#9;ctx := context.Background()
++
++&#9;t.Run(&quot;an unwired guard refuses every operation without writing&quot;, func(t *testing.T) {
++&#9;&#9;svc, f := newService(t, FailClosedArchive)
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;member, _ := f.user()
++&#9;&#9;candidate, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.member(g, member, access.RoleMember)
++
++&#9;&#9;if _, err := svc.Add(ctx, owner, g, candidate, access.RoleReader); !errors.Is(err, ErrUnavailable) {
++&#9;&#9;&#9;t.Fatalf(&quot;add: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.Leave(ctx, member, g); !errors.Is(err, ErrUnavailable) {
++&#9;&#9;&#9;t.Fatalf(&quot;leave: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.Remove(ctx, owner, g, member); !errors.Is(err, ErrUnavailable) {
++&#9;&#9;&#9;t.Fatalf(&quot;remove: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.TransferOwnership(ctx, owner, g, member); !errors.Is(err, ErrUnavailable) {
++&#9;&#9;&#9;t.Fatalf(&quot;transfer: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if f.members(g) != 2 || f.roleOf(g, member) != access.RoleMember || f.roleOf(g, candidate) != &quot;&quot; {
++&#9;&#9;&#9;t.Fatal(&quot;nothing may be written when the archive state is unknown&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;a guard failure hides its cause from the error text&quot;, func(t *testing.T) {
++&#9;&#9;secret := errors.New(&quot;connection to 10.0.0.9 refused&quot;)
++&#9;&#9;svc, f := newService(t, ArchiveGuardFunc(func(context.Context, DBTX, tenant.ID) (bool, error) { return false, secret }))
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;err := svc.Leave(ctx, owner, g)
++&#9;&#9;if !errors.Is(err, ErrUnavailable) || !errors.Is(err, secret) {
++&#9;&#9;&#9;t.Fatalf(&quot;want ErrUnavailable wrapping the cause, got %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if strings.Contains(err.Error(), &quot;10.0.0.9&quot;) {
++&#9;&#9;&#9;t.Fatal(&quot;the cause must not be part of the error text&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;an archived group refuses changes but can still be left&quot;, func(t *testing.T) {
++&#9;&#9;svc, f := newService(t, active)
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;member, _ := f.user()
++&#9;&#9;candidate, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.member(g, member, access.RoleMember)
++&#9;&#9;f.archive(g)
++
++&#9;&#9;if _, err := svc.Add(ctx, owner, g, candidate, access.RoleReader); reasonOf(t, err) != access.ReasonTenantArchived {
++&#9;&#9;&#9;t.Fatalf(&quot;add: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.Remove(ctx, owner, g, member); reasonOf(t, err) != access.ReasonTenantArchived {
++&#9;&#9;&#9;t.Fatalf(&quot;remove: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.TransferOwnership(ctx, owner, g, member); reasonOf(t, err) != access.ReasonTenantArchived {
++&#9;&#9;&#9;t.Fatalf(&quot;transfer: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.Leave(ctx, member, g); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;leaving an archived group is allowed: %v&quot;, err)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;the guard reads inside the transaction, with the tenant row locked&quot;, func(t *testing.T) {
++&#9;&#9;var probeErr error
++&#9;&#9;var svc *Service
++&#9;&#9;guard := ArchiveGuardFunc(func(ctx context.Context, q DBTX, id tenant.ID) (bool, error) {
++&#9;&#9;&#9;// Another connection cannot lock the tenant row while the guard runs.
++&#9;&#9;&#9;_, probeErr = svc.db.ExecContext(ctx, `SELECT 1 FROM tenants WHERE id = $1 FOR NO KEY UPDATE NOWAIT`, id.String())
++&#9;&#9;&#9;return false, nil
++&#9;&#9;})
++&#9;&#9;var f fixture
++&#9;&#9;svc, f = newService(t, guard)
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;if _, err := svc.Add(ctx, owner, g, owner, access.RoleReader); err == nil {
++&#9;&#9;&#9;t.Fatal(&quot;setup: expected a refusal&quot;)
++&#9;&#9;}
++&#9;&#9;if probeErr == nil || !strings.Contains(probeErr.Error(), &quot;55P03&quot;) {
++&#9;&#9;&#9;t.Fatalf(&quot;the tenant row must be locked while the guard runs, probe = %v&quot;, probeErr)
++&#9;&#9;}
++&#9;})
++}
++
++func TestDatabaseFailureIsUnavailableAndLeaksNothing(t *testing.T) {
++&#9;svc, f := newService(t, active)
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++&#9;_ = svc.db.Close()
++&#9;err := svc.Leave(context.Background(), owner, g)
++&#9;if !errors.Is(err, ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;want ErrUnavailable, got %v&quot;, err)
++&#9;}
++&#9;if strings.Contains(err.Error(), owner.String()) || strings.Contains(err.Error(), g.String()) {
++&#9;&#9;t.Fatal(&quot;ids must not appear in the error text&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/session.go#L32">gateway/internal/memberships/session.go:32</a><details><summary>Source changes · +69 −0</summary><pre>diff --git a/gateway/internal/memberships/session.go b/gateway/internal/memberships/session.go
+new file mode 100644
+index 0000000..09ae12b
+--- /dev/null
++++ b/gateway/internal/memberships/session.go
+@@ -0,0 +1,69 @@
++package memberships
++
++import (
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++)
++
++// sessionAuthenticator turns the identity of the server-side session (#6) into
++// the gateway account provisioned for it (#7).
++type sessionAuthenticator struct {
++&#9;db       *sql.DB
++&#9;sessions httpapi.Authenticator
++}
++
++// NewSessionAuthenticator adapts the gateway&#x27;s httpapi.Authenticator, typically
++// the session Manager once its Middleware has run, to the Authenticator of this
++// package. The session yields the OIDC pair (issuer, subject); the account is
++// the users row whose external_references row carries exactly that pair
++// (byte-for-byte: no trimming, no case folding, never an email).
++//
++//   - httpapi.ErrUnauthenticated, or a session identity that has no account
++//     (provisioning at login creates it), is ErrUnauthenticated: no actor.
++//   - any other failure of the session layer (httpapi.ErrUnavailable
++//     included), an empty identity or a database failure is not a 401: the
++//     handler answers 503 and nothing is attempted.
++//
++// Error texts never carry the issuer or the subject.
++func NewSessionAuthenticator(db *sql.DB, sessions httpapi.Authenticator) (Authenticator, error) {
++&#9;if db == nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: nil database&quot;)
++&#9;}
++&#9;if sessions == nil {
++&#9;&#9;return nil, errors.New(&quot;memberships: nil session authenticator&quot;)
++&#9;}
++&#9;return &amp;sessionAuthenticator{db: db, sessions: sessions}, nil
++}
++
++// Authenticate implements Authenticator.
++func (a *sessionAuthenticator) Authenticate(r *http.Request) (access.UserID, error) {
++&#9;id, err := a.sessions.Authenticate(r)
++&#9;switch {
++&#9;case errors.Is(err, httpapi.ErrUnauthenticated):
++&#9;&#9;return access.UserID{}, ErrUnauthenticated
++&#9;case err != nil:
++&#9;&#9;return access.UserID{}, unavailable(err)
++&#9;case id.Issuer == &quot;&quot; || id.Subject == &quot;&quot;:
++&#9;&#9;return access.UserID{}, unavailable(errors.New(&quot;memberships: the session carries no identity&quot;))
++&#9;}
++
++&#9;var raw string
++&#9;err = a.db.QueryRowContext(r.Context(),
++&#9;&#9;`SELECT user_id::text FROM external_references WHERE issuer = $1 AND subject = $2`,
++&#9;&#9;id.Issuer, id.Subject).Scan(&amp;raw)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return access.UserID{}, ErrUnauthenticated
++&#9;case err != nil:
++&#9;&#9;return access.UserID{}, unavailable(err)
++&#9;}
++&#9;u, err := access.ParseUserID(raw)
++&#9;if err != nil {
++&#9;&#9;return access.UserID{}, unavailable(err)
++&#9;}
++&#9;return u, nil
++}</pre></details></section>
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/254c62f6771eea1156e513c3f4a9f46bad2c3f88/gateway/internal/memberships/session_test.go#L20">gateway/internal/memberships/session_test.go:20</a><details><summary>Source changes · +132 −0</summary><pre>diff --git a/gateway/internal/memberships/session_test.go b/gateway/internal/memberships/session_test.go
+new file mode 100644
+index 0000000..33e3dab
+--- /dev/null
++++ b/gateway/internal/memberships/session_test.go
+@@ -0,0 +1,132 @@
++package memberships
++
++import (
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++)
++
++// sessions is the test double of the server-side session layer (#6): the
++// identity it holds is the only thing the adapter may trust.
++type sessions struct {
++&#9;id  httpapi.Identity
++&#9;err error
++}
++
++func (s sessions) Authenticate(*http.Request) (httpapi.Identity, error) { return s.id, s.err }
++
++func TestSessionAuthenticatorResolvesTheAccountByIssuerAndSubject(t *testing.T) {
++&#9;db := testDB(t, 4)
++&#9;f := fixture{t: t, db: db}
++&#9;alice, _ := f.user()
++&#9;bob, _ := f.user()
++
++&#9;auth, err := NewSessionAuthenticator(db, sessions{id: identityOf(alice)})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;got, err := auth.Authenticate(httptest.NewRequest(&quot;GET&quot;, &quot;/&quot;, nil))
++&#9;if err != nil || got != alice {
++&#9;&#9;t.Fatalf(&quot;got %v %v, want alice&quot;, got, err)
++&#9;}
++
++&#9;// Nothing the browser sends designates the actor.
++&#9;r := httptest.NewRequest(&quot;GET&quot;, &quot;/&quot;, nil)
++&#9;for _, h := range []string{&quot;X-User&quot;, &quot;X-User-Id&quot;, &quot;X-Forwarded-User&quot;, &quot;X-Auth-Request-User&quot;, &quot;X-Actor&quot;} {
++&#9;&#9;r.Header.Set(h, bob.String())
++&#9;}
++&#9;r.URL.RawQuery = &quot;user_id=&quot; + bob.String() + &quot;&amp;actor=&quot; + bob.String()
++&#9;if got, err := auth.Authenticate(r); err != nil || got != alice {
++&#9;&#9;t.Fatalf(&quot;request fields must be ignored: %v %v&quot;, got, err)
++&#9;}
++}
++
++func TestSessionAuthenticatorMatchesTheIdentityExactly(t *testing.T) {
++&#9;db := testDB(t, 4)
++&#9;f := fixture{t: t, db: db}
++&#9;alice, _ := f.user()
++&#9;// Same subject, another issuer: another account.
++&#9;other := newUUID()
++&#9;f.tx(
++&#9;&#9;[]any{`INSERT INTO users (id) VALUES ($1)`, other},
++&#9;&#9;[]any{`INSERT INTO external_references (user_id, issuer, subject) VALUES ($1, &#x27;https://other.test&#x27;, $2)`, other, identityOf(alice).Subject},
++&#9;)
++
++&#9;id := identityOf(alice)
++&#9;cases := map[string]httpapi.Identity{
++&#9;&#9;&quot;other issuer, same subject&quot;: {Issuer: &quot;https://other.test&quot;, Subject: id.Subject},
++&#9;&#9;&quot;issuer with a trailing /&quot;:   {Issuer: id.Issuer + &quot;/&quot;, Subject: id.Subject},
++&#9;&#9;&quot;subject case variant&quot;:       {Issuer: id.Issuer, Subject: strings.ToUpper(id.Subject)},
++&#9;&#9;&quot;subject with a space&quot;:       {Issuer: id.Issuer, Subject: id.Subject + &quot; &quot;},
++&#9;&#9;&quot;email-like value&quot;:           {Issuer: id.Issuer, Subject: &quot;alice@example.test&quot;},
++&#9;}
++&#9;for name, ident := range cases {
++&#9;&#9;auth, err := NewSessionAuthenticator(db, sessions{id: ident})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;got, err := auth.Authenticate(httptest.NewRequest(&quot;GET&quot;, &quot;/&quot;, nil))
++&#9;&#9;if name == &quot;other issuer, same subject&quot; {
++&#9;&#9;&#9;if err != nil || got.String() != other || got == alice {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;%s: want the other account, got %v %v&quot;, name, got, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;if !errors.Is(err, ErrUnauthenticated) {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: an identity without an exact account is unauthenticated, got %v %v&quot;, name, got, err)
++&#9;&#9;}
++&#9;}
++}
++
++func TestSessionAuthenticatorFailureModes(t *testing.T) {
++&#9;db := testDB(t, 4)
++&#9;f := fixture{t: t, db: db}
++&#9;alice, _ := f.user()
++&#9;req := httptest.NewRequest(&quot;GET&quot;, &quot;/&quot;, nil)
++
++&#9;t.Run(&quot;no session is unauthenticated&quot;, func(t *testing.T) {
++&#9;&#9;auth, _ := NewSessionAuthenticator(db, sessions{err: httpapi.ErrUnauthenticated})
++&#9;&#9;if _, err := auth.Authenticate(req); !errors.Is(err, ErrUnauthenticated) {
++&#9;&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;a session layer that is unavailable is not unauthenticated&quot;, func(t *testing.T) {
++&#9;&#9;for _, cause := range []error{httpapi.ErrUnavailable, errors.New(&quot;store down&quot;), httpapi.ErrForbidden} {
++&#9;&#9;&#9;auth, _ := NewSessionAuthenticator(db, sessions{err: cause})
++&#9;&#9;&#9;_, err := auth.Authenticate(req)
++&#9;&#9;&#9;if err == nil || errors.Is(err, ErrUnauthenticated) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;%v must fail closed as an error that is not a plain 401, got %v&quot;, cause, err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;an empty identity is a fault, not an account&quot;, func(t *testing.T) {
++&#9;&#9;auth, _ := NewSessionAuthenticator(db, sessions{})
++&#9;&#9;if _, err := auth.Authenticate(req); err == nil || errors.Is(err, ErrUnauthenticated) {
++&#9;&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;a database failure is unavailable and does not leak the identity&quot;, func(t *testing.T) {
++&#9;&#9;broken := testDB(t, 1)
++&#9;&#9;auth, _ := NewSessionAuthenticator(broken, sessions{id: identityOf(alice)})
++&#9;&#9;_ = broken.Close()
++&#9;&#9;_, err := auth.Authenticate(req)
++&#9;&#9;if err == nil || errors.Is(err, ErrUnauthenticated) {
++&#9;&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if strings.Contains(err.Error(), identityOf(alice).Subject) {
++&#9;&#9;&#9;t.Fatal(&quot;the error text must not carry the subject&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;constructor refuses missing dependencies&quot;, func(t *testing.T) {
++&#9;&#9;if _, err := NewSessionAuthenticator(nil, sessions{}); err == nil {
++&#9;&#9;&#9;t.Fatal(&quot;nil database&quot;)
++&#9;&#9;}
++&#9;&#9;if _, err := NewSessionAuthenticator(db, nil); err == nil {
++&#9;&#9;&#9;t.Fatal(&quot;nil session authenticator&quot;)
++&#9;&#9;}
++&#9;})
++}</pre></details></section>
+</main>
