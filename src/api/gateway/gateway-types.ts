@@ -11,6 +11,33 @@ export interface GatewayTenant {
   role: GatewayTenantRole;
 }
 
+/**
+ * The answer of `GET /v1/tenants`: the spaces the account may open and whether
+ * it may create a group. The capability is the gateway's explicit
+ * `can_create_group: true`; anything else, including its absence, is `false`.
+ */
+export interface GatewayTenantList {
+  tenants: GatewayTenant[];
+  canCreateGroup: boolean;
+}
+
+/** A group as returned by the lifecycle writes (`/v1/groups`). */
+export interface GatewayGroup {
+  /** Canonical lowercase UUID, stable across renames. */
+  id: string;
+  name: string;
+  archived: boolean;
+}
+
+/**
+ * Why a group write was refused. `denied` covers 403 (role, Origin or CSRF)
+ * and 404, which the gateway deliberately does not tell apart. `conflict` is a
+ * 409 (archived group, ownership rule). `invalid_name` is a 400 on the name.
+ * Everything else, including a malformed refusal, is `unavailable`.
+ */
+export type GatewayMutationReason =
+  "invalid_name" | "denied" | "conflict" | "unavailable";
+
 /** The signed in account (`GET /auth/session`). The gateway never sends a provider token. */
 export interface GatewaySession {
   issuer: string;

@@ -4,9 +4,14 @@ import { I18nKey } from "#/i18n/declaration";
 import { buildGatewayLoginUrl } from "#/api/gateway/gateway-client";
 import { redirectBrowserTo } from "#/api/gateway/gateway-navigation";
 import { useNavigation } from "#/context/navigation-context";
+import {
+  useGatewayGroupActions,
+  type GatewayGroupNotice,
+} from "#/hooks/mutation/use-gateway-group-actions";
 import { useGatewayAccess } from "#/hooks/query/use-gateway-access";
 import { buildAgentCanvasPath } from "#/utils/base-path";
 import { buildSpacePath, parseGatewayLocation } from "#/utils/gateway-paths";
+import { GatewayGroupNoticeBanner } from "./gateway-group-notice";
 import { GatewayHeader } from "./gateway-header";
 import { GatewayLoading } from "./gateway-loading";
 import { GatewayLoginScreen } from "./gateway-login-screen";
@@ -47,6 +52,13 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
   const { currentPath, navigate } = useNavigation();
   const access = useGatewayAccess();
   const signIn = useGatewayReturnTo();
+  const [notice, setNotice] = React.useState<GatewayGroupNotice | null>(null);
+  // The writes stay mounted here while access is revalidated, so their
+  // outcome survives the loading screen that replaces the page meanwhile.
+  const actions = useGatewayGroupActions({
+    csrfToken: access.status === "ready" ? access.session.csrfToken : null,
+    onNotice: setNotice,
+  });
 
   if (access.status === "loading") return <GatewayLoading />;
   if (access.status === "unauthenticated") {
@@ -56,7 +68,7 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
     return <GatewayUnavailableScreen onRetry={access.retry} />;
   }
 
-  const { session, tenants } = access;
+  const { session, tenants, canCreateGroup } = access;
   const location = parseGatewayLocation(currentPath);
   const selected =
     location.kind === "space"
@@ -86,7 +98,7 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
       />
     );
   } else {
-    content = <SpaceWorkspace tenant={selected} />;
+    content = <SpaceWorkspace tenant={selected} actions={actions} />;
   }
 
   return (
@@ -97,8 +109,18 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
         selectedTenantId={selected?.id ?? null}
         onSelectTenant={(tenantId) => navigate(buildSpacePath(tenantId))}
         onSignedOut={onSignedOut}
+        canCreateGroup={canCreateGroup}
+        actions={actions}
       />
-      <main className="flex-1">{content}</main>
+      <main className="flex-1">
+        {notice && (
+          <GatewayGroupNoticeBanner
+            notice={notice}
+            onDismiss={() => setNotice(null)}
+          />
+        )}
+        {content}
+      </main>
     </div>
   );
 }

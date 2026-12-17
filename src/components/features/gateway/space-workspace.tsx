@@ -4,6 +4,8 @@ import type {
   GatewayTenant,
   GatewayTenantRole,
 } from "#/api/gateway/gateway-types";
+import type { GatewayGroupActions } from "#/hooks/mutation/use-gateway-group-actions";
+import { GatewayGroupControls } from "./gateway-group-actions";
 import { GatewayStatusCard } from "./gateway-status-card";
 
 const ROLE_LABEL_KEYS: Record<GatewayTenantRole, I18nKey> = {
@@ -25,7 +27,13 @@ export function useSpaceLabel() {
  * The page of one authorised space. Execution goes through kagent only and no
  * kagent session exists yet, so this says so instead of offering anything to run.
  */
-export function SpaceWorkspace({ tenant }: { tenant: GatewayTenant }) {
+export function SpaceWorkspace({
+  tenant,
+  actions,
+}: {
+  tenant: GatewayTenant;
+  actions: GatewayGroupActions;
+}) {
   const { t } = useTranslation("openhands");
   const spaceLabel = useSpaceLabel();
   return (
@@ -38,6 +46,7 @@ export function SpaceWorkspace({ tenant }: { tenant: GatewayTenant }) {
           {t(I18nKey.GATEWAY$ROLE_LABEL)}:{" "}
           <span>{t(ROLE_LABEL_KEYS[tenant.role])}</span>
         </p>
+        <GatewayGroupControls tenant={tenant} actions={actions} />
       </div>
       <GatewayStatusCard
         testId="gateway-execution-unavailable"

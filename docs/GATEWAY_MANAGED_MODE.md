@@ -49,10 +49,56 @@ not prefixed by `VITE_BASE_PATH`). The serving reverse proxy must route
 | `GET /auth/session` | Identity, `expires_at` and `csrf_token`; 401 means signed out |
 | `GET /auth/login?return_to=<local path>` | Browser navigation to sign in |
 | `POST /auth/logout` with `X-CSRF-Token` | Ends the session; 204, or 200 `{ "redirect": url }` to follow |
-| `GET /v1/tenants` | `{ "tenants": [{ id, kind, name, role }] }`, personal space first |
+| `GET /v1/tenants` | `{ "tenants": [{ id, kind, name, role }], "can_create_group"?: true }`, personal space first |
 
 A personal space has `name: null`; Canvas shows its own translated label. A
 response that does not match the contract is treated as "gateway unavailable".
+
+## Group management
+
+A group space offers the controls its role allows. They only decide what is
+shown: the gateway decides every write, and its refusal always wins.
+
+| Control | Shown to | Call |
+|---|---|---|
+| Create a group | the account, only when `can_create_group` is `true` | `POST /v1/groups` `{ "name" }`, 201 |
+| Rename | owner, admin | `PATCH /v1/groups/{id}` `{ "name" }`, 200 |
+| Archive (asks to confirm) | owner | `DELETE /v1/groups/{id}`, 200 |
+| Leave (asks to confirm) | every role except owner | `POST /v1/tenants/{id}/leave`, 204 |
+
+Every write is same origin, uses the session cookie, sends the session's
+`csrf_token` in `X-CSRF-Token` (the browser adds `Origin`) and never sends an
+identity, a tenant or an id the client chose. A personal space has no controls.
+
+**`can_create_group` contract (to be provided by the gateway).** Creation is
+allowed by an explicit capability, never inferred from a role or a group
+membership. Canvas reads the top level boolean `can_create_group` of
+`GET /v1/tenants`, from the same request that lists the spaces, so it is
+refreshed with them. Only the JSON value `true` enables the button; absent,
+`false`, `null`, a string or any other value hides it. The gateway must still
+authorize `POST /v1/groups` itself (`GATEWAY_GROUP_CREATORS`, 403 otherwise).
+The field is not in `gateway/api/openapi.json` yet.
+
+**Backend prerequisites.** At commits `e32a54e` (groups) and `9d9b890`
+(memberships), the gateway mounts only the membership routes behind the session
+and enforces `Origin` and `X-CSRF-Token` on them. The `/v1/groups` handler is
+not mounted, does not check `Origin` or `X-CSRF-Token` and is not in the served
+OpenAPI. Create, rename and archive therefore need that integration (session
+middleware, the same `Origin` and CSRF checks as the membership routes,
+OpenAPI entries, `can_create_group`) before they can work end to end. Leave
+already matches the served contract.
+
+After every success, and after a 401, 403, 404 or 409, Canvas revalidates the
+whole access query (session and spaces) and shows what the gateway lists now.
+A 403 or 404 is shown as "refused, access refreshed" and a 409 as "the group
+changed", with no distinction between a missing group and one the account may
+not open. A name refusal (400 `invalid_name`) or an outage keeps the form open
+and changes nothing. A 401 shows the sign in screen. Nothing is applied
+locally, nothing is retried and there is no fallback.
+
+After a creation Canvas opens the new space, and after an archive or a leave it
+returns to the first listed space. Members, roles and ownership transfer are not
+part of this screen.
 
 ## Not included yet
 

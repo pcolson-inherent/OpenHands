@@ -4,9 +4,14 @@ import { server } from "#/mocks/node";
 import {
   buildGatewayLoginUrl,
   fetchGatewaySession,
+  archiveGatewayGroup,
+  createGatewayGroup,
   fetchGatewayTenants,
   GatewayError,
+  GatewayMutationError,
+  leaveGatewayGroup,
   logoutFromGateway,
+  renameGatewayGroup,
 } from "#/api/gateway/gateway-client";
 
 const SESSION_BODY = {
@@ -116,7 +121,39 @@ describe("gateway client", () => {
         ),
       );
 
-      await expect(fetchGatewayTenants()).resolves.toEqual([PERSONAL, GROUP]);
+      await expect(fetchGatewayTenants()).resolves.toEqual({
+        tenants: [PERSONAL, GROUP],
+        canCreateGroup: false,
+      });
+    });
+
+    it("grants group creation only for an explicit boolean true", async () => {
+      server.use(
+        http.get("/v1/tenants", () =>
+          HttpResponse.json({ tenants: [PERSONAL], can_create_group: true }),
+        ),
+      );
+
+      await expect(fetchGatewayTenants()).resolves.toMatchObject({
+        canCreateGroup: true,
+      });
+    });
+
+    it.each([
+      ["false", false],
+      ["the string true", "true"],
+      ["the number one", 1],
+      ["null", null],
+    ])("does not grant group creation for %s", async (_label, value) => {
+      server.use(
+        http.get("/v1/tenants", () =>
+          HttpResponse.json({ tenants: [PERSONAL], can_create_group: value }),
+        ),
+      );
+
+      await expect(fetchGatewayTenants()).resolves.toMatchObject({
+        canCreateGroup: false,
+      });
     });
 
     it("accepts an account without membership", async () => {
@@ -124,7 +161,10 @@ describe("gateway client", () => {
         http.get("/v1/tenants", () => HttpResponse.json({ tenants: [] })),
       );
 
-      await expect(fetchGatewayTenants()).resolves.toEqual([]);
+      await expect(fetchGatewayTenants()).resolves.toEqual({
+        tenants: [],
+        canCreateGroup: false,
+      });
     });
 
     it("reports an expired session as unauthenticated", async () => {
@@ -164,6 +204,184 @@ describe("gateway client", () => {
       );
 
       const error = await failureOf(fetchGatewayTenants());
+
+      expect((error as GatewayError).failure).toBe("unavailable");
+    });
+  });
+
+  describe("group writes", () => {
+    const GROUP_ID = GROUP.id;
+    const GROUP_BODY = {
+      id: GROUP_ID,
+      name: "Plateforme",
+      archived: false,
+      archived_at: null,
+      created_at: "2030-01-01T00:00:00Z",
+      updated_at: "2030-01-01T00:00:00Z",
+    };
+
+    interface Seen {
+      method: string;
+      pathname: string;
+      origin: string;
+      csrf: string | null;
+      contentType: string | null;
+      body: unknown;
+    }
+
+    async function capture(request: Request): Promise<Seen> {
+      const text = await request.text();
+      const url = new URL(request.url);
+      return {
+        method: request.method,
+        pathname: url.pathname,
+        origin: url.origin,
+        csrf: request.headers.get("x-csrf-token"),
+        contentType: request.headers.get("content-type"),
+        body: text ? JSON.parse(text) : null,
+      };
+    }
+
+    it("creates a group with a same origin JSON POST, the CSRF token and no client id", async () => {
+      let seen: Seen | null = null;
+      server.use(
+        http.post("/v1/groups", async ({ request }) => {
+          seen = await capture(request);
+          return HttpResponse.json(GROUP_BODY, { status: 201 });
+        }),
+      );
+
+      const group = await createGatewayGroup("csrf-1", "Plateforme");
+
+      expect(group).toEqual({
+        id: GROUP_ID,
+        name: "Plateforme",
+        archived: false,
+      });
+      expect(seen).toMatchObject({
+        method: "POST",
+        pathname: "/v1/groups",
+        origin: window.location.origin,
+        csrf: "csrf-1",
+        contentType: "application/json",
+        body: { name: "Plateforme" },
+      });
+    });
+
+    it("renames a group with a PATCH on its own id", async () => {
+      let seen: Seen | null = null;
+      server.use(
+        http.patch(`/v1/groups/${GROUP_ID}`, async ({ request }) => {
+          seen = await capture(request);
+          return HttpResponse.json({ ...GROUP_BODY, name: "Socle" });
+        }),
+      );
+
+      const group = await renameGatewayGroup("csrf-2", GROUP_ID, "Socle");
+
+      expect(group.name).toBe("Socle");
+      expect(seen).toMatchObject({
+        method: "PATCH",
+        csrf: "csrf-2",
+        body: { name: "Socle" },
+      });
+    });
+
+    it("archives a group with a DELETE and no body", async () => {
+      let seen: Seen | null = null;
+      server.use(
+        http.delete(`/v1/groups/${GROUP_ID}`, async ({ request }) => {
+          seen = await capture(request);
+          return HttpResponse.json({ ...GROUP_BODY, archived: true });
+        }),
+      );
+
+      const group = await archiveGatewayGroup("csrf-3", GROUP_ID);
+
+      expect(group.archived).toBe(true);
+      expect(seen).toMatchObject({
+        method: "DELETE",
+        csrf: "csrf-3",
+        body: null,
+      });
+    });
+
+    it("leaves a group through the membership route with a 204", async () => {
+      let seen: Seen | null = null;
+      server.use(
+        http.post(`/v1/tenants/${GROUP_ID}/leave`, async ({ request }) => {
+          seen = await capture(request);
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+
+      await expect(
+        leaveGatewayGroup("csrf-4", GROUP_ID),
+      ).resolves.toBeUndefined();
+
+      expect(seen).toMatchObject({
+        method: "POST",
+        pathname: `/v1/tenants/${GROUP_ID}/leave`,
+        origin: window.location.origin,
+        csrf: "csrf-4",
+        body: null,
+      });
+    });
+
+    it.each([
+      ["a refused name", 400, "invalid_name", "invalid_name"],
+      ["another 400", 400, "invalid_body", "unavailable"],
+      ["a role, Origin or CSRF refusal", 403, "forbidden", "denied"],
+      ["an unknown group", 404, "not_found", "denied"],
+      ["an archived group", 409, "archived", "conflict"],
+      ["an ownership rule", 409, "owner_must_transfer", "conflict"],
+      ["an outage", 503, "unavailable", "unavailable"],
+    ])(
+      "maps %s to the %s refusal reason",
+      async (_label, status, code, reason) => {
+        server.use(
+          http.patch(`/v1/groups/${GROUP_ID}`, () =>
+            HttpResponse.json({ code }, { status }),
+          ),
+        );
+
+        const error = await failureOf(
+          renameGatewayGroup("csrf-1", GROUP_ID, "Socle"),
+        );
+
+        expect(error).toBeInstanceOf(GatewayMutationError);
+        expect((error as GatewayMutationError).reason).toBe(reason);
+      },
+    );
+
+    it("reports a missing session as unauthenticated", async () => {
+      server.use(
+        http.delete(`/v1/groups/${GROUP_ID}`, () =>
+          HttpResponse.json({ code: "unauthenticated" }, { status: 401 }),
+        ),
+      );
+
+      const error = await failureOf(archiveGatewayGroup("csrf-1", GROUP_ID));
+
+      expect((error as GatewayError).failure).toBe("unauthenticated");
+    });
+
+    it("reports a network failure as unavailable", async () => {
+      server.use(http.post("/v1/groups", () => HttpResponse.error()));
+
+      const error = await failureOf(createGatewayGroup("csrf-1", "Socle"));
+
+      expect((error as GatewayError).failure).toBe("unavailable");
+    });
+
+    it("rejects a success that does not match the contract", async () => {
+      server.use(
+        http.post("/v1/groups", () =>
+          HttpResponse.json({ id: GROUP_ID }, { status: 201 }),
+        ),
+      );
+
+      const error = await failureOf(createGatewayGroup("csrf-1", "Socle"));
 
       expect((error as GatewayError).failure).toBe("unavailable");
     });

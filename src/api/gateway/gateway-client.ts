@@ -1,5 +1,6 @@
 import {
   GATEWAY_CSRF_HEADER,
+  GATEWAY_GROUPS_PATH,
   GATEWAY_LOGIN_PATH,
   GATEWAY_LOGOUT_PATH,
   GATEWAY_RETURN_TO_PARAM,
@@ -7,15 +8,22 @@ import {
   GATEWAY_TENANTS_PATH,
 } from "./gateway-config";
 import type {
+  GatewayGroup,
   GatewayLogoutResult,
+  GatewayMutationReason,
   GatewaySession,
   GatewayTenant,
   GatewayTenantKind,
+  GatewayTenantList,
   GatewayTenantRole,
 } from "./gateway-types";
 
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_NO_CONTENT = 204;
+const HTTP_BAD_REQUEST = 400;
+const HTTP_FORBIDDEN = 403;
+const HTTP_NOT_FOUND = 404;
+const HTTP_CONFLICT = 409;
 
 export type GatewayFailure = "unauthenticated" | "unavailable";
 
@@ -34,6 +42,23 @@ export class GatewayError extends Error {
     super(`gateway ${failure}`);
     this.name = "GatewayError";
     this.failure = failure;
+    this.status = status;
+  }
+}
+
+/**
+ * A group write the gateway answered with a refusal. The reason is the closed
+ * set the UI can act on; the gateway's own wording is never shown.
+ */
+export class GatewayMutationError extends Error {
+  readonly reason: GatewayMutationReason;
+
+  readonly status: number;
+
+  constructor(reason: GatewayMutationReason, status: number) {
+    super(`gateway group write ${reason}`);
+    this.name = "GatewayMutationError";
+    this.reason = reason;
     this.status = status;
   }
 }
@@ -137,11 +162,15 @@ function parseTenant(entry: unknown): GatewayTenant {
   };
 }
 
-function parseTenants(body: unknown): GatewayTenant[] {
+function parseTenants(body: unknown): GatewayTenantList {
   if (!isObject(body) || !Array.isArray(body.tenants)) {
     throw new GatewayError("unavailable");
   }
-  return body.tenants.map(parseTenant);
+  return {
+    tenants: body.tenants.map(parseTenant),
+    // Explicit capability only: absent, false or any other value is "no".
+    canCreateGroup: body.can_create_group === true,
+  };
 }
 
 export async function fetchGatewaySession(): Promise<GatewaySession> {
@@ -151,7 +180,7 @@ export async function fetchGatewaySession(): Promise<GatewaySession> {
   return parseSession(await readJson(response));
 }
 
-export async function fetchGatewayTenants(): Promise<GatewayTenant[]> {
+export async function fetchGatewayTenants(): Promise<GatewayTenantList> {
   const response = await request(GATEWAY_TENANTS_PATH, {
     headers: { Accept: "application/json" },
   });
@@ -192,6 +221,120 @@ export async function logoutFromGateway(
   return {
     redirect: isObject(body) && isHttpUrl(body.redirect) ? body.redirect : null,
   };
+}
+
+const INVALID_NAME_CODE = "invalid_name";
+
+function refusalReason(status: number, code: unknown): GatewayMutationReason {
+  if (status === HTTP_BAD_REQUEST && code === INVALID_NAME_CODE) {
+    return "invalid_name";
+  }
+  if (status === HTTP_FORBIDDEN || status === HTTP_NOT_FOUND) return "denied";
+  if (status === HTTP_CONFLICT) return "conflict";
+  return "unavailable";
+}
+
+async function problemCode(response: Response): Promise<unknown> {
+  try {
+    const body: unknown = await response.json();
+    return isObject(body) ? body.code : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One group write: same origin, session cookie, the CSRF token of the session
+ * in `X-CSRF-Token`. The browser adds `Origin` itself on these methods. There
+ * is no local fallback: a refusal or an outage throws and nothing is assumed.
+ */
+async function writeGroup(
+  method: "POST" | "PATCH" | "DELETE",
+  path: string,
+  csrfToken: string,
+  payload?: { name: string },
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    [GATEWAY_CSRF_HEADER]: csrfToken,
+  };
+  if (payload) headers["Content-Type"] = "application/json";
+  const response = await request(path, {
+    method,
+    headers,
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  if (!response.ok) {
+    throw new GatewayMutationError(
+      refusalReason(response.status, await problemCode(response)),
+      response.status,
+    );
+  }
+  return response;
+}
+
+async function readGroup(response: Response): Promise<GatewayGroup> {
+  const body = await readJson(response);
+  if (
+    !isObject(body) ||
+    !nonEmptyString(body.id) ||
+    !nonEmptyString(body.name) ||
+    typeof body.archived !== "boolean"
+  ) {
+    throw new GatewayError("unavailable", response.status);
+  }
+  return {
+    id: body.id.toLowerCase(),
+    name: body.name,
+    archived: body.archived,
+  };
+}
+
+const groupPath = (groupId: string) =>
+  `${GATEWAY_GROUPS_PATH}/${encodeURIComponent(groupId)}`;
+
+/** `POST /v1/groups`: the gateway picks the id and makes the caller the owner. */
+export async function createGatewayGroup(
+  csrfToken: string,
+  name: string,
+): Promise<GatewayGroup> {
+  const response = await writeGroup("POST", GATEWAY_GROUPS_PATH, csrfToken, {
+    name,
+  });
+  return readGroup(response);
+}
+
+/** `PATCH /v1/groups/{id}`: owner or admin; the id never changes. */
+export async function renameGatewayGroup(
+  csrfToken: string,
+  groupId: string,
+  name: string,
+): Promise<GatewayGroup> {
+  const response = await writeGroup("PATCH", groupPath(groupId), csrfToken, {
+    name,
+  });
+  return readGroup(response);
+}
+
+/** `DELETE /v1/groups/{id}`: archives the group; owner only. */
+export async function archiveGatewayGroup(
+  csrfToken: string,
+  groupId: string,
+): Promise<GatewayGroup> {
+  const response = await writeGroup("DELETE", groupPath(groupId), csrfToken);
+  return readGroup(response);
+}
+
+/** `POST /v1/tenants/{id}/leave`: ends the caller's own membership (204). */
+export async function leaveGatewayGroup(
+  csrfToken: string,
+  groupId: string,
+): Promise<void> {
+  await writeGroup(
+    "POST",
+    `${GATEWAY_TENANTS_PATH}/${encodeURIComponent(groupId)}/leave`,
+    csrfToken,
+  );
 }
 
 const ASCII_CONTROL_LIMIT = 0x20;

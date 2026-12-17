@@ -16,7 +16,13 @@ export type GatewayAccess =
   | { status: "loading" }
   | { status: "unauthenticated" }
   | { status: "unavailable"; retry: () => void }
-  | { status: "ready"; session: GatewaySession; tenants: GatewayTenant[] };
+  | {
+      status: "ready";
+      session: GatewaySession;
+      tenants: GatewayTenant[];
+      /** The gateway's explicit `can_create_group`; `false` unless it said `true`. */
+      canCreateGroup: boolean;
+    };
 
 /** `setTimeout` cannot wait longer than a signed 32 bit number of milliseconds. */
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
@@ -69,7 +75,7 @@ export function useGatewayAccess(): GatewayAccess {
       const before = await fetchGatewaySession();
       if (before.expiresAt <= Date.now())
         throw new GatewayError("unauthenticated");
-      const tenants = await fetchGatewayTenants();
+      const { tenants, canCreateGroup } = await fetchGatewayTenants();
       const session = await fetchGatewaySession();
       if (session.expiresAt <= Date.now())
         throw new GatewayError("unauthenticated");
@@ -80,7 +86,7 @@ export function useGatewayAccess(): GatewayAccess {
       ) {
         throw new GatewayError("unavailable");
       }
-      return { session, tenants };
+      return { session, tenants, canCreateGroup };
     },
     ...FRESH_ACCESS_QUERY_OPTIONS,
   });
