@@ -1,0 +1,2119 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Membership sources</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Membership sources</b><a href="#f0">api/openapi.json · +40 −1</a><a href="#f1">gateway/groupsync_test.go · +23 −2</a><a href="#f2">gateway/managed.go · +3 −2</a><a href="#f3">memberships/README.md · +87 −4</a><a href="#f4">memberships/doc.go · +9 −0</a><a href="#f5">memberships/errors.go · +6 −0</a><a href="#f6">memberships/handler.go · +45 −2</a><a href="#f7">memberships/handler_test.go · +1 −1</a><a href="#f8">memberships/harness_test.go · +49 −0</a><a href="#f9">memberships/journal.go · +7 −1</a><a href="#f10">memberships/journal_audit_test.go · +47 −0</a><a href="#f11">memberships/list.go · +204 −0</a><a href="#f12">memberships/list_test.go · +534 −0</a><a href="#f13">memberships/postgres.go · +18 −0</a><a href="#f14">memberships/service.go · +44 −24</a><a href="#f15">memberships/sync.go · +174 −0</a><a href="#f16">memberships/sync_test.go · +429 −0</a></nav><main><h1>Who can change a role?</h1><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/list.go#L108">group list</a> reads effective roles and their sources together. Owners and admins can see which grants remain after a manual removal.</p><svg viewBox="0 0 760 170" role="img" aria-label="Removing a manual member role preserves a synchronized reader role until expiry."><g fill="#28567a"><rect width="210" height="55" x="5" y="12"/><rect width="210" height="55" x="5" y="96"/><rect width="210" height="55" x="270" y="54"/><rect width="210" height="55" x="540" y="54" fill="#14694c"/></g><path d="M215 39 L270 81 L215 123 M480 81 H540" stroke="currentColor" fill="none" stroke-width="2"/><g text-anchor="middle" fill="white" font-size="16"><text x="110" y="45">Manual member</text><text x="110" y="130">OIDC reader</text><text x="375" y="87">Remove manual role</text><text x="645" y="87">Reader until expiry</text></g></svg><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/sync.go#L136">write guard</a> rejects transfer to an active synchronized account. The same account can become eligible again after grant expiry if its manual role qualifies.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +40 −1</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+index caba7a5..5fb5960 100644
+--- a/gateway/api/openapi.json
++++ b/gateway/api/openapi.json
+@@ -53,6 +53,22 @@
+       }
+     },
+     &quot;/v1/tenants/{tenant_id}/members&quot;: {
++      &quot;get&quot;: {
++        &quot;operationId&quot;: &quot;listGroupMembers&quot;,
++        &quot;summary&quot;: &quot;List group members and role sources as an owner or administrator&quot;,
++        &quot;security&quot;: [{ &quot;webSession&quot;: [] }],
++        &quot;parameters&quot;: [{ &quot;$ref&quot;: &quot;#/components/parameters/TenantId&quot; }],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;Effective group members in descending role order, then by account ID.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/GroupMembers&quot; } } }
++          },
++          &quot;400&quot;: { &quot;$ref&quot;: &quot;#/components/responses/InvalidTenant&quot; },
++          &quot;401&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot; },
++          &quot;403&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Forbidden&quot; },
++          &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
++        }
++      },
+       &quot;post&quot;: {
+         &quot;operationId&quot;: &quot;addGroupMember&quot;,
+         &quot;security&quot;: [{&quot;webSession&quot;: []}],
+@@ -283,7 +299,30 @@
+       },
+       &quot;Member&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;user_id&quot;, &quot;role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;role&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;]}}, &quot;additionalProperties&quot;: false},
+       &quot;OwnershipChange&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;owner_user_id&quot;, &quot;former_owner_role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;owner_user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;former_owner_role&quot;: {&quot;const&quot;: &quot;admin&quot;}}, &quot;additionalProperties&quot;: false},
+-      &quot;MembershipProblem&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;title&quot;, &quot;status&quot;, &quot;code&quot;], &quot;properties&quot;: {&quot;title&quot;: {&quot;type&quot;: &quot;string&quot;}, &quot;status&quot;: {&quot;type&quot;: &quot;integer&quot;}, &quot;code&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;invalid_user&quot;, &quot;invalid_role&quot;, &quot;invalid_body&quot;, &quot;payload_too_large&quot;, &quot;unsupported_media_type&quot;, &quot;forbidden&quot;, &quot;not_found&quot;, &quot;owner_must_transfer&quot;, &quot;conflict&quot;, &quot;unavailable&quot;, &quot;origin_not_allowed&quot;, &quot;invalid_csrf_token&quot;]}, &quot;request_id&quot;: {&quot;type&quot;: &quot;string&quot;}}},
++      &quot;MembershipProblem&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;title&quot;, &quot;status&quot;, &quot;code&quot;], &quot;properties&quot;: {&quot;title&quot;: {&quot;type&quot;: &quot;string&quot;}, &quot;status&quot;: {&quot;type&quot;: &quot;integer&quot;}, &quot;code&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;invalid_user&quot;, &quot;invalid_role&quot;, &quot;invalid_body&quot;, &quot;payload_too_large&quot;, &quot;unsupported_media_type&quot;, &quot;forbidden&quot;, &quot;not_found&quot;, &quot;owner_must_transfer&quot;, &quot;synced_membership&quot;, &quot;conflict&quot;, &quot;unavailable&quot;, &quot;origin_not_allowed&quot;, &quot;invalid_csrf_token&quot;]}, &quot;request_id&quot;: {&quot;type&quot;: &quot;string&quot;}}},
++      &quot;GroupMembers&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;additionalProperties&quot;: false,
++        &quot;required&quot;: [&quot;tenant_id&quot;, &quot;members&quot;],
++        &quot;properties&quot;: {
++          &quot;tenant_id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
++          &quot;members&quot;: {
++            &quot;type&quot;: &quot;array&quot;,
++            &quot;items&quot;: {
++              &quot;type&quot;: &quot;object&quot;,
++              &quot;required&quot;: [&quot;user_id&quot;, &quot;role&quot;, &quot;manual_role&quot;, &quot;synced_role&quot;, &quot;sources&quot;, &quot;current&quot;],
++              &quot;properties&quot;: {
++                &quot;user_id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
++                &quot;role&quot;: { &quot;enum&quot;: [&quot;owner&quot;, &quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;] },
++                &quot;manual_role&quot;: { &quot;enum&quot;: [&quot;owner&quot;, &quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;, null] },
++                &quot;synced_role&quot;: { &quot;enum&quot;: [&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;, null] },
++                &quot;sources&quot;: { &quot;type&quot;: &quot;array&quot;, &quot;minItems&quot;: 1, &quot;uniqueItems&quot;: true, &quot;items&quot;: { &quot;enum&quot;: [&quot;manual&quot;, &quot;synced&quot;] } },
++                &quot;current&quot;: { &quot;type&quot;: &quot;boolean&quot; }
++              }
++            }
++          }
++        }
++      },
+       &quot;AuditPage&quot;: {
+         &quot;type&quot;: &quot;object&quot;,
+         &quot;required&quot;: [&quot;tenant_id&quot;, &quot;retention_days&quot;, &quot;events&quot;],</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/cmd/gateway/groupsync_test.go#L9">gateway/cmd/gateway/groupsync_test.go:9</a><details><summary>Source changes · +23 −2</summary><pre>diff --git a/gateway/cmd/gateway/groupsync_test.go b/gateway/cmd/gateway/groupsync_test.go
+index 59fe7aa..d46be35 100644
+--- a/gateway/cmd/gateway/groupsync_test.go
++++ b/gateway/cmd/gateway/groupsync_test.go
+@@ -1,6 +1,7 @@
+ package main
+
+ import (
++&#9;&quot;encoding/json&quot;
+ &#9;&quot;testing&quot;
+ &#9;&quot;time&quot;
+ )
+@@ -18,7 +19,7 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
+ &#9;&#9;t.Fatal(err)
+ &#9;}
+ &#9;g := startGateway(t, gatewayOptions{provider: p, db: db, configure: func(env map[string]string) {
+-&#9;&#9;env[&quot;GATEWAY_GROUP_MAPPINGS&quot;] = `[[&quot;` + p.issuer() + `&quot;,&quot;/team-a&quot;,&quot;` + team + `&quot;,&quot;member&quot;]]`
++&#9;&#9;env[&quot;GATEWAY_GROUP_MAPPINGS&quot;] = `[[&quot;` + p.issuer() + `&quot;,&quot;/team-a&quot;,&quot;` + team + `&quot;,&quot;admin&quot;]]`
+ &#9;}})
+ &#9;c := g.browser()
+ &#9;for i := 0; i &lt; 2; i++ {
+@@ -26,19 +27,39 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
+ &#9;&#9;g.login(c)
+ &#9;&#9;g.csrf(c)
+ &#9;&#9;var expiry time.Time
+-&#9;&#9;if err := db.DB.QueryRow(&quot;SELECT expires_at FROM synced_memberships WHERE tenant_id=$1 AND role=&#x27;member&#x27;&quot;, team).Scan(&amp;expiry); err != nil {
++&#9;&#9;if err := db.DB.QueryRow(&quot;SELECT expires_at FROM synced_memberships WHERE tenant_id=$1 AND role=&#x27;admin&#x27;&quot;, team).Scan(&amp;expiry); err != nil {
+ &#9;&#9;&#9;t.Fatal(err)
+ &#9;&#9;}
+ &#9;&#9;if expiry.Before(before.Add(14*time.Minute)) || expiry.After(time.Now().Add(15*time.Minute)) {
+ &#9;&#9;&#9;t.Fatalf(&quot;invalid expiry %s&quot;, expiry)
+ &#9;&#9;}
+ &#9;}
++&#9;path := &quot;/v1/tenants/&quot; + team + &quot;/members&quot;
++&#9;resp, body := g.do(c, &quot;GET&quot;, path, nil)
++&#9;var list struct {
++&#9;&#9;Members []struct {
++&#9;&#9;&#9;Current    bool
++&#9;&#9;&#9;Role       string
++&#9;&#9;&#9;SyncedRole string  `json:&quot;synced_role&quot;`
++&#9;&#9;&#9;ManualRole *string `json:&quot;manual_role&quot;`
++&#9;&#9;}
++&#9;}
++&#9;if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &amp;list) != nil || len(list.Members) != 2 {
++&#9;&#9;t.Fatalf(&quot;synced admin list status %d, members %d&quot;, resp.StatusCode, len(list.Members))
++&#9;}
++&#9;current := list.Members[1]
++&#9;if !current.Current || current.Role != &quot;admin&quot; || current.SyncedRole != &quot;admin&quot; || current.ManualRole != nil {
++&#9;&#9;t.Fatal(&quot;incorrect membership provenance&quot;)
++&#9;}
+ &#9;if _, err := db.DB.Exec(`INSERT INTO memberships(tenant_id,user_id,role) SELECT $1,user_id,&#x27;reader&#x27; FROM synced_memberships WHERE tenant_id=$1`, team); err != nil {
+ &#9;&#9;t.Fatal(err)
+ &#9;}
+ &#9;p.loginAs(&quot;user-1&quot;, &quot;/unmapped&quot;)
+ &#9;g.login(c)
+ &#9;g.csrf(c)
++&#9;if resp, _ := g.do(c, &quot;GET&quot;, path, nil); resp.StatusCode != 403 {
++&#9;&#9;t.Fatalf(&quot;list after losing admin = %d&quot;, resp.StatusCode)
++&#9;}
+ &#9;if db.count(t, &quot;SELECT count(*) FROM synced_memberships&quot;) != 0 || db.count(t, &quot;SELECT count(*) FROM memberships WHERE tenant_id=$1 AND role=&#x27;reader&#x27;&quot;, team) != 1 {
+ &#9;&#9;t.Fatal(&quot;renewal must revoke only synced grants&quot;)
+ &#9;}</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/cmd/gateway/managed.go#L82">gateway/cmd/gateway/managed.go:82</a><details><summary>Source changes · +3 −2</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index db8247f..6adc06a 100644
+--- a/gateway/cmd/gateway/managed.go
++++ b/gateway/cmd/gateway/managed.go
+@@ -172,8 +172,9 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;&#9;journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger})
+ &#9;}
+ &#9;m.members, err = memberships.NewPostgresHandler(memberships.Config{
+-&#9;&#9;Journal: journal,
+-&#9;&#9;DB:      m.db, Sessions: m.sessions, Policy: cfg.Policy, Logger: m.logger,
++&#9;&#9;GroupSync: cfg.GroupMappings != nil,
++&#9;&#9;Journal:   journal,
++&#9;&#9;DB:        m.db, Sessions: m.sessions, Policy: cfg.Policy, Logger: m.logger,
+ &#9;})
+ &#9;if err != nil {
+ &#9;&#9;return nil, fmt.Errorf(&quot;membership handler: %w&quot;, err)</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/README.md#L1">gateway/internal/memberships/README.md:1</a><details><summary>Source changes · +87 −4</summary><pre>diff --git a/gateway/internal/memberships/README.md b/gateway/internal/memberships/README.md
+index 3d568d7..2798e5d 100644
+--- a/gateway/internal/memberships/README.md
++++ b/gateway/internal/memberships/README.md
+@@ -103,6 +103,7 @@ enregistre le handler sur chaque motif de `Patterns()` et l&#x27;enveloppe du
+
+ | Route | Succès |
+ |---|---|
++| `GET /v1/tenants/{tenant_id}/members` | 200, liste des membres (owner ou admin, voir plus bas) |
+ | `POST /v1/tenants/{tenant_id}/members` `{&quot;user_id&quot;,&quot;role&quot;}` | 201 |
+ | `PATCH /v1/tenants/{tenant_id}/members/{user_id}` `{&quot;role&quot;}` | 200 |
+ | `DELETE /v1/tenants/{tenant_id}/members/{user_id}` | 204 |
+@@ -113,9 +114,82 @@ Ordre : authentification (401, 503), syntaxe du chemin (400), corps (400, 413,
+ 415), puis le service : 403 pour tout refus de `Decide` (même corps pour un
+ tenant absent et un tenant dont l&#x27;appelant n&#x27;est pas membre, la raison reste
+ dans les journaux), 404 compte à ajouter inconnu (pour un gestionnaire
+-seulement), 409 `owner_must_transfer` ou `conflict`, 503 pour toute autre
++seulement), 409 `owner_must_transfer`, `synced_membership` ou `conflict`, 503 pour toute autre
+ défaillance (base, archivage inconnu). Erreurs en `application/problem+json`.
+
++## Adhésions synchronisées (#11), `Config.GroupSync`
++
++`Config.GroupSync` (ou `WithGroupSync()` sur le service) vaut `false` par défaut :
++comportement de #10, seules les adhésions manuelles existent, la migration 0011
++n&#x27;est pas requise. À `true`, le constructeur exige la migration `0011_group_sync`
++(`CheckGroupSync` : vue `effective_memberships` et table `synced_memberships`
++lisibles par le rôle de la gateway), sinon il échoue.
++
++Avec `GroupSync` :
++
++- **Rôles effectifs** : `access.Decide` reçoit le rôle effectif de l&#x27;acteur et
++  de la cible (le plus fort entre la ligne manuelle et la ligne synchronisée
++  **active**, lu dans la vue `effective_memberships`, qui reste à 3 colonnes).
++  Un admin synchronisé agit en admin ; un admin ne peut ni rétrograder ni retirer
++  un pair admin, quelle que soit sa ligne manuelle. `owner` n&#x27;est jamais
++  synchronisé. « Active » suit la vue : `expires_at &gt; statement_timestamp()` (borne stricte,
++  horloge de la base). Une ligne expirée ne protège rien et n&#x27;est pas listée.
++  Si la vue contredit les lignes dont elle dérive, l&#x27;opération échoue fermée
++  (`ErrUnavailable`).
++- **Les opérations manuelles n&#x27;écrivent que la ligne manuelle.** Aucune ne crée,
++  modifie ou supprime une ligne synchronisée.
++- **Protection** (`ErrSyncedMembership`, 409 `synced_membership`, rien n&#x27;est
++  écrit, renvoyé seulement à un acteur déjà autorisé par `Decide`) :
++
++| Cible (ou acteur pour `Leave`) | Résultat |
++|---|---|
++| synchronisée active seule | `ChangeRole`, `Remove`, `TransferOwnership`, `Leave` refusés ; `Add` refusé par `Decide` (`role_change_denied`, 403) car le compte a déjà un rôle effectif |
++| manuelle et synchronisée active | `ChangeRole` ne modifie que la ligne manuelle et refusé s&#x27;il élève le rôle effectif ; `Remove` et `Leave` retirent la seule ligne manuelle (le compte reste membre par la synchronisation) ; `TransferOwnership` refusé |
++| manuelle seule, ou synchronisée expirée | comme sans `GroupSync` |
++
++  Les droits manuels distincts sont donc préservés, et un membre synchronisé ne
++  peut être ni modifié, ni retiré, ni promu propriétaire, ni élevé à la main.
++- **Sérialisation** : les lignes synchronisées sont lues sous le verrou de ligne
++  du tenant déjà pris par chaque opération ; elles ne sont pas verrouillées une
++  seconde fois. La réconciliation des grants doit prendre le même verrou de
++  tenant (migration/store, hors de ce paquet).
++- **Audit (#27) inchangé** : une mutation autorisée trace le rôle de la ligne
++  manuelle déplacée, un refus de `Decide` le rôle effectif vu par la décision. Le
++  refus de protection (`ErrSyncedMembership`) n&#x27;est pas un refus d&#x27;accès : comme
++  `ErrLastOwner` ou un conflit, il n&#x27;est pas tracé.
++
++La lecture du rôle synchronisé et celle du rôle effectif partagent le même horodatage PostgreSQL. Une expiration entre deux allers-retours ne provoque donc pas de désaccord artificiel.
++
++## Liste des membres
++
++`Service.List(ctx, actor, tenant)` et `GET /v1/tenants/{tenant_id}/members`.
++Réservé aux owner et admin effectifs (`access.Decide`, `membership.list`, groupe
++seulement). Réponse :
++
++```json
++{&quot;tenant_id&quot;: &quot;…&quot;, &quot;members&quot;: [
++  {&quot;user_id&quot;: &quot;…&quot;, &quot;role&quot;: &quot;admin&quot;, &quot;manual_role&quot;: &quot;reader&quot;, &quot;synced_role&quot;: &quot;admin&quot;,
++   &quot;sources&quot;: [&quot;manual&quot;, &quot;synced&quot;], &quot;current&quot;: false}
++]}
++```
++
++- `user_id` est l&#x27;identifiant opaque du compte de la gateway (`users.id`), celui
++  des autres routes. Rien d&#x27;autre n&#x27;identifie le compte : ni sujet OIDC, issuer,
++  e-mail, nom ou expiration. Aucun secret n&#x27;est lu.
++- `role` est le rôle effectif ; `manual_role` et `synced_role` valent `null`
++  quand la source n&#x27;existe pas (une synchronisation expirée n&#x27;en est pas une) ;
++  `sources` liste `manual` puis `synced` ; `current` désigne le compte de la
++  session. Sans `GroupSync` : adhésions manuelles seules, `synced_role` nul.
++- Ordre stable : rôle effectif décroissant, puis identifiant. Pas de pagination.
++- **Pas de fuite** : tenant inexistant, tenant dont on n&#x27;est pas membre, tenant
++  personnel (même pour son propriétaire), groupe archivé, membre ou lecteur
++  effectif, politique `personal` : même 403 `forbidden`, même corps. Seul le
++  journal (#27) distingue les raisons, pour les tenants existants.
++- Lecture cohérente (transaction `REPEATABLE READ` en lecture seule) sans verrou
++  de ligne : elle n&#x27;attend ni ne retarde un changement d&#x27;adhésion. Un refus d&#x27;un
++  tenant existant est tracé comme ceux des mutations (`membership.list`, sans
++  rôle) ; une lecture réussie n&#x27;est pas tracée.
++
+ ## Journal d&#x27;audit (#27), activation explicite
+
+ En mode `groups` ou `both`, la gateway exige la migration `0027_audit` et active
+@@ -157,6 +231,9 @@ memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
+   pas tracés : un tenant inexistant (pas de journal où écrire), la politique
+   `personal` (fermée avant toute lecture), un compte à ajouter introuvable, un
+   conflit ou une panne : ce ne sont pas des refus d&#x27;accès.
++- Le conflit HTTP 409 `synced_membership` survient après autorisation de
++  l’opération par `Decide`. Comme les autres conflits sans modification,
++  il ne produit aucune entrée. Les refus 403 de la liste sont tracés.
+ - `Config.Journal` non nul : le constructeur appelle `Journal.Ready` et échoue si
+   `audit_events` est absente ou si le rôle de la gateway n&#x27;a pas `INSERT`
+   (`INSERT` et `SELECT` suffisent, voir `audit/README.md`). Le montage ne démarre
+@@ -207,6 +284,11 @@ MEMBERSHIPS_PG_REQUIRED=1 go test -race -count=1 ./internal/memberships/
+   opération d&#x27;adhésion en cours (déterministe).
+ - `policy_test.go` : `personal` fermé sans accès base, `groups` et `both`,
+   tenant personnel préservé, tenant personnel hérité inaccessible.
++- `sync_test.go` (migration 0011 en plus) : rôles effectifs de l&#x27;acteur et de la
++  cible, protection des adhésions synchronisées actives, droits manuels
++  distincts, lignes expirées, audit ; `list_test.go` : liste (rôles, provenance,
++  compte courant, refus indiscernables, HTTP, sans verrou), constructeur avec
++  `GroupSync`.
+ - `session_test.go` : résolution `(issuer, subject)` exacte, échecs fermés.
+ - `postgres_test.go` : constructeur, parcours complet par l&#x27;identité de session
+   sur un vrai groupe, politique `personal`, groupe archivé, `Patterns()`.
+@@ -226,11 +308,12 @@ indirectes. Seuls les tests importent le driver, `groups/pgstore` et
+
+ ## Limites
+
+-- Pas de route de liste des membres (`membership.list` existe dans `Decide`).
++- La liste n&#x27;est pas paginée (tous les membres d&#x27;un groupe sont renvoyés).
+ - Le départ supprime l&#x27;adhésion. La coupure des flux et sessions kagent déjà
+   ouverts (#18) et la purge des conversations restent à faire.
+-- Pas de synchronisation des groupes Keycloak : un second propriétaire ne peut
+-  apparaître que par un autre chemin (aucun ici), d&#x27;où la garde défensive.
++- Ce paquet ne synchronise rien : la réconciliation des groupes Keycloak (#11)
++  écrit `synced_memberships` ailleurs. Un second propriétaire ne peut apparaître
++  que par un autre chemin (aucun ici), d&#x27;où la garde défensive.
+ - Journal : pas de limitation de débit des refus (un compte peut remplir le
+   journal d&#x27;un tenant dont il connaît l&#x27;identifiant, voir `audit/README.md`) ;
+   un refus dont le tenant n&#x27;existe pas n&#x27;est pas tracé ; la rétrogradation de</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/doc.go#L1">gateway/internal/memberships/doc.go:1</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/internal/memberships/doc.go b/gateway/internal/memberships/doc.go
+index 30cc039..7ccb8f1 100644
+--- a/gateway/internal/memberships/doc.go
++++ b/gateway/internal/memberships/doc.go
+@@ -33,6 +33,15 @@
+ // the orchestrator, which mounts the handler on Patterns without this package
+ // touching the global router.
+ //
++// Group synchronization (optional, issue #11): Config.GroupSync or
++// WithGroupSync make the service decide on the effective roles of migration 0011
++// (strongest of the manual row and the active synchronized row) and protect an
++// active synchronized membership from any manual change, removal, transfer and
++// elevation (ErrSyncedMembership). Manual operations only write the manual row.
++// It is off by default, which is the behaviour of issue #10 without migration
++// 0011. List (GET /v1/tenants/{tenant_id}/members) shows the members of a group
++// to its owners and admins with their roles and provenance, and no secret.
++//
+ // These routes are local to the managed gateway and never call kagent.
+ // Journal (optional, issue #27): WithJournal or Config.Journal traces each
+ // allowed mutation through its own transaction (no change without its trace)</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/errors.go#L50">gateway/internal/memberships/errors.go:50</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/gateway/internal/memberships/errors.go b/gateway/internal/memberships/errors.go
+index 077285f..b88894f 100644
+--- a/gateway/internal/memberships/errors.go
++++ b/gateway/internal/memberships/errors.go
+@@ -21,6 +21,12 @@ var (
+ &#9;ErrOwnerMustTransfer = errors.New(&quot;memberships: an owner must transfer ownership before leaving&quot;)
+ &#9;// ErrLastOwner reports a change that would leave a group without owner.
+ &#9;ErrLastOwner = errors.New(&quot;memberships: a group must keep an owner&quot;)
++&#9;// ErrSyncedMembership reports a manual change that would touch an active
++&#9;// synchronized membership (issue #11, Config.GroupSync): change it,
++&#9;// remove it, leave it, hand it ownership or raise it. Those memberships
++&#9;// follow the identity provider groups. It is returned only to an actor
++&#9;// already authorised by access.Decide; nothing was written.
++&#9;ErrSyncedMembership = errors.New(&quot;memberships: an active synchronized membership cannot be changed manually&quot;)
+ &#9;// ErrConflict reports a change that lost a race against another writer or
+ &#9;// broke a database invariant. Nothing was written.
+ &#9;ErrConflict = errors.New(&quot;memberships: conflict&quot;)</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/handler.go#L52">gateway/internal/memberships/handler.go:52</a><details><summary>Source changes · +45 −2</summary><pre>diff --git a/gateway/internal/memberships/handler.go b/gateway/internal/memberships/handler.go
+index 71e11f0..bf59860 100644
+--- a/gateway/internal/memberships/handler.go
++++ b/gateway/internal/memberships/handler.go
+@@ -33,6 +33,7 @@ const maxBody = 1 &lt;&lt; 10
+ // NewHandler returns the membership routes. It is not mounted by this package:
+ // the caller mounts it, and the routes are not part of api/openapi.json yet.
+ //
++//&#9;GET    /v1/tenants/{tenant_id}/members                                 200 {tenant_id,members:[{user_id,role,manual_role,synced_role,sources,current}]}
+ //&#9;POST   /v1/tenants/{tenant_id}/members            {&quot;user_id&quot;,&quot;role&quot;}  201 {tenant_id,user_id,role}
+ //&#9;PATCH  /v1/tenants/{tenant_id}/members/{user_id}  {&quot;role&quot;}            200 {tenant_id,user_id,role}
+ //&#9;DELETE /v1/tenants/{tenant_id}/members/{user_id}                      204
+@@ -73,7 +74,7 @@ var routes = []struct {
+ &#9;steps   func(h *handler) map[string]step
+ }{
+ &#9;{&quot;/v1/tenants/{tenant_id}/members&quot;, func(h *handler) map[string]step {
+-&#9;&#9;return map[string]step{http.MethodPost: h.add}
++&#9;&#9;return map[string]step{http.MethodGet: h.list, http.MethodPost: h.add}
+ &#9;}},
+ &#9;{&quot;/v1/tenants/{tenant_id}/members/{user_id}&quot;, func(h *handler) map[string]step {
+ &#9;&#9;return map[string]step{http.MethodPatch: h.changeRole, http.MethodDelete: h.remove}
+@@ -122,7 +123,7 @@ func (h *handler) route(methods map[string]step) http.HandlerFunc {
+ &#9;&#9;st, ok := methods[r.Method]
+ &#9;&#9;if !ok {
+ &#9;&#9;&#9;allow := &quot;&quot;
+-&#9;&#9;&#9;for _, m := range []string{http.MethodPatch, http.MethodPost, http.MethodDelete} {
++&#9;&#9;&#9;for _, m := range []string{http.MethodGet, http.MethodPatch, http.MethodPost, http.MethodDelete} {
+ &#9;&#9;&#9;&#9;if _, ok := methods[m]; ok {
+ &#9;&#9;&#9;&#9;&#9;if allow != &quot;&quot; {
+ &#9;&#9;&#9;&#9;&#9;&#9;allow += &quot;, &quot;
+@@ -186,6 +187,45 @@ func memberResponse(m Member) memberBody {
+ &#9;return memberBody{TenantID: m.TenantID.String(), UserID: m.UserID.String(), Role: string(m.Role)}
+ }
+
++// memberInfoBody is one entry of the list: the opaque account id, the effective
++// role, the role of each source (null when it does not apply) and whether the
++// entry is the caller. Nothing else about the account is exposed.
++type memberInfoBody struct {
++&#9;UserID     string   `json:&quot;user_id&quot;`
++&#9;Role       string   `json:&quot;role&quot;`
++&#9;ManualRole *string  `json:&quot;manual_role&quot;`
++&#9;SyncedRole *string  `json:&quot;synced_role&quot;`
++&#9;Sources    []Source `json:&quot;sources&quot;`
++&#9;Current    bool     `json:&quot;current&quot;`
++}
++
++func roleOrNil(r access.Role) *string {
++&#9;if r == &quot;&quot; {
++&#9;&#9;return nil
++&#9;}
++&#9;s := string(r)
++&#9;return &amp;s
++}
++
++func (h *handler) list(c call) (int, any, error) {
++&#9;ms, err := h.svc.List(c.r.Context(), c.actor, c.tenant)
++&#9;if err != nil {
++&#9;&#9;return 0, nil, err
++&#9;}
++&#9;members := make([]memberInfoBody, 0, len(ms))
++&#9;for _, m := range ms {
++&#9;&#9;members = append(members, memberInfoBody{
++&#9;&#9;&#9;UserID: m.UserID.String(), Role: string(m.Role),
++&#9;&#9;&#9;ManualRole: roleOrNil(m.ManualRole), SyncedRole: roleOrNil(m.SyncedRole),
++&#9;&#9;&#9;Sources: m.Sources(), Current: m.Current,
++&#9;&#9;})
++&#9;}
++&#9;return http.StatusOK, struct {
++&#9;&#9;TenantID string           `json:&quot;tenant_id&quot;`
++&#9;&#9;Members  []memberInfoBody `json:&quot;members&quot;`
++&#9;}{c.tenant.String(), members}, nil
++}
++
+ func (h *handler) add(c call) (int, any, error) {
+ &#9;var in struct {
+ &#9;&#9;UserID string `json:&quot;user_id&quot;`
+@@ -322,6 +362,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+ &#9;&#9;h.problem(w, r, http.StatusNotFound, &quot;not_found&quot;)
+ &#9;case errors.Is(err, ErrOwnerMustTransfer):
+ &#9;&#9;h.problem(w, r, http.StatusConflict, &quot;owner_must_transfer&quot;)
++&#9;case errors.Is(err, ErrSyncedMembership):
++&#9;&#9;h.problem(w, r, http.StatusConflict, &quot;synced_membership&quot;)
+ &#9;case errors.Is(err, ErrLastOwner), errors.Is(err, ErrConflict):
+ &#9;&#9;h.problem(w, r, http.StatusConflict, &quot;conflict&quot;)
+ &#9;default:
+@@ -344,6 +386,7 @@ var problemTitles = map[string]string{
+ &#9;&quot;not_found&quot;:              &quot;Not found&quot;,
+ &#9;&quot;method_not_allowed&quot;:     &quot;Method not allowed&quot;,
+ &#9;&quot;owner_must_transfer&quot;:    &quot;An owner must transfer ownership before leaving&quot;,
++&#9;&quot;synced_membership&quot;:      &quot;An active synchronized membership cannot be changed manually&quot;,
+ &#9;&quot;conflict&quot;:               &quot;The membership changed concurrently or would break a group invariant&quot;,
+ &#9;&quot;unavailable&quot;:            &quot;Service unavailable&quot;,
+ }</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/handler_test.go#L18">gateway/internal/memberships/handler_test.go:18</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/internal/memberships/handler_test.go b/gateway/internal/memberships/handler_test.go
+index 8f8fc05..d6c799b 100644
+--- a/gateway/internal/memberships/handler_test.go
++++ b/gateway/internal/memberships/handler_test.go
+@@ -230,7 +230,7 @@ func TestHandlerRejectsMalformedRequests(t *testing.T) {
+ &#9;&#9;{&quot;trailing data&quot;, &quot;POST&quot;, base + &quot;/members&quot;, ok + `{}`, nil, 400, &quot;invalid_body&quot;},
+ &#9;&#9;{&quot;not json&quot;, &quot;PATCH&quot;, base + &quot;/members/&quot; + cand.String(), `nope`, nil, 400, &quot;invalid_body&quot;},
+ &#9;&#9;{&quot;huge body&quot;, &quot;POST&quot;, base + &quot;/members&quot;, `{&quot;user_id&quot;:&quot;` + strings.Repeat(&quot;a&quot;, 4096) + `&quot;}`, nil, 413, &quot;payload_too_large&quot;},
+-&#9;&#9;{&quot;wrong method&quot;, &quot;GET&quot;, base + &quot;/members&quot;, &quot;&quot;, nil, 405, &quot;method_not_allowed&quot;},
++&#9;&#9;{&quot;wrong method&quot;, &quot;PUT&quot;, base + &quot;/members&quot;, &quot;&quot;, nil, 405, &quot;method_not_allowed&quot;},
+ &#9;&#9;{&quot;unknown route&quot;, &quot;GET&quot;, &quot;/v1/tenants/&quot; + g.String() + &quot;/nothing&quot;, &quot;&quot;, nil, 404, &quot;not_found&quot;},
+ &#9;}
+ &#9;for _, c := range cases {</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/harness_test.go#L56">gateway/internal/memberships/harness_test.go:56</a><details><summary>Source changes · +49 −0</summary><pre>diff --git a/gateway/internal/memberships/harness_test.go b/gateway/internal/memberships/harness_test.go
+index 88961d2..78e71ff 100644
+--- a/gateway/internal/memberships/harness_test.go
++++ b/gateway/internal/memberships/harness_test.go
+@@ -41,6 +41,11 @@ var migrationPaths = []string{
+ &#9;&quot;../../migrations/sql/0002_groups.up.sql&quot;,
+ }
+
++// syncMigrationPaths add migration 0011 (synchronized memberships, #11) for the
++// tests of Config.GroupSync.
++var syncMigrationPaths = append(append([]string{}, migrationPaths...),
++&#9;&quot;../../migrations/sql/0011_group_sync.up.sql&quot;)
++
+ var (
+ &#9;adminDSN string
+ &#9;skipWhy  string
+@@ -139,6 +144,12 @@ func testDB(t *testing.T, maxConns int) *sql.DB {
+ &#9;return newDB(t, maxConns, migrationPaths...)
+ }
+
++// testDBSync returns a pool with migrations 0001, 0002 and 0011 applied.
++func testDBSync(t *testing.T, maxConns int) *sql.DB {
++&#9;t.Helper()
++&#9;return newDB(t, maxConns, syncMigrationPaths...)
++}
++
+ // newDB returns a pool on a new database with the given migration files applied.
+ func newDB(t *testing.T, maxConns int, migrations ...string) *sql.DB {
+ &#9;t.Helper()
+@@ -382,3 +393,41 @@ func (f fixture) archived(t tenant.ID) bool {
+ // active is the real archive guard: it reads tenants.archived_at, so a group
+ // created by the fixtures is active until fixture.archive archives it.
+ var active = PostgresArchiveGuard()
++
++// synced seeds a synchronized membership (table synced_memberships, 0011) that
++// expires after ttl; a negative ttl seeds an expired one. The clock is the
++// database one, like the effective_memberships view.
++func (f fixture) synced(t tenant.ID, u access.UserID, role access.Role, ttl time.Duration) {
++&#9;f.t.Helper()
++&#9;f.exec(`INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
++&#9;        VALUES ($1, $2, $3, now() + ($4 * interval &#x27;1 second&#x27;))`,
++&#9;&#9;t.String(), u.String(), string(role), ttl.Seconds())
++}
++
++// syncedRole returns the stored synchronized role (expired or not), or &quot;&quot;.
++func (f fixture) syncedRole(t tenant.ID, u access.UserID) access.Role {
++&#9;f.t.Helper()
++&#9;var r string
++&#9;err := f.db.QueryRow(`SELECT role FROM synced_memberships WHERE tenant_id = $1 AND user_id = $2`, t.String(), u.String()).Scan(&amp;r)
++&#9;if err == sql.ErrNoRows {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;if err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return access.Role(r)
++}
++
++// effectiveRole reads the effective_memberships view of 0011.
++func (f fixture) effectiveRole(t tenant.ID, u access.UserID) access.Role {
++&#9;f.t.Helper()
++&#9;var r string
++&#9;err := f.db.QueryRow(`SELECT role FROM effective_memberships WHERE tenant_id = $1 AND user_id = $2`, t.String(), u.String()).Scan(&amp;r)
++&#9;if err == sql.ErrNoRows {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;if err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return access.Role(r)
++}</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/journal.go#L76">gateway/internal/memberships/journal.go:76</a><details><summary>Source changes · +7 −1</summary><pre>diff --git a/gateway/internal/memberships/journal.go b/gateway/internal/memberships/journal.go
+index 1927ee4..26be417 100644
+--- a/gateway/internal/memberships/journal.go
++++ b/gateway/internal/memberships/journal.go
+@@ -128,7 +128,13 @@ func (o op) entry(corr string, f facts, reason access.Reason) JournalEntry {
+ &#9;&#9;e.Target = *o.target
+ &#9;}
+ &#9;if f.target != nil {
+-&#9;&#9;e.PreviousRole = knownRole(f.target.Role)
++&#9;&#9;// An allowed change reports the role of the manual row it moved; a
++&#9;&#9;// refusal reports the role the decision saw, the effective one.
++&#9;&#9;prev := f.target.Role
++&#9;&#9;if reason == &quot;&quot; {
++&#9;&#9;&#9;prev = f.targetHeld.manual
++&#9;&#9;}
++&#9;&#9;e.PreviousRole = knownRole(prev)
+ &#9;}
+ &#9;switch o.action {
+ &#9;case access.ActionMembershipAdd, access.ActionMembershipChangeRole:</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/journal_audit_test.go#L29">gateway/internal/memberships/journal_audit_test.go:29</a><details><summary>Source changes · +47 −0</summary><pre>diff --git a/gateway/internal/memberships/journal_audit_test.go b/gateway/internal/memberships/journal_audit_test.go
+index 8573e95..3575787 100644
+--- a/gateway/internal/memberships/journal_audit_test.go
++++ b/gateway/internal/memberships/journal_audit_test.go
+@@ -453,3 +453,50 @@ func TestNewPostgresHandlerRefusesAJournalWithoutItsMigration(t *testing.T) {
+ &#9;&#9;t.Fatal(&quot;an enabled journal on a database without 0027 must stop the mount&quot;)
+ &#9;}
+ }
++
++// Group synchronization (#11) keeps the real journal consistent: the role
++// traced for a change is the one of the manual row, a refusal to list is
++// written like the other refusals, and a successful list writes nothing.
++func TestAuditJournalWithGroupSync(t *testing.T) {
++&#9;migrations := append(append([]string{}, syncMigrationPaths...), auditMigration)
++&#9;db := newDB(t, 5, migrations...)
++&#9;svc, err := NewService(db, active, provision.PolicyBoth, WithGroupSync(), WithJournal(NewAuditJournal(AuditJournalOptions{})))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;f := fixture{t: t, db: db}
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;reader, _ := f.user()
++&#9;both, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, reader, access.RoleReader)
++&#9;f.member(g, both, access.RoleReader)
++&#9;f.synced(g, both, access.RoleAdmin, live)
++
++&#9;if _, err := svc.ChangeRole(ctx, owner, g, both, access.RoleMember); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := svc.List(ctx, owner, g); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := svc.List(ctx, reader, g); reasonOf(t, err) != access.ReasonRoleNotPermitted {
++&#9;&#9;t.Fatalf(&quot;reader list: %v&quot;, err)
++&#9;}
++&#9;if err := svc.Remove(ctx, owner, g, owner); err == nil {
++&#9;&#9;t.Fatal(&quot;an owner cannot remove themselves&quot;)
++&#9;}
++
++&#9;ev := f.events()
++&#9;if len(ev) != 3 {
++&#9;&#9;t.Fatalf(&quot;events = %+v, want the change, the refused list and the refused removal&quot;, ev)
++&#9;}
++&#9;if e := ev[0]; e.Operation != &quot;membership.change_role&quot; || e.Outcome != &quot;allow&quot; || e.Previous != &quot;reader&quot; || e.New != &quot;member&quot; || e.ResourceID != both.String() {
++&#9;&#9;t.Fatalf(&quot;change role event = %+v&quot;, e)
++&#9;}
++&#9;if e := ev[1]; e.Operation != &quot;membership.list&quot; || e.Outcome != &quot;deny&quot; || e.Reason != &quot;role_not_permitted&quot; ||
++&#9;&#9;e.Actor != reader.String() || e.Tenant != g.String() || e.ResourceType != &quot;tenant&quot; || e.ResourceID != g.String() ||
++&#9;&#9;e.Previous != &quot;&quot; || e.New != &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;list refusal event = %+v&quot;, e)
++&#9;}
++}</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/list.go#L44">gateway/internal/memberships/list.go:44</a><details><summary>Source changes · +204 −0</summary><pre>diff --git a/gateway/internal/memberships/list.go b/gateway/internal/memberships/list.go
+new file mode 100644
+index 0000000..033e19d
+--- /dev/null
++++ b/gateway/internal/memberships/list.go
+@@ -0,0 +1,204 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Source says where a role comes from.
++type Source string
++
++// The two provenances of a membership.
++const (
++&#9;// SourceManual is a membership row managed by owners and admins.
++&#9;SourceManual Source = &quot;manual&quot;
++&#9;// SourceSynced is an active membership derived from the identity provider
++&#9;// groups (issue #11).
++&#9;SourceSynced Source = &quot;synced&quot;
++)
++
++// MemberInfo is one member as listed to an owner or an admin.
++//
++// UserID is the opaque gateway account identifier (users.id), the one the other
++// routes take: it is not the OIDC subject and says nothing about the person.
++// Nothing else identifies the account: no subject, issuer, email, name or
++// expiry is read.
++type MemberInfo struct {
++&#9;UserID access.UserID
++&#9;// Role is the effective role: the strongest of the two below.
++&#9;Role access.Role
++&#9;// ManualRole is the role of the manual row, &quot;&quot; when there is none.
++&#9;ManualRole access.Role
++&#9;// SyncedRole is the role of the active synchronized row, &quot;&quot; when there is
++&#9;// none or it expired. Always &quot;&quot; without GroupSync.
++&#9;SyncedRole access.Role
++&#9;// Current is true for the account that made the request.
++&#9;Current bool
++}
++
++// Sources lists where the role comes from: manual first, then synced.
++func (m MemberInfo) Sources() []Source {
++&#9;var out []Source
++&#9;if m.ManualRole != &quot;&quot; {
++&#9;&#9;out = append(out, SourceManual)
++&#9;}
++&#9;if m.SyncedRole != &quot;&quot; {
++&#9;&#9;out = append(out, SourceSynced)
++&#9;}
++&#9;return out
++}
++
++// List returns the members of a group to an owner or an admin (access.Decide,
++// membership.list), strongest effective role first, then by account id.
++//
++// It is a consistent read: one read-only REPEATABLE READ transaction, no row
++// lock (a listing must not queue behind, or hold up, membership changes). The
++// answer to a refusal is the same for a tenant that does not exist, a tenant of
++// which the caller is not a member, a personal tenant, an archived group and a
++// caller whose effective role is member or reader: an access.Decide refusal
++// (DeniedError, ErrForbidden). Refusals of an existing tenant are traced by the
++// journal like those of the mutations; a successful read is not.
++func (s *Service) List(ctx context.Context, actor access.UserID, t tenant.ID) ([]MemberInfo, error) {
++&#9;if !s.groups {
++&#9;&#9;return nil, &amp;DeniedError{Reason: ReasonGroupsDisabled}
++&#9;}
++&#9;o := op{action: access.ActionMembershipList, actor: actor, tenant: t}
++&#9;if s.journal != nil {
++&#9;&#9;o.corr = correlationFor(ctx)
++&#9;}
++&#9;var err error
++&#9;for attempt := 0; attempt &lt; maxAttempts; attempt++ {
++&#9;&#9;var out []MemberInfo
++&#9;&#9;if out, err = s.listOnce(ctx, o); !errors.Is(err, errRetry) {
++&#9;&#9;&#9;return out, err
++&#9;&#9;}
++&#9;&#9;if ctx.Err() != nil {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;}
++&#9;return nil, unavailable(err)
++}
++
++func (s *Service) listOnce(ctx context.Context, o op) ([]MemberInfo, error) {
++&#9;tx, err := s.db.BeginTx(ctx, &amp;sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
++&#9;if err != nil {
++&#9;&#9;return nil, classify(err)
++&#9;}
++&#9;defer func() { _ = tx.Rollback() }()
++
++&#9;var refused *JournalEntry
++&#9;out, err := s.listIn(ctx, tx, o, &amp;refused)
++&#9;if err != nil {
++&#9;&#9;if refused != nil {
++&#9;&#9;&#9;_ = tx.Rollback()
++&#9;&#9;&#9;s.recordDenied(ctx, *refused)
++&#9;&#9;}
++&#9;&#9;return nil, classify(err)
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;return nil, classify(err)
++&#9;}
++&#9;return out, nil
++}
++
++func (s *Service) listIn(ctx context.Context, tx *sql.Tx, o op, refused **JournalEntry) ([]MemberInfo, error) {
++&#9;rec, found, err := readTenant(ctx, tx, o.tenant, false)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;if !found {
++&#9;&#9;return nil, &amp;DeniedError{Reason: access.ReasonNotMember}
++&#9;}
++&#9;archived, err := s.archive.Archived(ctx, tx, o.tenant)
++&#9;if err != nil {
++&#9;&#9;return nil, unavailable(err)
++&#9;}
++&#9;rec.Archived = archived
++
++&#9;var f facts
++&#9;if f.actorHeld, err = s.loadStanding(ctx, tx, o.tenant, o.actor, false); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;if f.actorHeld.effective != &quot;&quot; {
++&#9;&#9;f.actor = &amp;access.Membership{TenantID: o.tenant, UserID: o.actor, Role: f.actorHeld.effective}
++&#9;}
++&#9;d := access.Decide(access.Request{
++&#9;&#9;Actor:           o.actor,
++&#9;&#9;Action:          o.action,
++&#9;&#9;Tenant:          rec,
++&#9;&#9;RequestedTenant: o.tenant,
++&#9;&#9;Membership:      f.actor,
++&#9;})
++&#9;if !d.Allowed {
++&#9;&#9;if d.Reason == access.ReasonKagentUnavailable {
++&#9;&#9;&#9;return nil, unavailable(errors.New(&quot;memberships: unexpected kagent dependency&quot;))
++&#9;&#9;}
++&#9;&#9;s.noteRefusal(refused, o, f, d.Reason)
++&#9;&#9;return nil, &amp;DeniedError{Reason: d.Reason}
++&#9;}
++&#9;return s.readMembers(ctx, tx, o)
++}
++
++// The two queries select nothing but the account id and the roles. The order is
++// the strongest effective role, then the account id: stable between calls.
++const (
++&#9;listManualSQL = `
++SELECT user_id::text, role, role, NULL::text
++  FROM memberships
++ WHERE tenant_id = $1::uuid
++ ORDER BY CASE role WHEN &#x27;owner&#x27; THEN 4 WHEN &#x27;admin&#x27; THEN 3 WHEN &#x27;member&#x27; THEN 2 ELSE 1 END DESC, user_id::text`
++
++&#9;listEffectiveSQL = `
++SELECT e.user_id::text, e.role, m.role, s.role
++  FROM effective_memberships e
++  LEFT JOIN memberships m
++         ON m.tenant_id = e.tenant_id AND m.user_id = e.user_id
++  LEFT JOIN synced_memberships s
++         ON s.tenant_id = e.tenant_id AND s.user_id = e.user_id
++        AND s.role IN (&#x27;admin&#x27;, &#x27;member&#x27;, &#x27;reader&#x27;) AND s.expires_at &gt; statement_timestamp()
++ WHERE e.tenant_id = $1::uuid
++ ORDER BY CASE e.role WHEN &#x27;owner&#x27; THEN 4 WHEN &#x27;admin&#x27; THEN 3 WHEN &#x27;member&#x27; THEN 2 ELSE 1 END DESC, e.user_id::text`
++)
++
++func (s *Service) readMembers(ctx context.Context, tx *sql.Tx, o op) ([]MemberInfo, error) {
++&#9;q := listManualSQL
++&#9;if s.groupSync {
++&#9;&#9;q = listEffectiveSQL
++&#9;}
++&#9;rows, err := tx.QueryContext(ctx, q, o.tenant.String())
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;defer rows.Close()
++&#9;out := []MemberInfo{}
++&#9;for rows.Next() {
++&#9;&#9;var id, role string
++&#9;&#9;var manual, synced sql.NullString
++&#9;&#9;if err := rows.Scan(&amp;id, &amp;role, &amp;manual, &amp;synced); err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;&#9;u, err := access.ParseUserID(id)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;&#9;m := MemberInfo{UserID: u, Role: knownRole(access.Role(role)), Current: u == o.actor}
++&#9;&#9;if manual.Valid {
++&#9;&#9;&#9;m.ManualRole = knownRole(access.Role(manual.String))
++&#9;&#9;}
++&#9;&#9;if synced.Valid {
++&#9;&#9;&#9;m.SyncedRole = knownRole(access.Role(synced.String))
++&#9;&#9;}
++&#9;&#9;if m.Role == &quot;&quot; || (manual.Valid &amp;&amp; m.ManualRole == &quot;&quot;) || (synced.Valid &amp;&amp; m.SyncedRole == &quot;&quot;) {
++&#9;&#9;&#9;return nil, errors.New(&quot;memberships: unknown role in a membership row&quot;)
++&#9;&#9;}
++&#9;&#9;out = append(out, m)
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;return out, nil
++}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/list_test.go#L19">gateway/internal/memberships/list_test.go:19</a><details><summary>Source changes · +534 −0</summary><pre>diff --git a/gateway/internal/memberships/list_test.go b/gateway/internal/memberships/list_test.go
+new file mode 100644
+index 0000000..98d9b5f
+--- /dev/null
++++ b/gateway/internal/memberships/list_test.go
+@@ -0,0 +1,534 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++func byUser(ms []MemberInfo) map[access.UserID]MemberInfo {
++&#9;out := make(map[access.UserID]MemberInfo, len(ms))
++&#9;for _, m := range ms {
++&#9;&#9;out[m.UserID] = m
++&#9;}
++&#9;return out
++}
++
++func TestListShowsRolesProvenanceAndTheCurrentAccount(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;admin, _ := f.user()
++&#9;manualOnly, _ := f.user()
++&#9;syncedOnly, _ := f.user()
++&#9;both, _ := f.user()
++&#9;expiredOnly, _ := f.user()
++&#9;manualExpired, _ := f.user()
++&#9;outsider, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;f.member(g, manualOnly, access.RoleMember)
++&#9;f.synced(g, syncedOnly, access.RoleAdmin, live)
++&#9;f.member(g, both, access.RoleReader)
++&#9;f.synced(g, both, access.RoleAdmin, live)
++&#9;f.synced(g, expiredOnly, access.RoleReader, -time.Minute)
++&#9;f.member(g, manualExpired, access.RoleMember)
++&#9;f.synced(g, manualExpired, access.RoleAdmin, -time.Minute)
++&#9;// Another group and the personal tenants must not leak into this list.
++&#9;other := f.group(outsider)
++&#9;f.member(other, syncedOnly, access.RoleReader)
++
++&#9;for _, actor := range []access.UserID{owner, admin, syncedOnly} {
++&#9;&#9;got, err := svc.List(ctx, actor, g)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;List as %s: %v&quot;, actor, err)
++&#9;&#9;}
++&#9;&#9;if len(got) != 6 {
++&#9;&#9;&#9;t.Fatalf(&quot;members = %d, want 6 (the expired-only account is not a member): %+v&quot;, len(got), got)
++&#9;&#9;}
++&#9;&#9;m := byUser(got)
++&#9;&#9;want := map[access.UserID]struct{ role, manual, synced access.Role }{
++&#9;&#9;&#9;owner:         {access.RoleOwner, access.RoleOwner, &quot;&quot;},
++&#9;&#9;&#9;admin:         {access.RoleAdmin, access.RoleAdmin, &quot;&quot;},
++&#9;&#9;&#9;manualOnly:    {access.RoleMember, access.RoleMember, &quot;&quot;},
++&#9;&#9;&#9;syncedOnly:    {access.RoleAdmin, &quot;&quot;, access.RoleAdmin},
++&#9;&#9;&#9;both:          {access.RoleAdmin, access.RoleReader, access.RoleAdmin},
++&#9;&#9;&#9;manualExpired: {access.RoleMember, access.RoleMember, &quot;&quot;},
++&#9;&#9;}
++&#9;&#9;for u, w := range want {
++&#9;&#9;&#9;x, ok := m[u]
++&#9;&#9;&#9;if !ok {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;%s is missing&quot;, u)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if x.Role != w.role || x.ManualRole != w.manual || x.SyncedRole != w.synced {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;%s = %+v, want %+v&quot;, u, x, w)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if x.Current != (u == actor) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;Current of %s = %v for actor %s&quot;, u, x.Current, actor)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if x := m[both]; len(x.Sources()) != 2 || x.Sources()[0] != SourceManual || x.Sources()[1] != SourceSynced {
++&#9;&#9;&#9;t.Fatalf(&quot;sources of a member with both rows = %v&quot;, x.Sources())
++&#9;&#9;}
++&#9;&#9;if x := m[syncedOnly]; len(x.Sources()) != 1 || x.Sources()[0] != SourceSynced {
++&#9;&#9;&#9;t.Fatalf(&quot;sources of a synchronized-only member = %v&quot;, x.Sources())
++&#9;&#9;}
++&#9;&#9;if x := m[manualExpired]; len(x.Sources()) != 1 || x.Sources()[0] != SourceManual {
++&#9;&#9;&#9;t.Fatalf(&quot;an expired synchronized row is not a source: %v&quot;, x.Sources())
++&#9;&#9;}
++&#9;&#9;// Deterministic order: strongest effective role first, then account id.
++&#9;&#9;if !sort.SliceIsSorted(got, func(i, j int) bool {
++&#9;&#9;&#9;if ri, rj := rank(got[i].Role), rank(got[j].Role); ri != rj {
++&#9;&#9;&#9;&#9;return ri &gt; rj
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return got[i].UserID.String() &lt; got[j].UserID.String()
++&#9;&#9;}) {
++&#9;&#9;&#9;t.Fatalf(&quot;members are not ordered by role then id: %+v&quot;, got)
++&#9;&#9;}
++&#9;}
++}
++
++func rank(r access.Role) int {
++&#9;switch r {
++&#9;case access.RoleOwner:
++&#9;&#9;return 4
++&#9;case access.RoleAdmin:
++&#9;&#9;return 3
++&#9;case access.RoleMember:
++&#9;&#9;return 2
++&#9;}
++&#9;return 1
++}
++
++func TestListIsReservedToEffectiveOwnersAndAdmins(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++&#9;admin, _ := f.user()
++&#9;member, _ := f.user()
++&#9;reader, _ := f.user()
++&#9;syncedReader, _ := f.user()
++&#9;syncedAdmin, _ := f.user()
++&#9;expiredAdmin, _ := f.user()
++&#9;outsider, personal := f.user()
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;f.member(g, member, access.RoleMember)
++&#9;f.member(g, reader, access.RoleReader)
++&#9;f.synced(g, syncedReader, access.RoleReader, live)
++&#9;f.synced(g, syncedAdmin, access.RoleAdmin, live)
++&#9;f.synced(g, expiredAdmin, access.RoleAdmin, -time.Minute)
++&#9;archived := f.group(owner)
++&#9;f.archive(archived)
++&#9;missing := mustTenant(t, newUUID())
++
++&#9;for _, c := range []struct {
++&#9;&#9;name   string
++&#9;&#9;actor  access.UserID
++&#9;&#9;tenant tenant.ID
++&#9;&#9;want   access.Reason // &quot;&quot; means allowed
++&#9;}{
++&#9;&#9;{&quot;owner&quot;, owner, g, &quot;&quot;},
++&#9;&#9;{&quot;admin&quot;, admin, g, &quot;&quot;},
++&#9;&#9;{&quot;synchronized admin&quot;, syncedAdmin, g, &quot;&quot;},
++&#9;&#9;{&quot;member&quot;, member, g, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;reader&quot;, reader, g, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;synchronized reader&quot;, syncedReader, g, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;expired synchronized admin&quot;, expiredAdmin, g, access.ReasonNotMember},
++&#9;&#9;{&quot;non-member&quot;, outsider, g, access.ReasonNotMember},
++&#9;&#9;{&quot;unknown group&quot;, owner, missing, access.ReasonNotMember},
++&#9;&#9;{&quot;personal tenant, even by its owner&quot;, outsider, personal, access.ReasonPersonalUnsupported},
++&#9;&#9;{&quot;archived group, even by its owner&quot;, owner, archived, access.ReasonTenantArchived},
++&#9;} {
++&#9;&#9;t.Run(c.name, func(t *testing.T) {
++&#9;&#9;&#9;got, err := svc.List(ctx, c.actor, c.tenant)
++&#9;&#9;&#9;if c.want == &quot;&quot; {
++&#9;&#9;&#9;&#9;if err != nil || len(got) == 0 {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;List = %v, %v&quot;, got, err)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if got != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;a refusal must not return members: %+v&quot;, got)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if !errors.Is(err, ErrForbidden) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;want ErrForbidden, got %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if r := reasonOf(t, err); r != c.want {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;reason = %q, want %q&quot;, r, c.want)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++// Without GroupSync, the list is the manual memberships only and works on the
++// schema of #10 alone: no migration 0011 is needed.
++func TestListWithoutGroupSyncIsManualOnly(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;t.Run(&quot;without migration 0011&quot;, func(t *testing.T) {
++&#9;&#9;svc, f := newService(t, active)
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;m, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.member(g, m, access.RoleReader)
++&#9;&#9;got, err := svc.List(ctx, owner, g)
++&#9;&#9;if err != nil || len(got) != 2 {
++&#9;&#9;&#9;t.Fatalf(&quot;List = %+v, %v&quot;, got, err)
++&#9;&#9;}
++&#9;&#9;x := byUser(got)[m]
++&#9;&#9;if x.Role != access.RoleReader || x.ManualRole != access.RoleReader || x.SyncedRole != &quot;&quot; || x.Current {
++&#9;&#9;&#9;t.Fatalf(&quot;member = %+v&quot;, x)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;synchronized rows are ignored when the option is off&quot;, func(t *testing.T) {
++&#9;&#9;db := testDBSync(t, 5)
++&#9;&#9;svc, err := NewService(db, active, provision.PolicyBoth)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;f := fixture{t: t, db: db}
++&#9;&#9;owner, _ := f.user()
++&#9;&#9;s, _ := f.user()
++&#9;&#9;g := f.group(owner)
++&#9;&#9;f.synced(g, s, access.RoleAdmin, live)
++&#9;&#9;got, err := svc.List(ctx, owner, g)
++&#9;&#9;if err != nil || len(got) != 1 || got[0].UserID != owner {
++&#9;&#9;&#9;t.Fatalf(&quot;List = %+v, %v&quot;, got, err)
++&#9;&#9;}
++&#9;&#9;if _, err := svc.List(ctx, s, g); reasonOf(t, err) != access.ReasonNotMember {
++&#9;&#9;&#9;t.Fatalf(&quot;a synchronized admin is no member without GroupSync: %v&quot;, err)
++&#9;&#9;}
++&#9;})
++}
++
++func TestListPersonalPolicyIsClosedBeforeTheDatabase(t *testing.T) {
++&#9;db := testDB(t, 1)
++&#9;svc, err := NewService(db, FailClosedArchive, provision.PolicyPersonal)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;db.Close()
++&#9;if _, err := svc.List(context.Background(), mustUser(t, newUUID()), mustTenant(t, newUUID())); reasonOf(t, err) != ReasonGroupsDisabled {
++&#9;&#9;t.Fatalf(&quot;the personal policy refuses before any database access: %v&quot;, err)
++&#9;}
++}
++
++// A list is a consistent read without row lock: it neither waits for a
++// membership change in progress nor holds one up.
++func TestListDoesNotWaitForTheTenantLock(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++
++&#9;tx, err := f.db.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;if _, _, err := lockTenant(context.Background(), tx, g); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++&#9;defer cancel()
++&#9;got, err := svc.List(ctx, owner, g)
++&#9;if err != nil || len(got) != 1 {
++&#9;&#9;t.Fatalf(&quot;List while a membership change holds the tenant lock = %+v, %v&quot;, got, err)
++&#9;}
++}
++
++func TestListFailsClosed(t *testing.T) {
++&#9;svc, f := newService(t, ArchiveGuardFunc(func(context.Context, DBTX, tenant.ID) (bool, error) {
++&#9;&#9;return false, errors.New(&quot;archive state unknown&quot;)
++&#9;}))
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++&#9;got, err := svc.List(context.Background(), owner, g)
++&#9;if !errors.Is(err, ErrUnavailable) || got != nil {
++&#9;&#9;t.Fatalf(&quot;an unknown archive state is ErrUnavailable with no data: %v %v&quot;, got, err)
++&#9;}
++&#9;if strings.Contains(err.Error(), &quot;archive state unknown&quot;) {
++&#9;&#9;t.Fatal(&quot;the cause must not be part of the message&quot;)
++&#9;}
++}
++
++// Refusals of the access core are traced like the mutations; a successful read
++// is not a mutation and writes nothing to the journal.
++func TestListJournalTracesRefusalsOnly(t *testing.T) {
++&#9;j := &amp;fakeJournal{}
++&#9;svc, f := newSyncService(t, WithJournal(j))
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;reader, _ := f.user()
++&#9;outsider, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, reader, access.RoleReader)
++
++&#9;if _, err := svc.List(ctx, owner, g); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if a, d := j.counts(); a != 0 || d != 0 {
++&#9;&#9;t.Fatalf(&quot;a successful list is not journaled: %d allowed, %d denied&quot;, a, d)
++&#9;}
++&#9;if _, err := svc.List(ctx, reader, g); reasonOf(t, err) != access.ReasonRoleNotPermitted {
++&#9;&#9;t.Fatalf(&quot;reader: %v&quot;, err)
++&#9;}
++&#9;if _, err := svc.List(ctx, outsider, g); reasonOf(t, err) != access.ReasonNotMember {
++&#9;&#9;t.Fatalf(&quot;outsider: %v&quot;, err)
++&#9;}
++&#9;if _, err := svc.List(ctx, owner, mustTenant(t, newUUID())); err == nil {
++&#9;&#9;t.Fatal(&quot;unknown tenant&quot;)
++&#9;}
++&#9;if len(j.denied) != 2 {
++&#9;&#9;t.Fatalf(&quot;denied entries = %+v: refusals by an existing tenant, none for an unknown tenant&quot;, j.denied)
++&#9;}
++&#9;for i, want := range []struct {
++&#9;&#9;actor  access.UserID
++&#9;&#9;reason access.Reason
++&#9;}{{reader, access.ReasonRoleNotPermitted}, {outsider, access.ReasonNotMember}} {
++&#9;&#9;e := j.denied[i]
++&#9;&#9;if e.Actor != want.actor || e.Tenant != g || e.Action != access.ActionMembershipList || e.Reason != want.reason ||
++&#9;&#9;&#9;e.Target.String() != &quot;&quot; || e.PreviousRole != &quot;&quot; || e.NewRole != &quot;&quot; || !correlationShape.MatchString(e.Correlation) {
++&#9;&#9;&#9;t.Fatalf(&quot;entry %d = %+v&quot;, i, e)
++&#9;&#9;}
++&#9;}
++}
++
++// ---- HTTP --------------------------------------------------------------
++
++func newSyncAPI(t *testing.T, auth Authenticator) (api, fixture) {
++&#9;t.Helper()
++&#9;svc, f := newSyncService(t)
++&#9;h, err := NewHandler(svc, auth, nil)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return api{t: t, h: h}, f
++}
++
++type listBody struct {
++&#9;TenantID string `json:&quot;tenant_id&quot;`
++&#9;Members  []struct {
++&#9;&#9;UserID     string   `json:&quot;user_id&quot;`
++&#9;&#9;Role       string   `json:&quot;role&quot;`
++&#9;&#9;ManualRole *string  `json:&quot;manual_role&quot;`
++&#9;&#9;SyncedRole *string  `json:&quot;synced_role&quot;`
++&#9;&#9;Sources    []string `json:&quot;sources&quot;`
++&#9;&#9;Current    bool     `json:&quot;current&quot;`
++&#9;} `json:&quot;members&quot;`
++}
++
++func TestListHTTP(t *testing.T) {
++&#9;var current access.UserID
++&#9;a, f := newSyncAPI(t, authFunc(func(*http.Request) (access.UserID, error) { return current, nil }))
++&#9;owner, _ := f.user()
++&#9;syncedOnly, _ := f.user()
++&#9;both, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.synced(g, syncedOnly, access.RoleMember, live)
++&#9;f.member(g, both, access.RoleReader)
++&#9;f.synced(g, both, access.RoleAdmin, live)
++&#9;current = owner
++&#9;path := &quot;/v1/tenants/&quot; + g.String() + &quot;/members&quot;
++
++&#9;res := a.do(&quot;GET&quot;, path, &quot;&quot;)
++&#9;if res.status != 200 || res.header.Get(&quot;Content-Type&quot;) != &quot;application/json&quot; || res.header.Get(&quot;Cache-Control&quot;) != &quot;no-store&quot; {
++&#9;&#9;t.Fatalf(&quot;list: %d %v %s&quot;, res.status, res.header, res.body)
++&#9;}
++&#9;dec := json.NewDecoder(strings.NewReader(res.body))
++&#9;dec.DisallowUnknownFields()
++&#9;var body listBody
++&#9;if err := dec.Decode(&amp;body); err != nil {
++&#9;&#9;t.Fatalf(&quot;the body has fields outside the contract: %v\n%s&quot;, err, res.body)
++&#9;}
++&#9;if body.TenantID != g.String() || len(body.Members) != 3 {
++&#9;&#9;t.Fatalf(&quot;body = %+v&quot;, body)
++&#9;}
++&#9;for _, m := range body.Members {
++&#9;&#9;switch m.UserID {
++&#9;&#9;case owner.String():
++&#9;&#9;&#9;if m.Role != &quot;owner&quot; || m.ManualRole == nil || *m.ManualRole != &quot;owner&quot; || m.SyncedRole != nil || !m.Current ||
++&#9;&#9;&#9;&#9;len(m.Sources) != 1 || m.Sources[0] != &quot;manual&quot; {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;owner = %+v&quot;, m)
++&#9;&#9;&#9;}
++&#9;&#9;case syncedOnly.String():
++&#9;&#9;&#9;if m.Role != &quot;member&quot; || m.ManualRole != nil || m.SyncedRole == nil || *m.SyncedRole != &quot;member&quot; || m.Current ||
++&#9;&#9;&#9;&#9;len(m.Sources) != 1 || m.Sources[0] != &quot;synced&quot; {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;synced = %+v&quot;, m)
++&#9;&#9;&#9;}
++&#9;&#9;case both.String():
++&#9;&#9;&#9;if m.Role != &quot;admin&quot; || *m.ManualRole != &quot;reader&quot; || *m.SyncedRole != &quot;admin&quot; || m.Current ||
++&#9;&#9;&#9;&#9;len(m.Sources) != 2 || m.Sources[0] != &quot;manual&quot; || m.Sources[1] != &quot;synced&quot; {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;both = %+v&quot;, m)
++&#9;&#9;&#9;}
++&#9;&#9;default:
++&#9;&#9;&#9;t.Fatalf(&quot;unexpected account %s&quot;, m.UserID)
++&#9;&#9;}
++&#9;}
++&#9;// The explicit nulls are part of the shape, and nothing identifies an
++&#9;// account but its opaque gateway id.
++&#9;if !strings.Contains(res.body, `&quot;synced_role&quot;:null`) || !strings.Contains(res.body, `&quot;manual_role&quot;:null`) {
++&#9;&#9;t.Fatalf(&quot;absent provenance is an explicit null: %s&quot;, res.body)
++&#9;}
++&#9;for _, leak := range []string{testIssuer, &quot;sub-&quot;, &quot;@&quot;, &quot;email&quot;, &quot;subject&quot;, &quot;issuer&quot;, &quot;expires&quot;, &quot;secret&quot;, &quot;token&quot;} {
++&#9;&#9;if strings.Contains(strings.ToLower(res.body), leak) {
++&#9;&#9;&#9;t.Fatalf(&quot;the list leaks %q: %s&quot;, leak, res.body)
++&#9;&#9;}
++&#9;}
++}
++
++func TestListHTTPRefusalsAreIndistinguishable(t *testing.T) {
++&#9;var current access.UserID
++&#9;a, f := newSyncAPI(t, authFunc(func(*http.Request) (access.UserID, error) { return current, nil }))
++&#9;owner, _ := f.user()
++&#9;reader, _ := f.user()
++&#9;outsider, personal := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, reader, access.RoleReader)
++&#9;archived := f.group(owner)
++&#9;f.archive(archived)
++
++&#9;strip := func(r result) string {
++&#9;&#9;var m map[string]any
++&#9;&#9;if err := json.Unmarshal([]byte(r.body), &amp;m); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;delete(m, &quot;request_id&quot;)
++&#9;&#9;b, _ := json.Marshal(m)
++&#9;&#9;return string(b)
++&#9;}
++&#9;list := func(u access.UserID, tid string) result {
++&#9;&#9;current = u
++&#9;&#9;return a.do(&quot;GET&quot;, &quot;/v1/tenants/&quot;+tid+&quot;/members&quot;, &quot;&quot;)
++&#9;}
++&#9;ref := list(outsider, g.String())
++&#9;if ref.status != 403 || ref.code(t) != &quot;forbidden&quot; {
++&#9;&#9;t.Fatalf(&quot;outsider: %d %s&quot;, ref.status, ref.body)
++&#9;}
++&#9;for name, res := range map[string]result{
++&#9;&#9;&quot;reader&quot;:           list(reader, g.String()),
++&#9;&#9;&quot;unknown group&quot;:    list(owner, newUUID()),
++&#9;&#9;&quot;personal tenant&quot;:  list(outsider, personal.String()),
++&#9;&#9;&quot;archived group&quot;:   list(owner, archived.String()),
++&#9;&#9;&quot;other&#x27;s personal&quot;: list(owner, personal.String()),
++&#9;&#9;&quot;another outsider&quot;: list(reader, archived.String()),
++&#9;} {
++&#9;&#9;if res.status != 403 || strip(res) != strip(ref) {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: %d %s, want the same refusal as %s&quot;, name, res.status, res.body, ref.body)
++&#9;&#9;}
++&#9;}
++}
++
++func TestListHTTPEdges(t *testing.T) {
++&#9;var current *access.UserID
++&#9;a, f := newSyncAPI(t, authFunc(func(*http.Request) (access.UserID, error) {
++&#9;&#9;if current == nil {
++&#9;&#9;&#9;return access.UserID{}, ErrUnauthenticated
++&#9;&#9;}
++&#9;&#9;return *current, nil
++&#9;}))
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++&#9;path := &quot;/v1/tenants/&quot; + g.String() + &quot;/members&quot;
++
++&#9;if res := a.do(&quot;GET&quot;, path, &quot;&quot;); res.status != 401 || res.code(t) != &quot;unauthenticated&quot; {
++&#9;&#9;t.Fatalf(&quot;no session: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;current = &amp;owner
++&#9;if res := a.do(&quot;GET&quot;, &quot;/v1/tenants/not-a-uuid/members&quot;, &quot;&quot;); res.status != 400 || res.code(t) != &quot;invalid_tenant&quot; {
++&#9;&#9;t.Fatalf(&quot;bad tenant: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;// An account in the query string is not an actor and not a filter.
++&#9;if res := a.do(&quot;GET&quot;, path+&quot;?user_id=&quot;+owner.String()+&quot;&amp;tenant_id=&quot;+newUUID(), &quot;&quot;, &quot;X-User&quot;, newUUID()); res.status != 200 {
++&#9;&#9;t.Fatalf(&quot;query and headers are ignored: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;res := a.do(&quot;PUT&quot;, path, &quot;&quot;)
++&#9;if res.status != 405 || res.code(t) != &quot;method_not_allowed&quot; {
++&#9;&#9;t.Fatalf(&quot;method: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;for _, m := range []string{&quot;GET&quot;, &quot;POST&quot;} {
++&#9;&#9;if !strings.Contains(res.header.Get(&quot;Allow&quot;), m) {
++&#9;&#9;&#9;t.Fatalf(&quot;Allow = %q, want %s&quot;, res.header.Get(&quot;Allow&quot;), m)
++&#9;&#9;}
++&#9;}
++}
++
++func TestHandlerMapsSynchronizedMembershipTo409(t *testing.T) {
++&#9;var current access.UserID
++&#9;a, f := newSyncAPI(t, authFunc(func(*http.Request) (access.UserID, error) { return current, nil }))
++&#9;owner, _ := f.user()
++&#9;target, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.synced(g, target, access.RoleMember, live)
++&#9;current = owner
++
++&#9;res := a.do(&quot;PATCH&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/members/&quot;+target.String(), `{&quot;role&quot;:&quot;reader&quot;}`)
++&#9;if res.status != 409 || res.code(t) != &quot;synced_membership&quot; {
++&#9;&#9;t.Fatalf(&quot;change role: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if res = a.do(&quot;DELETE&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/members/&quot;+target.String(), &quot;&quot;); res.status != 409 || res.code(t) != &quot;synced_membership&quot; {
++&#9;&#9;t.Fatalf(&quot;remove: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if res = a.do(&quot;POST&quot;, &quot;/v1/tenants/&quot;+g.String()+&quot;/ownership-transfer&quot;, `{&quot;user_id&quot;:&quot;`+target.String()+`&quot;}`); res.status != 409 || res.code(t) != &quot;synced_membership&quot; {
++&#9;&#9;t.Fatalf(&quot;transfer: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if f.syncedRole(g, target) != access.RoleMember || f.roleOf(g, target) != &quot;&quot; {
++&#9;&#9;t.Fatal(&quot;nothing may change&quot;)
++&#9;}
++}
++
++// ---- Mounting ----------------------------------------------------------
++
++func TestNewPostgresHandlerGroupSyncNeedsMigration0011(t *testing.T) {
++&#9;// 0011 missing: a mount asked to honour synchronized memberships must not
++&#9;// start and silently ignore them.
++&#9;db := testDB(t, 2)
++&#9;if _, err := NewPostgresHandler(Config{DB: db, Sessions: sessions{}, Policy: provision.PolicyBoth, GroupSync: true}); err == nil {
++&#9;&#9;t.Fatal(&quot;GroupSync without migration 0011 must be refused&quot;)
++&#9;}
++&#9;if _, err := NewPostgresHandler(Config{DB: db, Sessions: sessions{}, Policy: provision.PolicyBoth}); err != nil {
++&#9;&#9;t.Fatalf(&quot;without GroupSync the schema of #10 is enough: %v&quot;, err)
++&#9;}
++&#9;db = testDBSync(t, 2)
++&#9;if _, err := NewPostgresHandler(Config{DB: db, Sessions: sessions{}, Policy: provision.PolicyBoth, GroupSync: true}); err != nil {
++&#9;&#9;t.Fatalf(&quot;GroupSync with migration 0011: %v&quot;, err)
++&#9;}
++}
++
++func TestPostgresHandlerGroupSyncFromTheSessionIdentity(t *testing.T) {
++&#9;db := testDBSync(t, 10)
++&#9;f := fixture{t: t, db: db}
++&#9;var cur httpapi.Identity
++&#9;h, err := NewPostgresHandler(Config{DB: db, Sessions: sessionAs{current: &amp;cur}, Policy: provision.PolicyBoth, GroupSync: true})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;a := api{t: t, h: h}
++&#9;owner, _ := f.user()
++&#9;syncedAdmin, _ := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.realGroup(owner)
++&#9;f.synced(g, syncedAdmin, access.RoleAdmin, live)
++&#9;base := &quot;/v1/tenants/&quot; + g.String()
++
++&#9;cur = identityOf(syncedAdmin)
++&#9;if res := a.do(&quot;GET&quot;, base+&quot;/members&quot;, &quot;&quot;); res.status != 200 || !strings.Contains(res.body, syncedAdmin.String()) {
++&#9;&#9;t.Fatalf(&quot;the session of a synchronized admin lists the group: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;if res := a.do(&quot;POST&quot;, base+&quot;/members&quot;, `{&quot;user_id&quot;:&quot;`+cand.String()+`&quot;,&quot;role&quot;:&quot;member&quot;}`); res.status != 201 {
++&#9;&#9;t.Fatalf(&quot;a synchronized admin adds a member: %d %s&quot;, res.status, res.body)
++&#9;}
++&#9;cur = identityOf(cand)
++&#9;if res := a.do(&quot;GET&quot;, base+&quot;/members&quot;, &quot;&quot;); res.status != 403 {
++&#9;&#9;t.Fatalf(&quot;a member cannot list: %d %s&quot;, res.status, res.body)
++&#9;}
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/postgres.go#L64">gateway/internal/memberships/postgres.go:64</a><details><summary>Source changes · +18 −0</summary><pre>diff --git a/gateway/internal/memberships/postgres.go b/gateway/internal/memberships/postgres.go
+index 3716da8..95bb952 100644
+--- a/gateway/internal/memberships/postgres.go
++++ b/gateway/internal/memberships/postgres.go
+@@ -37,6 +37,16 @@ type Config struct {
+ &#9;// INSERT granted) or the constructor fails: a mount that was asked to
+ &#9;// trace never starts without being able to.
+ &#9;Journal Journal
++&#9;// GroupSync honours the synchronized memberships of migration 0011 (issue
++&#9;// #11). False (the default) is the behaviour of issue #10: only the manual
++&#9;// memberships exist and migration 0011 is not needed. True: the effective
++&#9;// roles (strongest of manual and active synchronized) decide what an actor
++&#9;// may do and see, and an active synchronized membership is protected from
++&#9;// any manual change, removal, transfer and elevation (ErrSyncedMembership).
++&#9;// The constructor then fails unless migration 0011 is applied and readable
++&#9;// on DB. Serializing the reconciliation of the grants with these
++&#9;// operations is the job of the tenant row lock, which both sides take.
++&#9;GroupSync bool
+ }
+
+ // journalReadyTimeout bounds the readiness check of an enabled journal.
+@@ -67,6 +77,14 @@ func NewPostgresHandler(cfg Config) (http.Handler, error) {
+ &#9;&#9;}
+ &#9;&#9;opts = append(opts, WithJournal(cfg.Journal))
+ &#9;}
++&#9;if cfg.GroupSync {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), journalReadyTimeout)
++&#9;&#9;defer cancel()
++&#9;&#9;if err := CheckGroupSync(ctx, cfg.DB); err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;&#9;opts = append(opts, WithGroupSync())
++&#9;}
+ &#9;svc, err := NewService(cfg.DB, PostgresArchiveGuard(), cfg.Policy, opts...)
+ &#9;if err != nil {
+ &#9;&#9;return nil, err</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/service.go#L71">gateway/internal/memberships/service.go:71</a><details><summary>Source changes · +44 −24</summary><pre>diff --git a/gateway/internal/memberships/service.go b/gateway/internal/memberships/service.go
+index c3de34e..05bda5a 100644
+--- a/gateway/internal/memberships/service.go
++++ b/gateway/internal/memberships/service.go
+@@ -54,6 +54,9 @@ type Service struct {
+ &#9;archive ArchiveGuard
+ &#9;groups  bool    // the account policy exposes groups
+ &#9;journal Journal // optional trace of the mutations (WithJournal); nil when off
++&#9;// groupSync: the roles that count are the effective ones of migration 0011
++&#9;// and active synchronized memberships are protected (WithGroupSync).
++&#9;groupSync bool
+ }
+
+ // NewService returns a Service. The archive guard is mandatory: with nil the
+@@ -111,7 +114,7 @@ func (s *Service) Add(ctx context.Context, actor access.UserID, t tenant.ID, tar
+ func (s *Service) ChangeRole(ctx context.Context, actor access.UserID, t tenant.ID, target access.UserID, role access.Role) (Member, error) {
+ &#9;err := s.execute(ctx, op{action: access.ActionMembershipChangeRole, actor: actor, tenant: t, target: &amp;target, newRole: role},
+ &#9;&#9;func(ctx context.Context, tx *sql.Tx, f facts) error {
+-&#9;&#9;&#9;return setRole(ctx, tx, t, target, f.target.Role, role)
++&#9;&#9;&#9;return setRole(ctx, tx, t, target, f.targetHeld.manual, role)
+ &#9;&#9;})
+ &#9;if err != nil {
+ &#9;&#9;return Member{}, err
+@@ -145,7 +148,7 @@ func (s *Service) TransferOwnership(ctx context.Context, actor access.UserID, t
+ &#9;&#9;func(ctx context.Context, tx *sql.Tx, f facts) error {
+ &#9;&#9;&#9;// Promote first so that the last owner guard sees two owners when
+ &#9;&#9;&#9;// it checks the demotion of the actor.
+-&#9;&#9;&#9;if err := setRole(ctx, tx, t, target, f.target.Role, access.RoleOwner); err != nil {
++&#9;&#9;&#9;if err := setRole(ctx, tx, t, target, f.targetHeld.manual, access.RoleOwner); err != nil {
+ &#9;&#9;&#9;&#9;return err
+ &#9;&#9;&#9;}
+ &#9;&#9;&#9;return setRole(ctx, tx, t, actor, access.RoleOwner, access.RoleAdmin)
+@@ -162,10 +165,15 @@ type op struct {
+ &#9;corr    string // correlation id of the call, for the journal
+ }
+
+-// facts are the server-side records Decide ran on.
++// facts are the server-side records Decide ran on. actor and target carry the
++// effective role (the one that counts for access.Decide); actorHeld and
++// targetHeld keep where that role comes from. Without GroupSync both are the
++// manual row.
+ type facts struct {
+-&#9;actor  *access.Membership // nil when the actor is not a member
+-&#9;target *access.Target     // nil for Leave
++&#9;actor      *access.Membership // nil when the actor is not a member
++&#9;target     *access.Target     // nil for Leave
++&#9;actorHeld  standing
++&#9;targetHeld standing
+ }
+
+ var errRetry = errors.New(&quot;memberships: transaction conflict&quot;)
+@@ -237,9 +245,12 @@ func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.
+ &#9;rec.Archived = archived
+
+ &#9;var f facts
+-&#9;if f.actor, err = loadMembership(ctx, tx, o.tenant, o.actor); err != nil {
++&#9;if f.actorHeld, err = s.loadStanding(ctx, tx, o.tenant, o.actor, true); err != nil {
+ &#9;&#9;return err
+ &#9;}
++&#9;if f.actorHeld.effective != &quot;&quot; {
++&#9;&#9;f.actor = &amp;access.Membership{TenantID: o.tenant, UserID: o.actor, Role: f.actorHeld.effective}
++&#9;}
+ &#9;req := access.Request{
+ &#9;&#9;Actor:           o.actor,
+ &#9;&#9;Action:          o.action,
+@@ -251,14 +262,10 @@ func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.
+ &#9;&#9;// reach kagent.
+ &#9;}
+ &#9;if o.target != nil {
+-&#9;&#9;tm, err := loadMembership(ctx, tx, o.tenant, *o.target)
+-&#9;&#9;if err != nil {
++&#9;&#9;if f.targetHeld, err = s.loadStanding(ctx, tx, o.tenant, *o.target, true); err != nil {
+ &#9;&#9;&#9;return err
+ &#9;&#9;}
+-&#9;&#9;f.target = &amp;access.Target{TenantID: o.tenant, UserID: *o.target}
+-&#9;&#9;if tm != nil {
+-&#9;&#9;&#9;f.target.Role = tm.Role
+-&#9;&#9;}
++&#9;&#9;f.target = &amp;access.Target{TenantID: o.tenant, UserID: *o.target, Role: f.targetHeld.effective}
+ &#9;&#9;req.Target = f.target
+ &#9;}
+
+@@ -273,6 +280,9 @@ func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.
+ &#9;&#9;}
+ &#9;&#9;return &amp;DeniedError{Reason: d.Reason}
+ &#9;}
++&#9;if err := s.guardSynced(o, f); err != nil {
++&#9;&#9;return err
++&#9;}
+ &#9;if err := apply(ctx, tx, f); err != nil {
+ &#9;&#9;return err
+ &#9;}
+@@ -294,12 +304,20 @@ func (s *Service) noteRefusal(refused **JournalEntry, o op, f facts, reason acce
+
+ // lockTenant locks the tenant row and returns its stored record, without the
+ // archive flag. found is false when the tenant does not exist.
+-func lockTenant(ctx context.Context, tx *sql.Tx, id tenant.ID) (rec access.Tenant, found bool, err error) {
++func lockTenant(ctx context.Context, tx *sql.Tx, id tenant.ID) (access.Tenant, bool, error) {
++&#9;return readTenant(ctx, tx, id, true)
++}
++
++// readTenant reads the stored record of a tenant, without the archive flag,
++// and locks its row when lock is set (the read-only list does not).
++func readTenant(ctx context.Context, tx *sql.Tx, id tenant.ID, lock bool) (rec access.Tenant, found bool, err error) {
+ &#9;var kind string
+ &#9;var owner sql.NullString
+-&#9;err = tx.QueryRowContext(ctx,
+-&#9;&#9;`SELECT kind, personal_owner_user_id::text FROM tenants WHERE id = $1::uuid FOR NO KEY UPDATE`,
+-&#9;&#9;id.String()).Scan(&amp;kind, &amp;owner)
++&#9;q := `SELECT kind, personal_owner_user_id::text FROM tenants WHERE id = $1::uuid`
++&#9;if lock {
++&#9;&#9;q += ` FOR NO KEY UPDATE`
++&#9;}
++&#9;err = tx.QueryRowContext(ctx, q, id.String()).Scan(&amp;kind, &amp;owner)
+ &#9;switch {
+ &#9;case errors.Is(err, sql.ErrNoRows):
+ &#9;&#9;return access.Tenant{}, false, nil
+@@ -315,13 +333,15 @@ func lockTenant(ctx context.Context, tx *sql.Tx, id tenant.ID) (rec access.Tenan
+ &#9;return rec, true, nil
+ }
+
+-// loadMembership reads and locks one membership. It returns nil when the
+-// account is not a member.
+-func loadMembership(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID) (*access.Membership, error) {
++// loadMembership reads one manual membership row, and locks it when lock is
++// set. It returns nil when the account has none.
++func loadMembership(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID, lock bool) (*access.Membership, error) {
+ &#9;var role string
+-&#9;err := tx.QueryRowContext(ctx,
+-&#9;&#9;`SELECT role FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid FOR UPDATE`,
+-&#9;&#9;t.String(), u.String()).Scan(&amp;role)
++&#9;q := `SELECT role FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`
++&#9;if lock {
++&#9;&#9;q += ` FOR UPDATE`
++&#9;}
++&#9;err := tx.QueryRowContext(ctx, q, t.String(), u.String()).Scan(&amp;role)
+ &#9;switch {
+ &#9;case errors.Is(err, sql.ErrNoRows):
+ &#9;&#9;return nil, nil
+@@ -376,7 +396,7 @@ func guardOwnerLoss(ctx context.Context, tx *sql.Tx, t tenant.ID, role access.Ro
+ // which already refuses to remove an owner: the guard also holds if the
+ // permission matrix is relaxed or another caller reuses it.
+ func deleteMember(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID) error {
+-&#9;m, err := loadMembership(ctx, tx, t, u)
++&#9;m, err := loadMembership(ctx, tx, t, u, true)
+ &#9;if err != nil {
+ &#9;&#9;return err
+ &#9;}
+@@ -426,7 +446,7 @@ func classify(err error) error {
+ &#9;if err == nil {
+ &#9;&#9;return nil
+ &#9;}
+-&#9;for _, known := range []error{ErrForbidden, ErrNotFound, ErrOwnerMustTransfer, ErrLastOwner, ErrConflict, ErrUnavailable, errRetry} {
++&#9;for _, known := range []error{ErrForbidden, ErrNotFound, ErrOwnerMustTransfer, ErrLastOwner, ErrSyncedMembership, ErrConflict, ErrUnavailable, errRetry} {
+ &#9;&#9;if errors.Is(err, known) {
+ &#9;&#9;&#9;return err
+ &#9;&#9;}</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/sync.go#L44">gateway/internal/memberships/sync.go:44</a><details><summary>Source changes · +174 −0</summary><pre>diff --git a/gateway/internal/memberships/sync.go b/gateway/internal/memberships/sync.go
+new file mode 100644
+index 0000000..293020f
+--- /dev/null
++++ b/gateway/internal/memberships/sync.go
+@@ -0,0 +1,174 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Synchronized memberships (issue #11, migration 0011), behind GroupSync.
++//
++// Migration 0011 keeps synchronized rows in synced_memberships, next to the
++// manual rows of memberships, and exposes the strongest active role of an
++// account through the view effective_memberships (tenant_id, user_id, role).
++// With WithGroupSync the service uses them as follows.
++//
++//   - The role that counts is the effective one: access.Decide receives the
++//     effective role of the actor and of the target, so a synchronized admin
++//     acts as an admin and a peer admin cannot be demoted whatever its manual
++//     row says. Ownership is only ever manual (the view never returns a
++//     synchronized owner).
++//   - Manual operations only ever write the manual row. They never insert,
++//     update or delete a synchronized row.
++//   - An active synchronized membership is protected: no manual change,
++//     removal, departure, ownership transfer or elevation may go through it
++//     (ErrSyncedMembership). A distinct manual right of the same account stays
++//     manageable, within the limit that a manual change cannot raise the
++//     effective role of an account that is synchronized.
++//
++// &quot;Active&quot; is the definition of the view: expires_at &gt; statement_timestamp() (strict), on the
++// database clock of the transaction. An expired row protects nothing and is
++// not listed.
++//
++// Serialization with the reconciliation of the grants is the one of the tenant
++// row lock: the synchronized rows are read under the lock the service already
++// holds and are not locked again.
++
++// WithGroupSync makes the service honour synchronized memberships. It needs
++// migration 0011 (see CheckGroupSync). Without it the service looks at the
++// manual memberships only, exactly as in issue #10, and does not need the
++// migration.
++func WithGroupSync() ServiceOption {
++&#9;return func(s *Service) error {
++&#9;&#9;s.groupSync = true
++&#9;&#9;return nil
++&#9;}
++}
++
++// standing is what an account holds in one group: its manual role, its active
++// synchronized role and the effective one. Each is &quot;&quot; when it does not apply.
++type standing struct {
++&#9;manual, synced, effective access.Role
++}
++
++func roleRank(r access.Role) int {
++&#9;switch r {
++&#9;case access.RoleOwner:
++&#9;&#9;return 4
++&#9;case access.RoleAdmin:
++&#9;&#9;return 3
++&#9;case access.RoleMember:
++&#9;&#9;return 2
++&#9;case access.RoleReader:
++&#9;&#9;return 1
++&#9;}
++&#9;return 0
++}
++
++func stronger(a, b access.Role) access.Role {
++&#9;if roleRank(b) &gt; roleRank(a) {
++&#9;&#9;return b
++&#9;}
++&#9;return a
++}
++
++// loadStanding reads, in tx, what u holds in t, locking the manual row when
++// lock is set. Without GroupSync the effective role is the manual one.
++func (s *Service) loadStanding(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID, lock bool) (standing, error) {
++&#9;var st standing
++&#9;m, err := loadMembership(ctx, tx, t, u, lock)
++&#9;if err != nil {
++&#9;&#9;return standing{}, err
++&#9;}
++&#9;if m != nil {
++&#9;&#9;st.manual = m.Role
++&#9;}
++&#9;st.effective = st.manual
++&#9;if !s.groupSync {
++&#9;&#9;return st, nil
++&#9;}
++
++&#9;// Use a single statement_timestamp() for the grant and the view.
++&#9;// The tenant lock (or the list snapshot) already protects the manual row.
++&#9;var synced, effective sql.NullString
++&#9;err = tx.QueryRowContext(ctx, `
++SELECT (SELECT role FROM synced_memberships
++         WHERE tenant_id = $1::uuid AND user_id = $2::uuid
++           AND role IN (&#x27;admin&#x27;,&#x27;member&#x27;,&#x27;reader&#x27;) AND expires_at &gt; statement_timestamp()),
++       (SELECT role FROM effective_memberships
++         WHERE tenant_id = $1::uuid AND user_id = $2::uuid)`,
++&#9;&#9;t.String(), u.String()).Scan(&amp;synced, &amp;effective)
++&#9;if err != nil {
++&#9;&#9;return standing{}, err
++&#9;}
++&#9;st.synced = access.Role(synced.String)
++&#9;st.effective = access.Role(effective.String)
++&#9;// The view must agree with the rows it is built from. A disagreement (a
++&#9;// changed view, a stray role) fails closed rather than deciding on it.
++&#9;if want := stronger(st.manual, st.synced); st.effective != want {
++&#9;&#9;return standing{}, errors.New(&quot;memberships: effective_memberships disagrees with the membership rows&quot;)
++&#9;}
++&#9;return st, nil
++}
++
++// guardSynced runs after access.Decide allowed the operation and before it
++// writes. It refuses what would reach an active synchronized membership
++// through a manual operation.
++func (s *Service) guardSynced(o op, f facts) error {
++&#9;if !s.groupSync {
++&#9;&#9;return nil
++&#9;}
++&#9;switch o.action {
++&#9;case access.ActionMembershipChangeRole:
++&#9;&#9;t := f.targetHeld
++&#9;&#9;if t.synced == &quot;&quot; {
++&#9;&#9;&#9;return nil
++&#9;&#9;}
++&#9;&#9;// Only a distinct manual row can move, and not above what the account
++&#9;&#9;// already is: a manual change must not elevate a synchronized member.
++&#9;&#9;if t.manual == &quot;&quot; || roleRank(stronger(o.newRole, t.synced)) &gt; roleRank(t.effective) {
++&#9;&#9;&#9;return ErrSyncedMembership
++&#9;&#9;}
++&#9;case access.ActionMembershipRemove:
++&#9;&#9;if t := f.targetHeld; t.synced != &quot;&quot; &amp;&amp; t.manual == &quot;&quot; {
++&#9;&#9;&#9;return ErrSyncedMembership
++&#9;&#9;}
++&#9;case access.ActionMembershipLeave:
++&#9;&#9;if a := f.actorHeld; a.synced != &quot;&quot; &amp;&amp; a.manual == &quot;&quot; {
++&#9;&#9;&#9;return ErrSyncedMembership
++&#9;&#9;}
++&#9;case access.ActionOwnershipTransfer:
++&#9;&#9;// Ownership is manual: it cannot be handed to an account whose
++&#9;&#9;// membership is also synchronized.
++&#9;&#9;if f.targetHeld.synced != &quot;&quot; {
++&#9;&#9;&#9;return ErrSyncedMembership
++&#9;&#9;}
++&#9;}
++&#9;return nil
++}
++
++// groupSyncReadyQuery is true when the view and the table of migration 0011
++// exist in public and the current role may read them. has_table_privilege
++// raises for a missing relation, hence the guard.
++const groupSyncReadyQuery = `
++SELECT CASE WHEN to_regclass(&#x27;public.effective_memberships&#x27;) IS NULL
++              OR to_regclass(&#x27;public.synced_memberships&#x27;) IS NULL THEN false
++            ELSE has_table_privilege(current_user, &#x27;public.effective_memberships&#x27;, &#x27;SELECT&#x27;)
++             AND has_table_privilege(current_user, &#x27;public.synced_memberships&#x27;, &#x27;SELECT&#x27;) END`
++
++// CheckGroupSync reports whether migration 0011 is applied on db and readable
++// by its role. NewPostgresHandler calls it when Config.GroupSync is set, so a
++// mount asked to honour synchronized memberships never starts without them.
++func CheckGroupSync(ctx context.Context, db DBTX) error {
++&#9;var ok bool
++&#9;if err := db.QueryRowContext(ctx, groupSyncReadyQuery).Scan(&amp;ok); err != nil {
++&#9;&#9;return errors.New(&quot;memberships: group synchronization could not be checked&quot;)
++&#9;}
++&#9;if !ok {
++&#9;&#9;return errors.New(&quot;memberships: group synchronization needs migration 0011 (effective_memberships, synced_memberships) readable by the gateway role&quot;)
++&#9;}
++&#9;return nil
++}</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/sync_test.go#L19">gateway/internal/memberships/sync_test.go:19</a><details><summary>Source changes · +429 −0</summary><pre>diff --git a/gateway/internal/memberships/sync_test.go b/gateway/internal/memberships/sync_test.go
+new file mode 100644
+index 0000000..fd3edc4
+--- /dev/null
++++ b/gateway/internal/memberships/sync_test.go
+@@ -0,0 +1,429 @@
++package memberships
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++)
++
++// Tests of Config.GroupSync (#11): the effective roles of migration 0011 are
++// the ones that count, and an active synchronized membership is never changed,
++// removed, transferred to or elevated by a manual operation.
++
++const live = time.Hour // a synchronized grant that is still active
++
++func newSyncService(t *testing.T, opts ...ServiceOption) (*Service, fixture) {
++&#9;t.Helper()
++&#9;db := testDBSync(t, 20)
++&#9;svc, err := NewService(db, active, provision.PolicyBoth, append([]ServiceOption{WithGroupSync()}, opts...)...)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return svc, fixture{t: t, db: db}
++}
++
++func wantSynced(t *testing.T, err error) {
++&#9;t.Helper()
++&#9;if !errors.Is(err, ErrSyncedMembership) {
++&#9;&#9;t.Fatalf(&quot;want ErrSyncedMembership, got %v&quot;, err)
++&#9;}
++&#9;if errors.Is(err, ErrForbidden) || errors.Is(err, ErrConflict) {
++&#9;&#9;t.Fatalf(&quot;a synchronized membership refusal has its own outcome, got %v&quot;, err)
++&#9;}
++}
++
++// Without the option the service ignores synchronized rows completely, even
++// when migration 0011 is applied: this is the behaviour of issue #10.
++func TestGroupSyncOffIgnoresSynchronizedRows(t *testing.T) {
++&#9;db := testDBSync(t, 5)
++&#9;svc, err := NewService(db, active, provision.PolicyBoth)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;f := fixture{t: t, db: db}
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;syncedAdmin, _ := f.user()
++&#9;target, _ := f.user()
++&#9;cand, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.synced(g, syncedAdmin, access.RoleAdmin, live)
++&#9;f.member(g, target, access.RoleMember)
++&#9;f.synced(g, target, access.RoleAdmin, live)
++
++&#9;if _, err := svc.Add(ctx, syncedAdmin, g, cand, access.RoleReader); reasonOf(t, err) != access.ReasonNotMember {
++&#9;&#9;t.Fatalf(&quot;a synchronized admin is not a member without GroupSync, got %v&quot;, err)
++&#9;}
++&#9;// The manual row alone decides: the manual member is demoted although a
++&#9;// synchronized admin row exists.
++&#9;if _, err := svc.ChangeRole(ctx, owner, g, target, access.RoleReader); err != nil {
++&#9;&#9;t.Fatalf(&quot;ChangeRole without GroupSync: %v&quot;, err)
++&#9;}
++&#9;if f.syncedRole(g, target) != access.RoleAdmin {
++&#9;&#9;t.Fatal(&quot;the synchronized row must be untouched&quot;)
++&#9;}
++}
++
++func TestEffectiveRolesOfTheActor(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++
++&#9;syncedAdmin, _ := f.user()
++&#9;f.synced(g, syncedAdmin, access.RoleAdmin, live)
++&#9;syncedReader, _ := f.user()
++&#9;f.synced(g, syncedReader, access.RoleReader, live)
++&#9;expiredAdmin, _ := f.user()
++&#9;f.synced(g, expiredAdmin, access.RoleAdmin, -time.Minute)
++&#9;manualReaderSyncedAdmin, _ := f.user()
++&#9;f.member(g, manualReaderSyncedAdmin, access.RoleReader)
++&#9;f.synced(g, manualReaderSyncedAdmin, access.RoleAdmin, live)
++&#9;manualAdminSyncedReader, _ := f.user()
++&#9;f.member(g, manualAdminSyncedReader, access.RoleAdmin)
++&#9;f.synced(g, manualAdminSyncedReader, access.RoleReader, live)
++&#9;manualAdminExpiredSynced, _ := f.user()
++&#9;f.member(g, manualAdminExpiredSynced, access.RoleAdmin)
++&#9;f.synced(g, manualAdminExpiredSynced, access.RoleReader, -time.Minute)
++&#9;manualReaderExpiredSynced, _ := f.user()
++&#9;f.member(g, manualReaderExpiredSynced, access.RoleReader)
++&#9;f.synced(g, manualReaderExpiredSynced, access.RoleAdmin, -time.Minute)
++
++&#9;cases := []struct {
++&#9;&#9;name  string
++&#9;&#9;actor access.UserID
++&#9;&#9;want  access.Reason // &quot;&quot; means the add succeeds
++&#9;}{
++&#9;&#9;{&quot;synchronized admin acts as an admin&quot;, syncedAdmin, &quot;&quot;},
++&#9;&#9;{&quot;manual reader with synchronized admin acts as an admin&quot;, manualReaderSyncedAdmin, &quot;&quot;},
++&#9;&#9;{&quot;manual admin with synchronized reader keeps the admin role&quot;, manualAdminSyncedReader, &quot;&quot;},
++&#9;&#9;{&quot;manual admin with an expired synchronized row&quot;, manualAdminExpiredSynced, &quot;&quot;},
++&#9;&#9;{&quot;synchronized reader cannot add&quot;, syncedReader, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;an expired synchronized admin is not a member&quot;, expiredAdmin, access.ReasonNotMember},
++&#9;&#9;{&quot;an expired synchronized admin does not lift a manual reader&quot;, manualReaderExpiredSynced, access.ReasonRoleNotPermitted},
++&#9;}
++&#9;for _, c := range cases {
++&#9;&#9;t.Run(c.name, func(t *testing.T) {
++&#9;&#9;&#9;cand, _ := f.user()
++&#9;&#9;&#9;_, err := svc.Add(ctx, c.actor, g, cand, access.RoleMember)
++&#9;&#9;&#9;if c.want == &quot;&quot; {
++&#9;&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;Add: %v&quot;, err)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if f.roleOf(g, cand) != access.RoleMember {
++&#9;&#9;&#9;&#9;&#9;t.Fatal(&quot;the manual membership must be stored&quot;)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if got := reasonOf(t, err); got != c.want {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;reason = %q, want %q&quot;, got, c.want)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if f.roleOf(g, cand) != &quot;&quot; {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;a refused add must not write&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;t.Run(&quot;the strongest role bounds what a synchronized admin can grant&quot;, func(t *testing.T) {
++&#9;&#9;cand, _ := f.user()
++&#9;&#9;if _, err := svc.Add(ctx, syncedAdmin, g, cand, access.RoleAdmin); reasonOf(t, err) != access.ReasonRoleChangeDenied {
++&#9;&#9;&#9;t.Fatalf(&quot;an admin may not add an admin, whatever the source of the role: %v&quot;, err)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;ownership is never synchronized&quot;, func(t *testing.T) {
++&#9;&#9;heir, _ := f.user()
++&#9;&#9;f.member(g, heir, access.RoleMember)
++&#9;&#9;if err := svc.TransferOwnership(ctx, syncedAdmin, g, heir); reasonOf(t, err) != access.ReasonRoleNotPermitted {
++&#9;&#9;&#9;t.Fatalf(&quot;a synchronized admin cannot transfer ownership: %v&quot;, err)
++&#9;&#9;}
++&#9;})
++}
++
++// A synchronized member is in the group because the identity provider says so:
++// no manual operation may add to it, change it, remove it or hand it ownership.
++func TestSynchronizedOnlyTargetIsProtected(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;admin, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;target, _ := f.user()
++&#9;f.synced(g, target, access.RoleMember, live)
++
++&#9;untouched := func(t *testing.T) {
++&#9;&#9;t.Helper()
++&#9;&#9;if f.roleOf(g, target) != &quot;&quot; || f.syncedRole(g, target) != access.RoleMember || f.effectiveRole(g, target) != access.RoleMember {
++&#9;&#9;&#9;t.Fatalf(&quot;manual=%q synced=%q effective=%q: nothing may change&quot;,
++&#9;&#9;&#9;&#9;f.roleOf(g, target), f.syncedRole(g, target), f.effectiveRole(g, target))
++&#9;&#9;}
++&#9;}
++
++&#9;t.Run(&quot;a manual add on top is refused (no elevation)&quot;, func(t *testing.T) {
++&#9;&#9;for _, actor := range []access.UserID{owner, admin} {
++&#9;&#9;&#9;if _, err := svc.Add(ctx, actor, g, target, access.RoleReader); reasonOf(t, err) != access.ReasonRoleChangeDenied {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;Add: %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;untouched(t)
++&#9;})
++&#9;t.Run(&quot;change role&quot;, func(t *testing.T) {
++&#9;&#9;for _, role := range []access.Role{access.RoleReader, access.RoleAdmin} {
++&#9;&#9;&#9;_, err := svc.ChangeRole(ctx, owner, g, target, role)
++&#9;&#9;&#9;wantSynced(t, err)
++&#9;&#9;}
++&#9;&#9;untouched(t)
++&#9;})
++&#9;t.Run(&quot;remove&quot;, func(t *testing.T) {
++&#9;&#9;wantSynced(t, svc.Remove(ctx, owner, g, target))
++&#9;&#9;wantSynced(t, svc.Remove(ctx, admin, g, target))
++&#9;&#9;untouched(t)
++&#9;})
++&#9;t.Run(&quot;ownership transfer&quot;, func(t *testing.T) {
++&#9;&#9;wantSynced(t, svc.TransferOwnership(ctx, owner, g, target))
++&#9;&#9;untouched(t)
++&#9;&#9;if f.roleOf(g, owner) != access.RoleOwner || f.owners(g) != 1 {
++&#9;&#9;&#9;t.Fatal(&quot;a refused transfer must not demote the owner&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;leave&quot;, func(t *testing.T) {
++&#9;&#9;wantSynced(t, svc.Leave(ctx, target, g))
++&#9;&#9;untouched(t)
++&#9;})
++}
++
++// A synchronized admin is an admin for the hierarchy of the matrix, whatever
++// its manual row says: an admin cannot demote or remove a peer admin.
++func TestTargetEffectiveRoleCountsForTheHierarchy(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;admin, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;peer, _ := f.user()
++&#9;f.member(g, peer, access.RoleReader)
++&#9;f.synced(g, peer, access.RoleAdmin, live)
++
++&#9;if _, err := svc.ChangeRole(ctx, admin, g, peer, access.RoleReader); reasonOf(t, err) != access.ReasonRoleChangeDenied {
++&#9;&#9;t.Fatalf(&quot;an admin may not demote an effective admin: %v&quot;, err)
++&#9;}
++&#9;if err := svc.Remove(ctx, admin, g, peer); reasonOf(t, err) != access.ReasonRoleChangeDenied {
++&#9;&#9;t.Fatalf(&quot;an admin may not remove an effective admin: %v&quot;, err)
++&#9;}
++&#9;if f.roleOf(g, peer) != access.RoleReader || f.syncedRole(g, peer) != access.RoleAdmin {
++&#9;&#9;t.Fatal(&quot;nothing may change&quot;)
++&#9;}
++}
++
++// A distinct manual right is preserved: manual operations only ever touch the
++// manual row, and the synchronized row stays as the provider made it.
++func TestDistinctManualRightsArePreserved(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++
++&#9;t.Run(&quot;demoting the manual right keeps the synchronized one&quot;, func(t *testing.T) {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;f.member(g, u, access.RoleAdmin)
++&#9;&#9;f.synced(g, u, access.RoleReader, live)
++&#9;&#9;if _, err := svc.ChangeRole(ctx, owner, g, u, access.RoleMember); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if f.roleOf(g, u) != access.RoleMember || f.syncedRole(g, u) != access.RoleReader || f.effectiveRole(g, u) != access.RoleMember {
++&#9;&#9;&#9;t.Fatal(&quot;only the manual row changes&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;a change that does not raise the effective role is allowed&quot;, func(t *testing.T) {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;f.member(g, u, access.RoleReader)
++&#9;&#9;f.synced(g, u, access.RoleAdmin, live)
++&#9;&#9;if _, err := svc.ChangeRole(ctx, owner, g, u, access.RoleMember); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if f.roleOf(g, u) != access.RoleMember || f.syncedRole(g, u) != access.RoleAdmin || f.effectiveRole(g, u) != access.RoleAdmin {
++&#9;&#9;&#9;t.Fatal(&quot;only the manual row changes&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;a manual change that would elevate a synchronized member is refused&quot;, func(t *testing.T) {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;f.member(g, u, access.RoleReader)
++&#9;&#9;f.synced(g, u, access.RoleReader, live)
++&#9;&#9;_, err := svc.ChangeRole(ctx, owner, g, u, access.RoleMember)
++&#9;&#9;wantSynced(t, err)
++&#9;&#9;if f.roleOf(g, u) != access.RoleReader || f.effectiveRole(g, u) != access.RoleReader {
++&#9;&#9;&#9;t.Fatal(&quot;nothing may change&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;removing the manual right keeps the synchronized one&quot;, func(t *testing.T) {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;f.member(g, u, access.RoleMember)
++&#9;&#9;f.synced(g, u, access.RoleReader, live)
++&#9;&#9;if err := svc.Remove(ctx, owner, g, u); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if f.roleOf(g, u) != &quot;&quot; || f.syncedRole(g, u) != access.RoleReader || f.effectiveRole(g, u) != access.RoleReader {
++&#9;&#9;&#9;t.Fatal(&quot;only the manual row is removed; the member stays through synchronization&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;leaving removes the manual right only&quot;, func(t *testing.T) {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;f.member(g, u, access.RoleMember)
++&#9;&#9;f.synced(g, u, access.RoleReader, live)
++&#9;&#9;if err := svc.Leave(ctx, u, g); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if f.roleOf(g, u) != &quot;&quot; || f.syncedRole(g, u) != access.RoleReader {
++&#9;&#9;&#9;t.Fatal(&quot;the synchronized row is not the user&#x27;s to leave&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;ownership cannot go to an account that is also synchronized&quot;, func(t *testing.T) {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;f.member(g, u, access.RoleAdmin)
++&#9;&#9;f.synced(g, u, access.RoleReader, live)
++&#9;&#9;wantSynced(t, svc.TransferOwnership(ctx, owner, g, u))
++&#9;&#9;if f.roleOf(g, owner) != access.RoleOwner || f.roleOf(g, u) != access.RoleAdmin || f.owners(g) != 1 {
++&#9;&#9;&#9;t.Fatal(&quot;a refused transfer changes nothing&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;an expired synchronized row protects nothing&quot;, func(t *testing.T) {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;f.member(g, u, access.RoleMember)
++&#9;&#9;f.synced(g, u, access.RoleAdmin, -time.Second)
++&#9;&#9;if _, err := svc.ChangeRole(ctx, owner, g, u, access.RoleReader); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;ChangeRole: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if err := svc.Remove(ctx, owner, g, u); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;Remove: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if f.syncedRole(g, u) != access.RoleAdmin {
++&#9;&#9;&#9;t.Fatal(&quot;the expired synchronized row is not ours to delete&quot;)
++&#9;&#9;}
++&#9;&#9;if _, err := svc.Add(ctx, owner, g, u, access.RoleReader); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;Add over an expired synchronized row: %v&quot;, err)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;an expired synchronized member can be given a manual right&quot;, func(t *testing.T) {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;f.synced(g, u, access.RoleMember, -time.Minute)
++&#9;&#9;if _, err := svc.Add(ctx, owner, g, u, access.RoleReader); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if f.effectiveRole(g, u) != access.RoleReader {
++&#9;&#9;&#9;t.Fatal(&quot;effective role from the manual row&quot;)
++&#9;&#9;}
++&#9;})
++}
++
++// The owner demotion of a transfer is a manual operation on a manual owner row:
++// a synchronized row of the previous owner does not get in the way.
++func TestTransferWorksWithAnOwnerThatIsAlsoSynchronized(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;heir, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.synced(g, owner, access.RoleReader, live)
++&#9;f.member(g, heir, access.RoleMember)
++&#9;if err := svc.TransferOwnership(ctx, owner, g, heir); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if f.roleOf(g, heir) != access.RoleOwner || f.roleOf(g, owner) != access.RoleAdmin || f.syncedRole(g, owner) != access.RoleReader {
++&#9;&#9;t.Fatal(&quot;roles after transfer&quot;)
++&#9;}
++}
++
++// The audit trace (#27) keeps its meaning: an allowed change reports the role
++// of the manual row it moved, a refusal the effective role the decision saw,
++// and the protection of a synchronized membership is not an access refusal.
++func TestSynchronizedMembershipsKeepTheAuditTrace(t *testing.T) {
++&#9;j := &amp;fakeJournal{}
++&#9;svc, f := newSyncService(t, WithJournal(j))
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;admin, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, admin, access.RoleAdmin)
++&#9;both, _ := f.user()
++&#9;f.member(g, both, access.RoleReader)
++&#9;f.synced(g, both, access.RoleAdmin, live)
++&#9;only, _ := f.user()
++&#9;f.synced(g, only, access.RoleMember, live)
++
++&#9;if _, err := svc.ChangeRole(ctx, owner, g, both, access.RoleMember); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if len(j.allowed) != 1 || j.allowed[0].PreviousRole != access.RoleReader || j.allowed[0].NewRole != access.RoleMember {
++&#9;&#9;t.Fatalf(&quot;allowed entries = %+v: the role of the manual row moved&quot;, j.allowed)
++&#9;}
++
++&#9;// The effective admin is out of reach of an admin: the refusal is traced
++&#9;// with the role the decision saw.
++&#9;if err := svc.Remove(ctx, admin, g, both); reasonOf(t, err) != access.ReasonRoleChangeDenied {
++&#9;&#9;t.Fatalf(&quot;Remove: %v&quot;, err)
++&#9;}
++&#9;if len(j.denied) != 1 || j.denied[0].PreviousRole != access.RoleAdmin || j.denied[0].Reason != access.ReasonRoleChangeDenied {
++&#9;&#9;t.Fatalf(&quot;denied entries = %+v&quot;, j.denied)
++&#9;}
++
++&#9;// Protecting a synchronized member is no access refusal and no mutation.
++&#9;wantSynced(t, svc.Remove(ctx, owner, g, only))
++&#9;if a, d := j.counts(); a != 1 || d != 1 {
++&#9;&#9;t.Fatalf(&quot;journal counts = %d allowed, %d denied: a protected synchronized membership is not traced&quot;, a, d)
++&#9;}
++}
++
++func TestGroupSyncOptionDoesNotNeedAJournalNorChangesPersonalPolicy(t *testing.T) {
++&#9;db := testDBSync(t, 5)
++&#9;svc, err := NewService(db, active, provision.PolicyPersonal, WithGroupSync())
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;f := fixture{t: t, db: db}
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++&#9;cand, _ := f.user()
++&#9;if _, err := svc.Add(context.Background(), owner, g, cand, access.RoleReader); reasonOf(t, err) != ReasonGroupsDisabled {
++&#9;&#9;t.Fatalf(&quot;the personal policy stays closed: %v&quot;, err)
++&#9;}
++}
++
++// Both reads must evaluate expiry at one instant, including when a grant
++// expires between two round trips. Capture the database clock used by
++// each side of the decision without timing sleeps or racing the server.
++func TestStandingUsesOneExpiryInstant(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;owner, _ := f.user()
++&#9;u, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, u, access.RoleReader)
++&#9;f.synced(g, u, access.RoleAdmin, live)
++&#9;tx, err := f.db.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;_, err = tx.Exec(`
++CREATE TEMP VIEW synced_memberships AS
++SELECT tenant_id, user_id, role, expires_at FROM public.synced_memberships
++WHERE set_config(&#x27;test.synced_at&#x27;,statement_timestamp()::text,true) IS NOT NULL;
++CREATE TEMP VIEW effective_memberships AS
++SELECT tenant_id, user_id, role FROM public.effective_memberships
++WHERE set_config(&#x27;test.effective_at&#x27;,statement_timestamp()::text,true) IS NOT NULL;`)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;st, err := svc.loadStanding(context.Background(), tx, g, u, true)
++&#9;if err != nil || st.effective != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;standing %v: %v&quot;, st, err)
++&#9;}
++&#9;var same bool
++&#9;if err := tx.QueryRow(`SELECT current_setting(&#x27;test.synced_at&#x27;) = current_setting(&#x27;test.effective_at&#x27;)`).Scan(&amp;same); err != nil || !same {
++&#9;&#9;t.Fatalf(&quot;grant and effective role used different expiry instants: %v&quot;, err)
++&#9;}
++}</pre></details></section>
+</main>

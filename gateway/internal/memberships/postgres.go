@@ -37,6 +37,16 @@ type Config struct {
 	// INSERT granted) or the constructor fails: a mount that was asked to
 	// trace never starts without being able to.
 	Journal Journal
+	// GroupSync honours the synchronized memberships of migration 0011 (issue
+	// #11). False (the default) is the behaviour of issue #10: only the manual
+	// memberships exist and migration 0011 is not needed. True: the effective
+	// roles (strongest of manual and active synchronized) decide what an actor
+	// may do and see, and an active synchronized membership is protected from
+	// any manual change, removal, transfer and elevation (ErrSyncedMembership).
+	// The constructor then fails unless migration 0011 is applied and readable
+	// on DB. Serializing the reconciliation of the grants with these
+	// operations is the job of the tenant row lock, which both sides take.
+	GroupSync bool
 }
 
 // journalReadyTimeout bounds the readiness check of an enabled journal.
@@ -66,6 +76,14 @@ func NewPostgresHandler(cfg Config) (http.Handler, error) {
 			return nil, fmt.Errorf("memberships: the journal is enabled but not ready: %w", err)
 		}
 		opts = append(opts, WithJournal(cfg.Journal))
+	}
+	if cfg.GroupSync {
+		ctx, cancel := context.WithTimeout(context.Background(), journalReadyTimeout)
+		defer cancel()
+		if err := CheckGroupSync(ctx, cfg.DB); err != nil {
+			return nil, err
+		}
+		opts = append(opts, WithGroupSync())
 	}
 	svc, err := NewService(cfg.DB, PostgresArchiveGuard(), cfg.Policy, opts...)
 	if err != nil {

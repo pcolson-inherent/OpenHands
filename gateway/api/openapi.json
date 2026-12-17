@@ -53,6 +53,22 @@
       }
     },
     "/v1/tenants/{tenant_id}/members": {
+      "get": {
+        "operationId": "listGroupMembers",
+        "summary": "List group members and role sources as an owner or administrator",
+        "security": [{ "webSession": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/TenantId" }],
+        "responses": {
+          "200": {
+            "description": "Effective group members in descending role order, then by account ID.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GroupMembers" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidTenant" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
       "post": {
         "operationId": "addGroupMember",
         "security": [{"webSession": []}],
@@ -283,7 +299,30 @@
       },
       "Member": {"type": "object", "required": ["tenant_id", "user_id", "role"], "properties": {"tenant_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "user_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "role": {"type": "string", "enum": ["admin", "member", "reader"]}}, "additionalProperties": false},
       "OwnershipChange": {"type": "object", "required": ["tenant_id", "owner_user_id", "former_owner_role"], "properties": {"tenant_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "owner_user_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "former_owner_role": {"const": "admin"}}, "additionalProperties": false},
-      "MembershipProblem": {"type": "object", "required": ["title", "status", "code"], "properties": {"title": {"type": "string"}, "status": {"type": "integer"}, "code": {"type": "string", "enum": ["invalid_tenant", "invalid_user", "invalid_role", "invalid_body", "payload_too_large", "unsupported_media_type", "forbidden", "not_found", "owner_must_transfer", "conflict", "unavailable", "origin_not_allowed", "invalid_csrf_token"]}, "request_id": {"type": "string"}}},
+      "MembershipProblem": {"type": "object", "required": ["title", "status", "code"], "properties": {"title": {"type": "string"}, "status": {"type": "integer"}, "code": {"type": "string", "enum": ["invalid_tenant", "invalid_user", "invalid_role", "invalid_body", "payload_too_large", "unsupported_media_type", "forbidden", "not_found", "owner_must_transfer", "synced_membership", "conflict", "unavailable", "origin_not_allowed", "invalid_csrf_token"]}, "request_id": {"type": "string"}}},
+      "GroupMembers": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tenant_id", "members"],
+        "properties": {
+          "tenant_id": { "type": "string", "format": "uuid" },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["user_id", "role", "manual_role", "synced_role", "sources", "current"],
+              "properties": {
+                "user_id": { "type": "string", "format": "uuid" },
+                "role": { "enum": ["owner", "admin", "member", "reader"] },
+                "manual_role": { "enum": ["owner", "admin", "member", "reader", null] },
+                "synced_role": { "enum": ["admin", "member", "reader", null] },
+                "sources": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["manual", "synced"] } },
+                "current": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      },
       "AuditPage": {
         "type": "object",
         "required": ["tenant_id", "retention_days", "events"],

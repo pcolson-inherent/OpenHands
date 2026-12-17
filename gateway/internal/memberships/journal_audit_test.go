@@ -453,3 +453,50 @@ func TestNewPostgresHandlerRefusesAJournalWithoutItsMigration(t *testing.T) {
 		t.Fatal("an enabled journal on a database without 0027 must stop the mount")
 	}
 }
+
+// Group synchronization (#11) keeps the real journal consistent: the role
+// traced for a change is the one of the manual row, a refusal to list is
+// written like the other refusals, and a successful list writes nothing.
+func TestAuditJournalWithGroupSync(t *testing.T) {
+	migrations := append(append([]string{}, syncMigrationPaths...), auditMigration)
+	db := newDB(t, 5, migrations...)
+	svc, err := NewService(db, active, provision.PolicyBoth, WithGroupSync(), WithJournal(NewAuditJournal(AuditJournalOptions{})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := fixture{t: t, db: db}
+	ctx := context.Background()
+	owner, _ := f.user()
+	reader, _ := f.user()
+	both, _ := f.user()
+	g := f.group(owner)
+	f.member(g, reader, access.RoleReader)
+	f.member(g, both, access.RoleReader)
+	f.synced(g, both, access.RoleAdmin, live)
+
+	if _, err := svc.ChangeRole(ctx, owner, g, both, access.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.List(ctx, owner, g); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.List(ctx, reader, g); reasonOf(t, err) != access.ReasonRoleNotPermitted {
+		t.Fatalf("reader list: %v", err)
+	}
+	if err := svc.Remove(ctx, owner, g, owner); err == nil {
+		t.Fatal("an owner cannot remove themselves")
+	}
+
+	ev := f.events()
+	if len(ev) != 3 {
+		t.Fatalf("events = %+v, want the change, the refused list and the refused removal", ev)
+	}
+	if e := ev[0]; e.Operation != "membership.change_role" || e.Outcome != "allow" || e.Previous != "reader" || e.New != "member" || e.ResourceID != both.String() {
+		t.Fatalf("change role event = %+v", e)
+	}
+	if e := ev[1]; e.Operation != "membership.list" || e.Outcome != "deny" || e.Reason != "role_not_permitted" ||
+		e.Actor != reader.String() || e.Tenant != g.String() || e.ResourceType != "tenant" || e.ResourceID != g.String() ||
+		e.Previous != "" || e.New != "" {
+		t.Fatalf("list refusal event = %+v", e)
+	}
+}

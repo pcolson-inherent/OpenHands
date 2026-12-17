@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -18,7 +19,7 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := startGateway(t, gatewayOptions{provider: p, db: db, configure: func(env map[string]string) {
-		env["GATEWAY_GROUP_MAPPINGS"] = `[["` + p.issuer() + `","/team-a","` + team + `","member"]]`
+		env["GATEWAY_GROUP_MAPPINGS"] = `[["` + p.issuer() + `","/team-a","` + team + `","admin"]]`
 	}})
 	c := g.browser()
 	for i := 0; i < 2; i++ {
@@ -26,12 +27,29 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
 		g.login(c)
 		g.csrf(c)
 		var expiry time.Time
-		if err := db.DB.QueryRow("SELECT expires_at FROM synced_memberships WHERE tenant_id=$1 AND role='member'", team).Scan(&expiry); err != nil {
+		if err := db.DB.QueryRow("SELECT expires_at FROM synced_memberships WHERE tenant_id=$1 AND role='admin'", team).Scan(&expiry); err != nil {
 			t.Fatal(err)
 		}
 		if expiry.Before(before.Add(14*time.Minute)) || expiry.After(time.Now().Add(15*time.Minute)) {
 			t.Fatalf("invalid expiry %s", expiry)
 		}
+	}
+	path := "/v1/tenants/" + team + "/members"
+	resp, body := g.do(c, "GET", path, nil)
+	var list struct {
+		Members []struct {
+			Current    bool
+			Role       string
+			SyncedRole string  `json:"synced_role"`
+			ManualRole *string `json:"manual_role"`
+		}
+	}
+	if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &list) != nil || len(list.Members) != 2 {
+		t.Fatalf("synced admin list status %d, members %d", resp.StatusCode, len(list.Members))
+	}
+	current := list.Members[1]
+	if !current.Current || current.Role != "admin" || current.SyncedRole != "admin" || current.ManualRole != nil {
+		t.Fatal("incorrect membership provenance")
 	}
 	if _, err := db.DB.Exec(`INSERT INTO memberships(tenant_id,user_id,role) SELECT $1,user_id,'reader' FROM synced_memberships WHERE tenant_id=$1`, team); err != nil {
 		t.Fatal(err)
@@ -39,6 +57,9 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
 	p.loginAs("user-1", "/unmapped")
 	g.login(c)
 	g.csrf(c)
+	if resp, _ := g.do(c, "GET", path, nil); resp.StatusCode != 403 {
+		t.Fatalf("list after losing admin = %d", resp.StatusCode)
+	}
 	if db.count(t, "SELECT count(*) FROM synced_memberships") != 0 || db.count(t, "SELECT count(*) FROM memberships WHERE tenant_id=$1 AND role='reader'", team) != 1 {
 		t.Fatal("renewal must revoke only synced grants")
 	}

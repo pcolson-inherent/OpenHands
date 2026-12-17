@@ -21,6 +21,12 @@ var (
 	ErrOwnerMustTransfer = errors.New("memberships: an owner must transfer ownership before leaving")
 	// ErrLastOwner reports a change that would leave a group without owner.
 	ErrLastOwner = errors.New("memberships: a group must keep an owner")
+	// ErrSyncedMembership reports a manual change that would touch an active
+	// synchronized membership (issue #11, Config.GroupSync): change it,
+	// remove it, leave it, hand it ownership or raise it. Those memberships
+	// follow the identity provider groups. It is returned only to an actor
+	// already authorised by access.Decide; nothing was written.
+	ErrSyncedMembership = errors.New("memberships: an active synchronized membership cannot be changed manually")
 	// ErrConflict reports a change that lost a race against another writer or
 	// broke a database invariant. Nothing was written.
 	ErrConflict = errors.New("memberships: conflict")
