@@ -57,3 +57,22 @@ response that does not match the contract is treated as "gateway unavailable".
 
 No kagent session exists at this stage: a space shows that execution is not
 connected, and offers nothing to run.
+
+## Browser regression test
+
+From the repository root with npm dependencies installed, Go, Node and Docker
+available, run the following commands.
+
+```sh
+npx --no-install playwright install chromium --only-shell
+VITE_GATEWAY_ENABLED=true VITE_DO_NOT_TRACK=1 npm run build
+cd gateway
+GATEWAY_CANVAS_E2E=1 GATEWAY_PG_REQUIRED=1 go test -race -count=1 -run '^TestCanvasSpaceSelection$' ./cmd/gateway
+```
+
+The test serves the production build and gateway over loopback TLS, with a
+disposable PostgreSQL database and a simulated OIDC issuer. Chromium signs
+in and opens two spaces in separate tabs. Both selections survive a reload.
+The test then leaves the group through the authenticated API, reloads the
+former URL, checks that the name is absent and signs out. No model runs.
+To record both tabs, set GATEWAY_VIDEO_DIR to an absolute, empty directory.
