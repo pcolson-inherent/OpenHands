@@ -271,6 +271,22 @@ describe("loadGatewayMembers", () => {
     );
   });
 
+  it("requests nothing for a list when the session is not the account the screen is for", async () => {
+    useSession(sessionBody({ subject: "mallory" }));
+    let listed = false;
+    server.use(
+      http.get(MEMBERS_URL, () => {
+        listed = true;
+        return HttpResponse.json(listBody());
+      }),
+    );
+
+    const error = await failureOf(loadGatewayMembers(TENANT, undefined, ACTOR));
+
+    expect(error.failure).toBe("account_changed");
+    expect(listed).toBe(false);
+  });
+
   it("treats a network failure as unavailable", async () => {
     useSession();
     server.use(http.get(MEMBERS_URL, () => HttpResponse.error()));

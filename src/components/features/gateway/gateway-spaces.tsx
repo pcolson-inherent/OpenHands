@@ -8,6 +8,7 @@ import {
   useGatewayGroupActions,
   type GatewayGroupNotice,
 } from "#/hooks/mutation/use-gateway-group-actions";
+import { useGatewayMembersAccess } from "#/hooks/mutation/use-gateway-members-access";
 import { useGatewayAccess } from "#/hooks/query/use-gateway-access";
 import { buildAgentCanvasPath } from "#/utils/base-path";
 import { buildSpacePath, parseGatewayLocation } from "#/utils/gateway-paths";
@@ -59,6 +60,7 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
     csrfToken: access.status === "ready" ? access.session.csrfToken : null,
     onNotice: setNotice,
   });
+  const membersAccess = useGatewayMembersAccess({ onNotice: setNotice });
 
   if (access.status === "loading") return <GatewayLoading />;
   if (access.status === "unauthenticated") {
@@ -98,7 +100,14 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
       />
     );
   } else {
-    content = <SpaceWorkspace tenant={selected} actions={actions} />;
+    content = (
+      <SpaceWorkspace
+        tenant={selected}
+        session={session}
+        actions={actions}
+        membersAccess={membersAccess}
+      />
+    );
   }
 
   return (

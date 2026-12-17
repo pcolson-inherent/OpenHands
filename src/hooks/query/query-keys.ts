@@ -16,6 +16,11 @@ export const QUERY_KEYS = {
 export const GATEWAY_QUERY_KEYS = {
   all: ["gateway"] as const,
   access: ["gateway", "access"] as const,
+  /** The members read of one group, for one account (never shared across accounts). */
+  members: (tenantId: string, actor?: { issuer: string; subject: string }) =>
+    actor
+      ? (["gateway", "members", tenantId, actor.issuer, actor.subject] as const)
+      : (["gateway", "members", tenantId] as const),
 } as const;
 
 export const CONVERSATION_CONFIGURATION_QUERY_KEYS = {

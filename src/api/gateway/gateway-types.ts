@@ -1,5 +1,6 @@
+import type { GATEWAY_ROLES } from "./gateway-config";
 export type GatewayTenantKind = "personal" | "group";
-export type GatewayTenantRole = "owner" | "admin" | "member" | "reader";
+export type GatewayTenantRole = (typeof GATEWAY_ROLES)[number];
 
 /** One space the signed in account may open (`GET /v1/tenants`). */
 export interface GatewayTenant {

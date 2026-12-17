@@ -93,8 +93,46 @@ and changes nothing. A 401 shows the sign in screen. Nothing is applied
 locally, nothing is retried and there is no fallback.
 
 After a creation Canvas opens the new space, and after an archive or a leave it
-returns to the first listed space. Members, roles and ownership transfer are not
-part of this screen.
+returns to the first listed space.
+
+## Members
+
+The space of a group the account owns or administers lists its members. The
+gateway only serves the list to those two roles, so Canvas mounts it for them
+alone (never in a personal space, never for a member or a reader) and never
+requests it otherwise.
+
+| Control | Call |
+|---|---|
+| List with effective role and manual/synchronized sources | `GET /v1/tenants/{id}/members` |
+| Add by account UUID | `POST /v1/tenants/{id}/members` `{ "user_id", "role" }`, 201 |
+| Change a role | `PATCH /v1/tenants/{id}/members/{user_id}` `{ "role" }`, 200 |
+| Remove | `DELETE /v1/tenants/{id}/members/{user_id}`, 204 |
+| Transfer ownership | `POST /v1/tenants/{id}/ownership-transfer` `{ "user_id" }`, 200 |
+
+Each change asks for confirmation, reads the CSRF token from the live session
+right before it is sent, and is not sent at all when that session belongs to
+another account than the one the list was read for. The tenant and the acting
+account are never part of a body. The gateway's refusals are shown by closed
+reason, never with its own text.
+
+The screen keeps what it shows in step with the gateway:
+
+- The list is read for the account the space screen shows. A session of another
+  account (changed in another tab) is refused before any list is requested, and
+  the access is revalidated, which replaces the page until the new account's
+  spaces are known. Rows are never kept across a group or an account change.
+- A transfer revalidates access, because the former owner becomes an
+  administrator: the archive control disappears and the notice says so.
+- A refused change (403, 404, 409 other than the two explanatory ones, a
+  failed CSRF or Origin check) revalidates access and shows "refused, access
+  refreshed". The two explanatory refusals (`owner_must_transfer` and
+  `synced_membership`) keep access as it is.
+- A refused list read revalidates access once per account, group and role. If
+  the gateway still lists the same role, the screen then shows "no access"
+  instead of reading again, so a gateway that disagrees with itself never makes
+  the page reload in a loop.
+- A 401 revalidates access too, which shows the sign in screen.
 
 ## Not included yet
 

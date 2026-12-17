@@ -13,8 +13,10 @@ import {
 import type {
   GatewayAssignableRole,
   GatewayMember,
+  GatewayMembersAccessChange,
   GatewayMembersActor,
   GatewayMembersCommand,
+  GatewayMembersFailure,
 } from "#/api/gateway/members/gateway-members-types";
 import { BrandButton } from "#/components/features/settings/brand-button";
 import { ConfirmationModal } from "#/components/shared/modals/confirmation-modal";
@@ -35,8 +37,18 @@ import {
 export interface GatewayMembersProps {
   /** Canonical lowercase UUID of the group, as the gateway lists it. */
   tenantId: string;
+  /**
+   * The account the host screen is showing. When given, a session of any other
+   * account is refused before anything is read or sent, and the host is told.
+   */
+  expectedActor?: GatewayMembersActor;
   /** The session ended: the host decides how to sign in again. */
   onUnauthenticated?: () => void;
+  /**
+   * The gateway's answer may mean the account's rights or the group changed:
+   * the host should revalidate its own view of the access.
+   */
+  onAccessChanged?: (change: GatewayMembersAccessChange) => void;
   className?: string;
 }
 
@@ -51,6 +63,24 @@ interface PendingConfirmation {
   success: I18nKey;
 }
 
+/** Refusals of a change that may mean rights or the group changed under the screen. */
+const CHANGE_ACCESS_BY_FAILURE: Partial<
+  Record<GatewayMembersFailure, GatewayMembersAccessChange>
+> = {
+  forbidden: "denied",
+  not_found: "denied",
+  security_check: "denied",
+  account_changed: "denied",
+  conflict: "conflict",
+};
+
+/** Refusals of a read that mean what the host shows may be out of date. */
+const STALE_READ_FAILURES: readonly GatewayMembersFailure[] = [
+  "forbidden",
+  "not_found",
+  "account_changed",
+];
+
 const COLUMN_KEYS = [
   I18nKey.GATEWAY$MEMBERS_COLUMN_ACCOUNT,
   I18nKey.GATEWAY$MEMBERS_COLUMN_ROLE,
@@ -60,13 +90,15 @@ const COLUMN_KEYS = [
 
 function GatewayMembersPanel({
   tenantId,
+  expectedActor,
   onUnauthenticated,
+  onAccessChanged,
   className,
 }: GatewayMembersProps) {
   const { t } = useTranslation("openhands");
   const titleId = React.useId();
   const tenantIsValid = isCanonicalGatewayUuid(tenantId);
-  const list = useGatewayMembersList(tenantId);
+  const list = useGatewayMembersList(tenantId, expectedActor);
   const command = useGatewayMembersCommand(tenantId);
   const [notice, setNotice] = React.useState<Notice | null>(null);
   const [pending, setPending] = React.useState<PendingConfirmation | null>(
@@ -91,6 +123,19 @@ function GatewayMembersPanel({
     if (sessionEnded) notifySessionEnded();
   }, [sessionEnded, notifySessionEnded]);
 
+  // A refused read tells the host once that its view may be stale. Telling it
+  // again for every later refusal could make it reload this screen in a loop.
+  const onAccessChangedRef = React.useRef(onAccessChanged);
+  onAccessChangedRef.current = onAccessChanged;
+  const staleReportedRef = React.useRef(false);
+  const readIsStale =
+    loadFailure !== null && STALE_READ_FAILURES.includes(loadFailure);
+  React.useEffect(() => {
+    if (!readIsStale || staleReportedRef.current) return;
+    staleReportedRef.current = true;
+    onAccessChangedRef.current?.("stale");
+  }, [readIsStale]);
+
   // Rows are only shown for a completed, successful read: never for a failed
   // one, whatever an earlier read returned.
   const data = list.isError ? undefined : list.data;
@@ -106,7 +151,11 @@ function GatewayMembersPanel({
     command.mutate(
       { actor, command: next },
       {
-        onSuccess: () => setNotice({ tone: "success", message: success }),
+        onSuccess: () => {
+          setNotice({ tone: "success", message: success });
+          // Giving the ownership away changes the account's own role.
+          if (next.type === "transfer") onAccessChanged?.("transferred");
+        },
         onError: (error) => {
           const failure = getGatewayMembersFailure(error);
           setNotice({
@@ -114,6 +163,8 @@ function GatewayMembersPanel({
             message: getGatewayMembersFailureKey(failure),
           });
           if (failure === "unauthenticated") notifySessionEnded();
+          const change = CHANGE_ACCESS_BY_FAILURE[failure];
+          if (change) onAccessChanged?.(change);
         },
         onSettled,
       },
@@ -327,6 +378,12 @@ function GatewayMembersPanel({
  * administrators; anyone else sees a neutral "no access" state.
  */
 export function GatewayMembers(props: GatewayMembersProps) {
-  // A new group starts from nothing: no rows, form draft, notice or dialog.
-  return <GatewayMembersPanel key={props.tenantId} {...props} />;
+  // A new group or account starts from nothing: no rows, form draft, notice or dialog.
+  const { issuer, subject } = props.expectedActor ?? {};
+  return (
+    <GatewayMembersPanel
+      key={`${props.tenantId}|${issuer ?? ""}|${subject ?? ""}`}
+      {...props}
+    />
+  );
 }

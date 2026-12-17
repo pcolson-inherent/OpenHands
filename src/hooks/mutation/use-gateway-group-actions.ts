@@ -13,7 +13,8 @@ import { useNavigation } from "#/context/navigation-context";
 import { buildSpacePath } from "#/utils/gateway-paths";
 import { GATEWAY_QUERY_KEYS } from "#/hooks/query/query-keys";
 
-export type GatewayGroupAction = "created" | "renamed" | "archived" | "left";
+export type GatewayGroupAction =
+  "created" | "renamed" | "archived" | "left" | "transferred";
 
 /** What the screen tells the user once a write is over and access is refreshed. */
 export type GatewayGroupNotice =

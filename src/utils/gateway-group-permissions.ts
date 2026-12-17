@@ -15,3 +15,12 @@ export const canArchiveGroup = (tenant: GatewayTenant): boolean =>
 
 export const canLeaveGroup = (tenant: GatewayTenant): boolean =>
   tenant.kind === "group" && tenant.role !== "owner";
+
+/**
+ * Member management is for the owners and administrators of a group: they are
+ * the only roles the gateway lets read the member list. A personal space has
+ * no members. Presentation only: the gateway still decides every read and write.
+ */
+export const canManageGroupMembers = (tenant: GatewayTenant): boolean =>
+  tenant.kind === "group" &&
+  (tenant.role === "owner" || tenant.role === "admin");

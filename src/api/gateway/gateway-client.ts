@@ -1,9 +1,11 @@
 import {
   GATEWAY_CSRF_HEADER,
   GATEWAY_GROUPS_PATH,
+  GATEWAY_HTTP_STATUS,
   GATEWAY_LOGIN_PATH,
   GATEWAY_LOGOUT_PATH,
   GATEWAY_RETURN_TO_PARAM,
+  GATEWAY_ROLES,
   GATEWAY_SESSION_PATH,
   GATEWAY_TENANTS_PATH,
 } from "./gateway-config";
@@ -18,12 +20,14 @@ import type {
   GatewayTenantRole,
 } from "./gateway-types";
 
-const HTTP_UNAUTHORIZED = 401;
-const HTTP_NO_CONTENT = 204;
-const HTTP_BAD_REQUEST = 400;
-const HTTP_FORBIDDEN = 403;
-const HTTP_NOT_FOUND = 404;
-const HTTP_CONFLICT = 409;
+const {
+  unauthorized: HTTP_UNAUTHORIZED,
+  noContent: HTTP_NO_CONTENT,
+  badRequest: HTTP_BAD_REQUEST,
+  forbidden: HTTP_FORBIDDEN,
+  notFound: HTTP_NOT_FOUND,
+  conflict: HTTP_CONFLICT,
+} = GATEWAY_HTTP_STATUS;
 
 export type GatewayFailure = "unauthenticated" | "unavailable";
 
@@ -68,12 +72,7 @@ export function isGatewayUnauthenticated(error: unknown): boolean {
 }
 
 const TENANT_KINDS: readonly GatewayTenantKind[] = ["personal", "group"];
-const TENANT_ROLES: readonly GatewayTenantRole[] = [
-  "owner",
-  "admin",
-  "member",
-  "reader",
-];
+const TENANT_ROLES: readonly GatewayTenantRole[] = GATEWAY_ROLES;
 
 type JsonObject = Record<string, unknown>;
 

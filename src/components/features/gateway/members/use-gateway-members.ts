@@ -4,7 +4,7 @@ import {
   loadGatewayMembers,
   runGatewayMembersCommand,
 } from "#/api/gateway/members/gateway-members-client";
-import { GATEWAY_MEMBERS_QUERY_KEYS } from "#/api/gateway/members/gateway-members-config";
+import { GATEWAY_QUERY_KEYS } from "#/hooks/query/query-keys";
 import type {
   GatewayMembersActor,
   GatewayMembersCommand,
@@ -16,10 +16,14 @@ import type {
  * tab and on reconnect, and a failed read is shown as such rather than retried
  * silently or papered over with earlier rows.
  */
-export function useGatewayMembersList(tenantId: string) {
+export function useGatewayMembersList(
+  tenantId: string,
+  expectedActor?: GatewayMembersActor,
+) {
   return useQuery({
-    queryKey: GATEWAY_MEMBERS_QUERY_KEYS.list(tenantId),
-    queryFn: ({ signal }) => loadGatewayMembers(tenantId, signal),
+    queryKey: GATEWAY_QUERY_KEYS.members(tenantId, expectedActor),
+    queryFn: ({ signal }) =>
+      loadGatewayMembers(tenantId, signal, expectedActor),
     enabled: isCanonicalGatewayUuid(tenantId),
     retry: false,
     gcTime: 0,
@@ -49,7 +53,7 @@ export function useGatewayMembersCommand(tenantId: string) {
       runGatewayMembersCommand({ tenantId, actor, command }),
     onSettled: () =>
       queryClient.invalidateQueries({
-        queryKey: GATEWAY_MEMBERS_QUERY_KEYS.list(tenantId),
+        queryKey: GATEWAY_QUERY_KEYS.members(tenantId),
       }),
     meta: { disableToast: true },
   });

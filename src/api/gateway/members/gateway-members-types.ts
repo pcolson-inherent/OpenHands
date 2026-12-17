@@ -1,4 +1,6 @@
-export type GatewayMemberRole = "owner" | "admin" | "member" | "reader";
+import type { GatewayTenantRole } from "../gateway-types";
+
+export type GatewayMemberRole = GatewayTenantRole;
 
 /** Roles a membership action may grant. Ownership only moves by transfer. */
 export type GatewayAssignableRole = Exclude<GatewayMemberRole, "owner">;
@@ -52,3 +54,13 @@ export type GatewayMembersFailure =
   | "invalid_request"
   | "account_changed"
   | "unavailable";
+
+/**
+ * What the host should re-check after the members screen learned something that
+ * may have changed the account's access. `transferred`: the account just gave
+ * its ownership away. `denied` and `conflict`: the gateway refused a change for
+ * a reason that can mean the rights or the group changed. `stale`: a read was
+ * refused, so what the host shows about this group may be out of date.
+ */
+export type GatewayMembersAccessChange =
+  "transferred" | "denied" | "conflict" | "stale";

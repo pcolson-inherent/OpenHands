@@ -1,12 +1,19 @@
 import { useTranslation } from "react-i18next";
 import { I18nKey } from "#/i18n/declaration";
 import type {
+  GatewaySession,
   GatewayTenant,
   GatewayTenantRole,
 } from "#/api/gateway/gateway-types";
 import type { GatewayGroupActions } from "#/hooks/mutation/use-gateway-group-actions";
+import {
+  gatewayMembersScope,
+  type GatewayMembersAccess,
+} from "#/hooks/mutation/use-gateway-members-access";
+import { canManageGroupMembers } from "#/utils/gateway-group-permissions";
 import { GatewayGroupControls } from "./gateway-group-actions";
 import { GatewayStatusCard } from "./gateway-status-card";
+import { GatewayMembers } from "./members/gateway-members";
 
 const ROLE_LABEL_KEYS: Record<GatewayTenantRole, I18nKey> = {
   owner: I18nKey.GATEWAY$ROLE_OWNER,
@@ -29,13 +36,19 @@ export function useSpaceLabel() {
  */
 export function SpaceWorkspace({
   tenant,
+  session,
   actions,
+  membersAccess,
 }: {
   tenant: GatewayTenant;
+  /** The verified session the space was authorised for. */
+  session: GatewaySession;
   actions: GatewayGroupActions;
+  membersAccess: GatewayMembersAccess;
 }) {
   const { t } = useTranslation("openhands");
   const spaceLabel = useSpaceLabel();
+  const membersScope = gatewayMembersScope(session, tenant);
   return (
     <div data-testid="gateway-space" className="flex flex-col items-center">
       <div className="flex flex-col items-center gap-1 pt-12 text-center">
@@ -48,6 +61,19 @@ export function SpaceWorkspace({
         </p>
         <GatewayGroupControls tenant={tenant} actions={actions} />
       </div>
+      {canManageGroupMembers(tenant) && (
+        <GatewayMembers
+          tenantId={tenant.id}
+          expectedActor={{ issuer: session.issuer, subject: session.subject }}
+          onUnauthenticated={() =>
+            membersAccess.onUnauthenticated(membersScope)
+          }
+          onAccessChanged={(change) =>
+            membersAccess.onAccessChanged(membersScope, change)
+          }
+          className="mt-8 w-full max-w-3xl px-4"
+        />
+      )}
       <GatewayStatusCard
         testId="gateway-execution-unavailable"
         headingLevel="h2"

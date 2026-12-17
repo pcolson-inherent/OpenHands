@@ -1,10 +1,12 @@
 import {
-  GATEWAY_MEMBERS_COLLECTION_SEGMENT,
-  GATEWAY_MEMBERS_CSRF_HEADER,
-  GATEWAY_MEMBERS_SESSION_PATH,
-  GATEWAY_MEMBERS_TENANTS_PATH,
-  GATEWAY_MEMBERS_TRANSFER_SEGMENT,
-} from "./gateway-members-config";
+  GATEWAY_CSRF_HEADER,
+  GATEWAY_HTTP_STATUS,
+  GATEWAY_MEMBERS_SEGMENT,
+  GATEWAY_OWNERSHIP_TRANSFER_SEGMENT,
+  GATEWAY_ROLES,
+  GATEWAY_SESSION_PATH,
+  GATEWAY_TENANTS_PATH,
+} from "../gateway-config";
 import type {
   GatewayAssignableRole,
   GatewayMember,
@@ -16,24 +18,21 @@ import type {
   GatewayMembersFailure,
 } from "./gateway-members-types";
 
-const HTTP_UNAUTHORIZED = 401;
-const HTTP_FORBIDDEN = 403;
-const HTTP_NOT_FOUND = 404;
-const HTTP_CONFLICT = 409;
-const HTTP_BAD_REQUEST = 400;
-const HTTP_PAYLOAD_TOO_LARGE = 413;
-const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
+const {
+  unauthorized: HTTP_UNAUTHORIZED,
+  forbidden: HTTP_FORBIDDEN,
+  notFound: HTTP_NOT_FOUND,
+  conflict: HTTP_CONFLICT,
+  badRequest: HTTP_BAD_REQUEST,
+  payloadTooLarge: HTTP_PAYLOAD_TOO_LARGE,
+  unsupportedMediaType: HTTP_UNSUPPORTED_MEDIA_TYPE,
+} = GATEWAY_HTTP_STATUS;
 
 const CANONICAL_UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
 
-const ROLES: readonly GatewayMemberRole[] = [
-  "owner",
-  "admin",
-  "member",
-  "reader",
-];
+const ROLES: readonly GatewayMemberRole[] = GATEWAY_ROLES;
 const ASSIGNABLE_ROLES: readonly GatewayAssignableRole[] = [
   "admin",
   "member",
@@ -95,7 +94,7 @@ function gatewayUrl(path: string): string {
 }
 
 function tenantPath(tenantId: string, ...segments: string[]): string {
-  return [GATEWAY_MEMBERS_TENANTS_PATH, tenantId, ...segments]
+  return [GATEWAY_TENANTS_PATH, tenantId, ...segments]
     .map((segment, index) =>
       index === 0 ? segment : `/${encodeURIComponent(segment)}`,
     )
@@ -161,7 +160,7 @@ interface MembersSession extends GatewayMembersActor {
 }
 
 async function fetchSession(signal?: AbortSignal): Promise<MembersSession> {
-  const response = await send(GATEWAY_MEMBERS_SESSION_PATH, {
+  const response = await send(GATEWAY_SESSION_PATH, {
     headers: { Accept: "application/json" },
     signal,
   });
@@ -271,18 +270,24 @@ function requireTenant(tenantId: string) {
 /**
  * Reads the members of one group. The identity of the session is read before
  * and after the list: if it changed meanwhile the result is refused, so a list
- * is never attributed to the wrong account.
+ * is never attributed to the wrong account. When the caller says which account
+ * its screen is for (`expectedActor`), a session of any other account is
+ * refused before the list is even requested.
  */
 export async function loadGatewayMembers(
   tenantId: string,
   signal?: AbortSignal,
+  expectedActor?: GatewayMembersActor,
 ): Promise<GatewayMemberList> {
   requireTenant(tenantId);
   const before = await fetchSession(signal);
-  const response = await send(
-    tenantPath(tenantId, GATEWAY_MEMBERS_COLLECTION_SEGMENT),
-    { headers: { Accept: "application/json" }, signal },
-  );
+  if (expectedActor && !sameActor(before, expectedActor)) {
+    throw new GatewayMembersError("account_changed");
+  }
+  const response = await send(tenantPath(tenantId, GATEWAY_MEMBERS_SEGMENT), {
+    headers: { Accept: "application/json" },
+    signal,
+  });
   if (!response.ok) throw await failureOf(response);
   let body: unknown;
   try {
@@ -312,7 +317,7 @@ function routeOf(tenantId: string, command: GatewayMembersCommand): Route {
   if (!isCanonicalGatewayUuid(command.userId)) {
     throw new GatewayMembersError("invalid_request");
   }
-  const collection = tenantPath(tenantId, GATEWAY_MEMBERS_COLLECTION_SEGMENT);
+  const collection = tenantPath(tenantId, GATEWAY_MEMBERS_SEGMENT);
   switch (command.type) {
     case "add":
       if (!isAssignableRole(command.role)) {
@@ -340,7 +345,7 @@ function routeOf(tenantId: string, command: GatewayMembersCommand): Route {
     case "transfer":
       return {
         method: "POST",
-        path: tenantPath(tenantId, GATEWAY_MEMBERS_TRANSFER_SEGMENT),
+        path: tenantPath(tenantId, GATEWAY_OWNERSHIP_TRANSFER_SEGMENT),
         body: { user_id: command.userId },
       };
     default:
@@ -372,7 +377,7 @@ export async function runGatewayMembersCommand({
   }
   const headers: Record<string, string> = {
     Accept: "application/json",
-    [GATEWAY_MEMBERS_CSRF_HEADER]: session.csrfToken,
+    [GATEWAY_CSRF_HEADER]: session.csrfToken,
   };
   if (route.body) headers["Content-Type"] = "application/json";
   const response = await send(route.path, {

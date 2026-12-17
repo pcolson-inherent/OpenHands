@@ -12,6 +12,7 @@ const DONE_KEYS: Record<GatewayGroupAction, I18nKey> = {
   renamed: I18nKey.GATEWAY$NOTICE_GROUP_RENAMED,
   archived: I18nKey.GATEWAY$NOTICE_GROUP_ARCHIVED,
   left: I18nKey.GATEWAY$NOTICE_GROUP_LEFT,
+  transferred: I18nKey.GATEWAY$MEMBERS_DONE_TRANSFERRED,
 };
 
 const REFUSED_KEYS = {
