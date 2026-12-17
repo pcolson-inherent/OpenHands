@@ -70,23 +70,19 @@ Every write is same origin, uses the session cookie, sends the session's
 `csrf_token` in `X-CSRF-Token` (the browser adds `Origin`) and never sends an
 identity, a tenant or an id the client chose. A personal space has no controls.
 
-**`can_create_group` contract (to be provided by the gateway).** Creation is
+**Group creation permission.** Creation is
 allowed by an explicit capability, never inferred from a role or a group
 membership. Canvas reads the top level boolean `can_create_group` of
 `GET /v1/tenants`, from the same request that lists the spaces, so it is
 refreshed with them. Only the JSON value `true` enables the button; absent,
 `false`, `null`, a string or any other value hides it. The gateway must still
 authorize `POST /v1/groups` itself (`GATEWAY_GROUP_CREATORS`, 403 otherwise).
-The field is not in `gateway/api/openapi.json` yet.
-
-**Backend prerequisites.** At commits `e32a54e` (groups) and `9d9b890`
-(memberships), the gateway mounts only the membership routes behind the session
-and enforces `Origin` and `X-CSRF-Token` on them. The `/v1/groups` handler is
-not mounted, does not check `Origin` or `X-CSRF-Token` and is not in the served
-OpenAPI. Create, rename and archive therefore need that integration (session
-middleware, the same `Origin` and CSRF checks as the membership routes,
-OpenAPI entries, `can_create_group`) before they can work end to end. Leave
-already matches the served contract.
+The managed gateway declares the optional field in the OpenAPI SpaceList
+schema. A group disappears from the list once archived. The group write
+routes require registration behind the same Origin and CSRF middleware as
+membership changes. The leave endpoint returns 409 for a synchronized-only
+membership. A separate synchronized grant can preserve group access after a
+manual membership ends.
 
 After every success, and after a 401, 403, 404 or 409, Canvas revalidates the
 whole access query (session and spaces) and shows what the gateway lists now.
