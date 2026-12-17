@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Revocable sessions</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Revocable sessions</b><a href="#f0">gateway/README.md · +26 −2</a><a href="#f1">api/openapi.json · +1 −1</a><a href="#f2">session/config.go · +165 −0</a><a href="#f3">session/doc.go · +65 −0</a><a href="#f4">session/flows.go · +135 −0</a><a href="#f5">session/flows_test.go · +227 −0</a><a href="#f6">session/helpers_test.go · +254 −0</a><a href="#f7">session/http.go · +308 −0</a><a href="#f8">session/integration_test.go · +241 −0</a><a href="#f9">session/manager.go · +306 −0</a><a href="#f10">session/manager_test.go · +591 −0</a><a href="#f11">session/memstore.go · +169 −0</a><a href="#f12">session/memstore_test.go · +28 −0</a><a href="#f13">pgstore/doc.go · +70 −0</a><a href="#f14">pgstore/errors.go · +27 −0</a><a href="#f15">pgstore/manager_test.go · +144 −0</a><a href="#f16">pgstore/migration_test.go · +131 −0</a><a href="#f17">pgstore/postgres_test.go · +211 −0</a><a href="#f18">pgstore/sealing.go · +96 −0</a><a href="#f19">pgstore/sessions.go · +298 −0</a><a href="#f20">pgstore/sessions_test.go · +459 −0</a><a href="#f21">pgstore/transactions.go · +144 −0</a><a href="#f22">pgstore/transactions_test.go · +320 −0</a><a href="#f23">session/sealing.go · +77 −0</a><a href="#f24">sessiontest/contract.go · +249 −0</a><a href="#f25">session/store.go · +103 −0</a><a href="#f26">sql/0003_sessions.down.sql · +9 −0</a><a href="#f27">sql/0003_sessions.up.sql · +135 −0</a></nav><main><small>OPENHANDS / GATEWAY · ISSUE 6</small>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Revocable sessions</b><a href="#f0">gateway/README.md · +28 −2</a><a href="#f1">api/openapi.json · +1 −1</a><a href="#f2">session/config.go · +165 −0</a><a href="#f3">session/doc.go · +66 −0</a><a href="#f4">session/flows.go · +143 −0</a><a href="#f5">session/flows_test.go · +255 −0</a><a href="#f6">session/helpers_test.go · +257 −0</a><a href="#f7">session/http.go · +322 −0</a><a href="#f8">session/integration_test.go · +241 −0</a><a href="#f9">session/manager.go · +320 −0</a><a href="#f10">session/manager_test.go · +657 −0</a><a href="#f11">session/memstore.go · +180 −0</a><a href="#f12">session/memstore_test.go · +28 −0</a><a href="#f13">pgstore/doc.go · +70 −0</a><a href="#f14">pgstore/errors.go · +27 −0</a><a href="#f15">pgstore/manager_test.go · +144 −0</a><a href="#f16">pgstore/migration_test.go · +131 −0</a><a href="#f17">pgstore/postgres_test.go · +211 −0</a><a href="#f18">pgstore/sealing.go · +96 −0</a><a href="#f19">pgstore/sessions.go · +308 −0</a><a href="#f20">pgstore/sessions_test.go · +459 −0</a><a href="#f21">pgstore/transactions.go · +144 −0</a><a href="#f22">pgstore/transactions_test.go · +320 −0</a><a href="#f23">session/sealing.go · +86 −0</a><a href="#f24">sessiontest/contract.go · +267 −0</a><a href="#f25">session/store.go · +106 −0</a><a href="#f26">sql/0003_sessions.down.sql · +9 −0</a><a href="#f27">sql/0003_sessions.up.sql · +135 −0</a></nav><main><small>OPENHANDS / GATEWAY · ISSUE 6</small>
 <h1>What happens to an open stream after logout?</h1>
-<p>Each replica tracks its active streams. A successful logout removes the shared session and cancels local flows immediately. The other replica checks the same session on its next sweep. A failed storage check also closes the stream.</p>
+<p>Each replica tracks its active streams. A successful logout removes the shared session and cancels local flows immediately. A stream registers before checking session validity again. A failed logout preserves the cookie for retry. The other replica checks the same session on its next sweep. A failed storage check also closes the stream.</p>
 <svg viewBox="0 0 720 235" role="img" aria-label="Logout on replica A deletes the shared session. Replica B checks the store and closes its stream.">
 <g fill="#e1ecfa"><rect x="10" width="190" height="44" rx="8"/><rect x="520" width="190" height="44" rx="8"/></g>
 <rect x="255" width="210" height="44" rx="8" fill="#efe4fc"/>
@@ -12,10 +12,10 @@
 <rect x="10" y="192" width="190" height="38" rx="8" fill="#ffe1ce"/><rect x="520" y="192" width="190" height="38" rx="8" fill="#ffe1ce"/>
 <text x="105" y="216">Cancel local streams</text><text x="615" y="216">Cancel remote streams</text></svg>
 <h2>Browser and storage</h2>
-<p>An opaque Secure, HttpOnly, SameSite=Lax cookie identifies the session. A mutation requires an allowed origin and a session-bound CSRF token. Rotation compares the current key under a row lock. The previous cookie has ten seconds of overlap by default. A late replay revokes the session. PostgreSQL stores cookie digests and sealed provider tokens. A separate atomic deletion consumes the OIDC login transaction once across replicas.</p>
+<p>An opaque Secure, HttpOnly, SameSite=Lax cookie identifies the session. A mutation requires an allowed origin and a session-bound CSRF token. Rotation compares the current key under a row lock. The previous cookie has ten seconds of overlap by default. During overlap any holder of the previous cookie can recover the same successor from either replica. Recovery does not extend the deadline. A late replay revokes the session. PostgreSQL stores cookie digests and sealed provider tokens. A separate atomic deletion consumes the OIDC login transaction once across replicas.</p>
 <aside>Profile data remains readable in the database. Restrict database access, configure capacity limits and run cleanup. Open streams alone do not renew idle time. The executable still needs startup wiring before browser activation.</aside>
-<h2>Reproduce with Docker</h2><p>From gateway run <code>SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...</code>. The TLS browser simulation covered login, logout and replay. Two session managers shared a disposable PostgreSQL database for provisioning, rotation and revocation tests. No live identity provider or cluster was contacted.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +26 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
-index 018c6c1..df78b79 100644
+<h2>Reproduce with Docker</h2><p>From gateway run <code>SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...</code>. The TLS browser simulation covered login, logout and replay. Two session managers shared a disposable PostgreSQL database for provisioning, rotation and revocation tests. No live identity provider or cluster was contacted.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +28 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index 018c6c1..13de925 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
 @@ -67,8 +67,8 @@ business route answers 503.
@@ -29,7 +29,7 @@ index 018c6c1..df78b79 100644
  public HTTPS callback URL. The default login transaction store supports one
  replica only. Use a shared atomic transaction store before scaling out.
 
-@@ -96,3 +96,27 @@ Go 1.26 or later is required. The OIDC package uses go-oidc and oauth2.
+@@ -96,3 +96,29 @@ Go 1.26 or later is required. The OIDC package uses go-oidc and oauth2.
  every response documented in `openapi.json` is produced, that nothing
  undocumented is returned, and that the `Problem.code` enum matches the codes
  emitted (401, 403, 503 and 400 included).
@@ -45,6 +45,8 @@ index 018c6c1..df78b79 100644
 +The browser receives an opaque Secure, HttpOnly, SameSite=Lax cookie.
 +The default lifetimes are eight hours absolute and thirty minutes idle.
 +Rotation happens after fifteen minutes with ten seconds of overlap.
++During overlap, any holder of the previous cookie can recover the same
++successor on either replica. This does not extend the deadline.
 +A later replay revokes the session. Mutations require an allowed origin
 +and a session-bound CSRF token. WebSocket handshakes require Origin.
 +Local logout cancels local streams immediately. Other replicas recheck
@@ -57,7 +59,7 @@ index 018c6c1..df78b79 100644
 +```sh
 +SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
 +```</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
 index 850c014..b7e65d8 100644
 --- a/gateway/api/openapi.json
 +++ b/gateway/api/openapi.json
@@ -70,7 +72,7 @@ index 850c014..b7e65d8 100644
        }
      },
      &quot;parameters&quot;: {</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/config.go#L66">gateway/internal/session/config.go:66</a><details><summary>Source changes · +165 −0</summary><pre>diff --git a/gateway/internal/session/config.go b/gateway/internal/session/config.go
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/config.go#L66">gateway/internal/session/config.go:66</a><details><summary>Source changes · +165 −0</summary><pre>diff --git a/gateway/internal/session/config.go b/gateway/internal/session/config.go
 new file mode 100644
 index 0000000..507519d
 --- /dev/null
@@ -241,12 +243,12 @@ index 0000000..507519d
 +&#9;}
 +&#9;return false
 +}</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/doc.go#L1">gateway/internal/session/doc.go:1</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/session/doc.go b/gateway/internal/session/doc.go
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/doc.go#L1">gateway/internal/session/doc.go:1</a><details><summary>Source changes · +66 −0</summary><pre>diff --git a/gateway/internal/session/doc.go b/gateway/internal/session/doc.go
 new file mode 100644
-index 0000000..8803fef
+index 0000000..1153d28
 --- /dev/null
 +++ b/gateway/internal/session/doc.go
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,66 @@
 +// Package session implements the managed-mode web sessions of the gateway
 +// (issue #6): what happens after oidc (#5) has verified a login and before any
 +// request reaches the tenant authorisation and kagent.
@@ -260,9 +262,8 @@ index 0000000..8803fef
 +// # Guarantees
 +//
 +//   - The browser holds one opaque cookie, &quot;__Host-gateway-session&quot; (Secure,
-+//     HttpOnly, SameSite=Lax, Path=/, no Domain): 256 random bits and nothing
-+//     else. No OIDC token, claim or identifier ever reaches a cookie, a header,
-+//     a body or a log.
++//     HttpOnly, SameSite=Lax, Path=/, no Domain): a random 256-bit initial value.
++//     The cookie carries no OIDC token, claim or account identifier.
 +//   - The store sees the SHA-256 digest of that value, never the value, and the
 +//     access, refresh and ID tokens only AES-256-GCM sealed under TokenKey and
 +//     bound to the session id: a database leak yields neither usable cookies
@@ -274,7 +275,9 @@ index 0000000..8803fef
 +//   - The cookie value is rotated every RotateAfter (default 15m) and at every
 +//     login (an existing session presented at login is revoked: no fixation).
 +//     The previous value stays valid RotationGrace (default 10s) for requests in
-+//     flight; presenting it later is a replay and revokes the whole session.
++//     flight. During grace a retry can recover the same successor using a
++//     dedicated HMAC key and the prior cookie. Recovery never extends grace.
++//     Presenting it after grace revokes the whole session.
 +//   - Mutations (anything but GET, HEAD, OPTIONS, TRACE) with a session need an
 +//     allowed Origin and the session&#x27;s CSRF token in X-CSRF-Token. Streams
 +//     (SSE, WebSocket) need an allowed Origin, mandatory on a WebSocket
@@ -312,12 +315,12 @@ index 0000000..8803fef
 +// and Stream answer unavailable when it did not run, so a wiring mistake fails
 +// closed instead of skipping CSRF, Origin and rotation.
 +package session</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/flows.go#L32">gateway/internal/session/flows.go:32</a><details><summary>Source changes · +135 −0</summary><pre>diff --git a/gateway/internal/session/flows.go b/gateway/internal/session/flows.go
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/flows.go#L32">gateway/internal/session/flows.go:32</a><details><summary>Source changes · +143 −0</summary><pre>diff --git a/gateway/internal/session/flows.go b/gateway/internal/session/flows.go
 new file mode 100644
-index 0000000..1e5d998
+index 0000000..9559783
 --- /dev/null
 +++ b/gateway/internal/session/flows.go
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,143 @@
 +package session
 +
 +import (
@@ -419,8 +422,16 @@ index 0000000..1e5d998
 +&#9;&#9;&#9;m.cfg.Logger.Error(&quot;session: cannot validate open flows, closing them&quot;, &quot;error&quot;, err)
 +&#9;&#9;&#9;m.flows.closeSession(id, ErrUnavailable)
 +&#9;&#9;case m.dead(rec, m.cfg.Now()):
-+&#9;&#9;&#9;if err := m.revoke(ctx, id, ErrExpired); err != nil {
-+&#9;&#9;&#9;&#9;m.cfg.Logger.Error(&quot;session: cannot delete expired session&quot;, &quot;error&quot;, err)
++&#9;&#9;&#9;now := m.cfg.Now()
++&#9;&#9;&#9;deleted, err := m.cfg.Store.Expire(ctx, id, now, now.Add(-m.cfg.IdleTTL))
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;m.flows.closeSession(id, ErrUnavailable)
++&#9;&#9;&#9;} else if deleted {
++&#9;&#9;&#9;&#9;m.flows.closeSession(id, ErrExpired)
++&#9;&#9;&#9;} else if current, err := m.cfg.Store.GetByID(ctx, id); errors.Is(err, ErrNotFound) {
++&#9;&#9;&#9;&#9;m.flows.closeSession(id, ErrRevoked)
++&#9;&#9;&#9;} else if err != nil || m.dead(current, now) {
++&#9;&#9;&#9;&#9;m.flows.closeSession(id, ErrUnavailable)
 +&#9;&#9;&#9;}
 +&#9;&#9;}
 +&#9;}
@@ -453,12 +464,12 @@ index 0000000..1e5d998
 +&#9;&#9;}
 +&#9;}
 +}</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/flows_test.go#L16">gateway/internal/session/flows_test.go:16</a><details><summary>Source changes · +227 −0</summary><pre>diff --git a/gateway/internal/session/flows_test.go b/gateway/internal/session/flows_test.go
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/flows_test.go#L16">gateway/internal/session/flows_test.go:16</a><details><summary>Source changes · +255 −0</summary><pre>diff --git a/gateway/internal/session/flows_test.go b/gateway/internal/session/flows_test.go
 new file mode 100644
-index 0000000..c612322
+index 0000000..adab731
 --- /dev/null
 +++ b/gateway/internal/session/flows_test.go
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,255 @@
 +package session_test
 +
 +import (
@@ -473,10 +484,10 @@ index 0000000..c612322
 +)
 +
 +// openFlow starts a /stream request in the background and returns once the
-+// manager has registered it.
++// handler has started after session revalidation.
 +func (e *env) openFlow(c *http.Cookie, opts ...reqOpt) (status &lt;-chan int) {
 +&#9;e.t.Helper()
-+&#9;before := e.m.ActiveFlows()
++
 +&#9;ch := make(chan int, 1)
 +&#9;req := httptest.NewRequest(&quot;GET&quot;, &quot;https://gateway.example/stream&quot;, nil)
 +&#9;req.AddCookie(c)
@@ -488,7 +499,13 @@ index 0000000..c612322
 +&#9;&#9;e.h.ServeHTTP(rec, req)
 +&#9;&#9;ch &lt;- rec.Code
 +&#9;}()
-+&#9;eventually(e.t, &quot;flow registration&quot;, func() bool { return e.m.ActiveFlows() == before+1 })
++&#9;select {
++&#9;case &lt;-e.opened:
++&#9;case code := &lt;-ch:
++&#9;&#9;e.t.Fatalf(&quot;stream refused: %d&quot;, code)
++&#9;case &lt;-time.After(3 * time.Second):
++&#9;&#9;e.t.Fatal(&quot;stream did not start&quot;)
++&#9;}
 +&#9;return ch
 +}
 +
@@ -685,13 +702,35 @@ index 0000000..c612322
 +&#9;if _, err := e.store.GetByID(context.Background(), e.store.created[0].ID); !errors.Is(err, session.ErrNotFound) {
 +&#9;&#9;t.Errorf(&quot;expired session was not purged: %v&quot;, err)
 +&#9;}
++}
++
++func (s touchedDuringRead) GetByID(ctx context.Context, id string) (session.Record, error) {
++&#9;rec, err := s.Store.GetByID(ctx, id)
++&#9;if err == nil {
++&#9;&#9;err = s.Store.Touch(ctx, id, rec.LastSeenAt.Add(29*time.Minute))
++&#9;}
++&#9;return rec, err
++}
++
++func TestSweepPreservesFlowWhenAnotherReplicaRenewsActivity(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;c := e.login(&quot;alice&quot;)
++&#9;flow := e.openFlow(c)
++&#9;e.clock.Advance(31 * time.Minute)
++&#9;e.store.Store = touchedDuringRead{e.store.Store}
++&#9;e.m.Sweep(context.Background())
++&#9;e.expectOpen(flow)
++&#9;if err := e.m.RevokeSubject(context.Background(), testLogin(&quot;alice&quot;).Identity.Issuer, &quot;alice&quot;); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;e.expectClosed(flow, session.ErrRevoked)
 +}</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/helpers_test.go#L36">gateway/internal/session/helpers_test.go:36</a><details><summary>Source changes · +254 −0</summary><pre>diff --git a/gateway/internal/session/helpers_test.go b/gateway/internal/session/helpers_test.go
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/helpers_test.go#L36">gateway/internal/session/helpers_test.go:36</a><details><summary>Source changes · +257 −0</summary><pre>diff --git a/gateway/internal/session/helpers_test.go b/gateway/internal/session/helpers_test.go
 new file mode 100644
-index 0000000..fc1b776
+index 0000000..7eb821b
 --- /dev/null
 +++ b/gateway/internal/session/helpers_test.go
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,257 @@
 +package session_test
 +
 +import (
@@ -770,6 +809,7 @@ index 0000000..fc1b776
 +&#9;clock  *fakeClock
 +&#9;h      http.Handler
 +&#9;logs   *strings.Builder
++&#9;opened chan struct{}
 +&#9;closed chan error // causes reported by the /stream handler
 +&#9;logout atomic.Value
 +}
@@ -781,6 +821,7 @@ index 0000000..fc1b776
 +&#9;&#9;clock:  &amp;fakeClock{t: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)},
 +&#9;&#9;store:  &amp;spyStore{Store: session.NewMemoryStore(100)},
 +&#9;&#9;logs:   &amp;strings.Builder{},
++&#9;&#9;opened: make(chan struct{}, 8),
 +&#9;&#9;closed: make(chan error, 8),
 +&#9;}
 +&#9;cfg := session.Config{
@@ -831,6 +872,7 @@ index 0000000..fc1b776
 +&#9;mux.Handle(&quot;GET /stream&quot;, m.Stream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +&#9;&#9;w.WriteHeader(http.StatusOK)
 +&#9;&#9;w.(http.Flusher).Flush()
++&#9;&#9;e.opened &lt;- struct{}{}
 +&#9;&#9;&lt;-r.Context().Done()
 +&#9;&#9;e.closed &lt;- context.Cause(r.Context())
 +&#9;})))
@@ -946,12 +988,12 @@ index 0000000..fc1b776
 +&#9;&#9;time.Sleep(time.Millisecond)
 +&#9;}
 +}</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/http.go#L29">gateway/internal/session/http.go:29</a><details><summary>Source changes · +308 −0</summary><pre>diff --git a/gateway/internal/session/http.go b/gateway/internal/session/http.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/http.go#L29">gateway/internal/session/http.go:29</a><details><summary>Source changes · +322 −0</summary><pre>diff --git a/gateway/internal/session/http.go b/gateway/internal/session/http.go
 new file mode 100644
-index 0000000..02c2813
+index 0000000..7befdeb
 --- /dev/null
 +++ b/gateway/internal/session/http.go
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,322 @@
 +package session
 +
 +import (
@@ -1015,9 +1057,11 @@ index 0000000..02c2813
 +&#9;&#9;st := &amp;reqState{}
 +&#9;&#9;var rec Record
 +&#9;&#9;var viaPrevious bool
++&#9;&#9;var presented string
 +&#9;&#9;if c, err := r.Cookie(m.cookieName); err == nil {
 +&#9;&#9;&#9;var err error
-+&#9;&#9;&#9;rec, viaPrevious, err = m.resolve(r.Context(), c.Value)
++&#9;&#9;&#9;presented = c.Value
++&#9;&#9;&#9;rec, viaPrevious, err = m.resolve(r.Context(), presented)
 +&#9;&#9;&#9;switch {
 +&#9;&#9;&#9;case err == nil:
 +&#9;&#9;&#9;&#9;st.sess = m.sessionOf(rec)
@@ -1046,7 +1090,7 @@ index 0000000..02c2813
 +&#9;&#9;}
 +
 +&#9;&#9;if st.sess != nil {
-+&#9;&#9;&#9;m.rotate(r.Context(), w, rec, viaPrevious)
++&#9;&#9;&#9;m.rotate(r.Context(), w, rec, viaPrevious, presented)
 +&#9;&#9;}
 +&#9;&#9;next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, st)))
 +&#9;})
@@ -1156,12 +1200,12 @@ index 0000000..02c2813
 +&#9;&#9;&#9;writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
 +&#9;&#9;&#9;return
 +&#9;&#9;}
-+&#9;&#9;m.clearCookie(w)
 +&#9;&#9;if st.unavailable {
 +&#9;&#9;&#9;writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
 +&#9;&#9;&#9;return
 +&#9;&#9;}
 +&#9;&#9;if st.sess == nil {
++&#9;&#9;&#9;m.clearCookie(w)
 +&#9;&#9;&#9;w.WriteHeader(http.StatusNoContent)
 +&#9;&#9;&#9;return
 +&#9;&#9;}
@@ -1174,6 +1218,7 @@ index 0000000..02c2813
 +&#9;&#9;&#9;writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
 +&#9;&#9;&#9;return
 +&#9;&#9;}
++&#9;&#9;m.clearCookie(w)
 +&#9;&#9;if hook != nil &amp;&amp; tokErr == nil {
 +&#9;&#9;&#9;url, err := hook(r.Context(), tokens)
 +&#9;&#9;&#9;if err != nil {
@@ -1210,6 +1255,17 @@ index 0000000..02c2813
 +&#9;&#9;f := &amp;flow{sessionID: s.ID, cancel: cancel}
 +&#9;&#9;m.flows.add(f)
 +&#9;&#9;defer m.flows.remove(f)
++&#9;&#9;// Register first so a logout during this lookup also cancels ctx.
++&#9;&#9;current, err := m.cfg.Store.GetByID(ctx, s.ID)
++&#9;&#9;if errors.Is(err, ErrNotFound) || errors.Is(context.Cause(ctx), ErrRevoked) || (err == nil &amp;&amp; m.dead(current, m.cfg.Now())) {
++&#9;&#9;&#9;w.Header().Set(&quot;WWW-Authenticate&quot;, `Session realm=&quot;canvas&quot;`)
++&#9;&#9;&#9;writeProblem(w, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;if err != nil || ctx.Err() != nil {
++&#9;&#9;&#9;writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;&#9;return
++&#9;&#9;}
 +&#9;&#9;next.ServeHTTP(w, r.WithContext(ctx))
 +&#9;})
 +}
@@ -1260,7 +1316,7 @@ index 0000000..02c2813
 +&#9;mux.Handle(&quot;/&quot;, gateway)
 +&#9;return m.Middleware(mux)
 +}</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/integration_test.go#L32">gateway/internal/session/integration_test.go:32</a><details><summary>Source changes · +241 −0</summary><pre>diff --git a/gateway/internal/session/integration_test.go b/gateway/internal/session/integration_test.go
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/integration_test.go#L32">gateway/internal/session/integration_test.go:32</a><details><summary>Source changes · +241 −0</summary><pre>diff --git a/gateway/internal/session/integration_test.go b/gateway/internal/session/integration_test.go
 new file mode 100644
 index 0000000..84b3c5a
 --- /dev/null
@@ -1507,12 +1563,12 @@ index 0000000..84b3c5a
 +&#9;&#9;t.Fatalf(&quot;replayed cookie after logout = %d&quot;, rr.StatusCode)
 +&#9;}
 +}</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/manager.go#L40">gateway/internal/session/manager.go:40</a><details><summary>Source changes · +306 −0</summary><pre>diff --git a/gateway/internal/session/manager.go b/gateway/internal/session/manager.go
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/manager.go#L40">gateway/internal/session/manager.go:40</a><details><summary>Source changes · +320 −0</summary><pre>diff --git a/gateway/internal/session/manager.go b/gateway/internal/session/manager.go
 new file mode 100644
-index 0000000..095003f
+index 0000000..9af3953
 --- /dev/null
 +++ b/gateway/internal/session/manager.go
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,320 @@
 +package session
 +
 +import (
@@ -1667,17 +1723,29 @@ index 0000000..095003f
 +&#9;}
 +&#9;now := m.cfg.Now()
 +
++&#9;if m.dead(rec, now) {
++&#9;&#9;deleted, err := m.cfg.Store.Expire(ctx, rec.ID, now, now.Add(-m.cfg.IdleTTL))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return Record{}, false, errStoreFailure
++&#9;&#9;}
++&#9;&#9;if deleted {
++&#9;&#9;&#9;m.flows.closeSession(rec.ID, ErrExpired)
++&#9;&#9;&#9;return Record{}, false, errNoSession
++&#9;&#9;}
++&#9;&#9;// A concurrent touch, rotation or logout changed the snapshot.
++&#9;&#9;rec, err = m.cfg.Store.GetByKey(ctx, key)
++&#9;&#9;if errors.Is(err, ErrNotFound) {
++&#9;&#9;&#9;return Record{}, false, errNoSession
++&#9;&#9;}
++&#9;&#9;if err != nil || m.dead(rec, now) {
++&#9;&#9;&#9;return Record{}, false, errStoreFailure
++&#9;&#9;}
++&#9;}
 +&#9;if viaPrevious = rec.Key != key; viaPrevious &amp;&amp; !now.Before(rec.PreviousValidUntil) {
 +&#9;&#9;// A rotated cookie value outside its grace: someone kept a copy.
 +&#9;&#9;m.cfg.Logger.Warn(&quot;session: replay of a rotated cookie, revoking the session&quot;, &quot;session&quot;, rec.ID)
 +&#9;&#9;if err := m.revoke(ctx, rec.ID, ErrRevoked); err != nil {
 +&#9;&#9;&#9;m.cfg.Logger.Error(&quot;session: cannot revoke replayed session&quot;, &quot;error&quot;, err)
-+&#9;&#9;}
-+&#9;&#9;return Record{}, false, errNoSession
-+&#9;}
-+&#9;if m.dead(rec, now) {
-+&#9;&#9;if err := m.revoke(ctx, rec.ID, ErrExpired); err != nil {
-+&#9;&#9;&#9;m.cfg.Logger.Error(&quot;session: cannot delete expired session&quot;, &quot;error&quot;, err)
 +&#9;&#9;}
 +&#9;&#9;return Record{}, false, errNoSession
 +&#9;}
@@ -1705,14 +1773,16 @@ index 0000000..095003f
 +// rotate replaces the cookie value once it is RotateAfter old. A failure is
 +// not an authentication failure: the current value stays valid and rotation is
 +// retried on the next request.
-+func (m *Manager) rotate(ctx context.Context, w http.ResponseWriter, rec Record, viaPrevious bool) {
++func (m *Manager) rotate(ctx context.Context, w http.ResponseWriter, rec Record, viaPrevious bool, presented string) {
 +&#9;now := m.cfg.Now()
-+&#9;if viaPrevious || now.Sub(rec.RotatedAt) &lt; m.cfg.RotateAfter {
++&#9;if !viaPrevious &amp;&amp; now.Sub(rec.RotatedAt) &lt; m.cfg.RotateAfter {
 +&#9;&#9;return
 +&#9;}
-+&#9;token, err := randomToken()
-+&#9;if err != nil {
-+&#9;&#9;m.cfg.Logger.Error(&quot;session: cannot rotate&quot;, &quot;error&quot;, err)
++&#9;token := m.keys.successor(rec.ID, presented)
++&#9;if viaPrevious {
++&#9;&#9;if now.Before(rec.PreviousValidUntil) &amp;&amp; digest(token) == rec.Key {
++&#9;&#9;&#9;m.setCookie(w, token, rec.ExpiresAt.Sub(now))
++&#9;&#9;}
 +&#9;&#9;return
 +&#9;}
 +&#9;switch err := m.cfg.Store.Rotate(ctx, rec.ID, rec.Key, digest(token), now.Add(m.cfg.RotationGrace), now); {
@@ -1819,12 +1889,12 @@ index 0000000..095003f
 +&#9;}
 +&#9;return hex.EncodeToString(b), nil
 +}</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/manager_test.go#L20">gateway/internal/session/manager_test.go:20</a><details><summary>Source changes · +591 −0</summary><pre>diff --git a/gateway/internal/session/manager_test.go b/gateway/internal/session/manager_test.go
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/manager_test.go#L20">gateway/internal/session/manager_test.go:20</a><details><summary>Source changes · +657 −0</summary><pre>diff --git a/gateway/internal/session/manager_test.go b/gateway/internal/session/manager_test.go
 new file mode 100644
-index 0000000..ce6936b
+index 0000000..2896a0a
 --- /dev/null
 +++ b/gateway/internal/session/manager_test.go
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,657 @@
 +package session_test
 +
 +import (
@@ -2047,11 +2117,15 @@ index 0000000..ce6936b
 +&#9;// A request that left before the new cookie arrived still carries the old one.
 +&#9;e.clock.Advance(5 * time.Second)
 +&#9;rec = e.whoami(old)
-+&#9;if rec.Code != http.StatusOK || maybeSessionCookie(rec) != nil {
++&#9;if retry := maybeSessionCookie(rec); rec.Code != http.StatusOK || retry == nil || retry.Value != fresh.Value {
 +&#9;&#9;t.Fatalf(&quot;in-flight request with the previous cookie: %d / %v&quot;, rec.Code, maybeSessionCookie(rec))
 +&#9;}
 +&#9;if rec := e.whoami(fresh); rec.Code != http.StatusOK {
 +&#9;&#9;t.Fatalf(&quot;new cookie refused: %d&quot;, rec.Code)
++&#9;}
++&#9;e.clock.Advance(5 * time.Second)
++&#9;if w := e.whoami(old); w.Code != http.StatusUnauthorized {
++&#9;&#9;t.Fatal(&quot;recovery extended the original grace period&quot;)
 +&#9;}
 +}
 +
@@ -2415,13 +2489,75 @@ index 0000000..ce6936b
 +&#9;&#9;&#9;t.Errorf(&quot;log leaks %q:\n%s&quot;, secret, out)
 +&#9;&#9;}
 +&#9;}
++}
++
++func TestRevocationBetweenMiddlewareAndStreamPreventsDispatch(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;c := e.login(&quot;alice&quot;)
++&#9;req := httptest.NewRequest(&quot;GET&quot;, &quot;/stream&quot;, nil)
++&#9;req.AddCookie(c)
++&#9;origin(testOrigin)(req)
++&#9;w := httptest.NewRecorder()
++&#9;e.m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++&#9;&#9;if err := e.m.RevokeSubject(r.Context(), testLogin(&quot;alice&quot;).Identity.Issuer, &quot;alice&quot;); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;e.m.Stream(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
++&#9;&#9;&#9;t.Error(&quot;revoked stream dispatched&quot;)
++&#9;&#9;})).ServeHTTP(w, r)
++&#9;})).ServeHTTP(w, req)
++&#9;if w.Code != 401 || e.m.ActiveFlows() != 0 {
++&#9;&#9;t.Fatalf(&quot;status %d, active %d&quot;, w.Code, e.m.ActiveFlows())
++&#9;}
++}
++
++type failedDelete struct{ session.Store }
++
++func (s failedDelete) Revoke(context.Context, string) error { return errStoreDown }
++
++func TestLogoutKeepsCookieForRetryWhenDeleteFails(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;c := e.login(&quot;alice&quot;)
++&#9;token := e.csrfToken(c)
++&#9;store := e.store.Store
++&#9;e.store.Store = failedDelete{store}
++&#9;logout := func() *httptest.ResponseRecorder {
++&#9;&#9;return e.do(&quot;POST&quot;, &quot;/auth/logout&quot;, cookie(c), origin(testOrigin), csrf(token))
++&#9;}
++&#9;if w := logout(); w.Code != 503 || maybeSessionCookie(w) != nil {
++&#9;&#9;t.Errorf(&quot;failed logout lost cookie, status %d&quot;, w.Code)
++&#9;}
++&#9;e.store.Store = store
++&#9;if w := logout(); w.Code != 204 || sessionCookie(t, w).MaxAge &gt;= 0 {
++&#9;&#9;t.Fatal(&quot;logout retry failed&quot;)
++&#9;}
++}
++
++type touchedDuringRead struct{ session.Store }
++
++func (s touchedDuringRead) GetByKey(ctx context.Context, key string) (session.Record, error) {
++&#9;rec, err := s.Store.GetByKey(ctx, key)
++&#9;if err == nil {
++&#9;&#9;err = s.Store.Touch(ctx, rec.ID, rec.LastSeenAt.Add(29*time.Minute))
++&#9;}
++&#9;return rec, err
++}
++
++func TestIdleCheckPreservesConcurrentActivity(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;c := e.login(&quot;alice&quot;)
++&#9;e.clock.Advance(31 * time.Minute)
++&#9;e.store.Store = touchedDuringRead{e.store.Store}
++&#9;if w := e.whoami(c); w.Code != 200 {
++&#9;&#9;t.Fatalf(&quot;renewed session expired: %d&quot;, w.Code)
++&#9;}
 +}</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/memstore.go#L24">gateway/internal/session/memstore.go:24</a><details><summary>Source changes · +169 −0</summary><pre>diff --git a/gateway/internal/session/memstore.go b/gateway/internal/session/memstore.go
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/memstore.go#L24">gateway/internal/session/memstore.go:24</a><details><summary>Source changes · +180 −0</summary><pre>diff --git a/gateway/internal/session/memstore.go b/gateway/internal/session/memstore.go
 new file mode 100644
-index 0000000..6bab701
+index 0000000..3a6b0db
 --- /dev/null
 +++ b/gateway/internal/session/memstore.go
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,180 @@
 +package session
 +
 +import (
@@ -2552,6 +2688,17 @@ index 0000000..6bab701
 +&#9;delete(s.byID, id)
 +}
 +
++func (s *MemoryStore) Expire(_ context.Context, id string, now, idleBefore time.Time) (bool, error) {
++&#9;s.mu.Lock()
++&#9;defer s.mu.Unlock()
++&#9;r, ok := s.byID[id]
++&#9;if !ok || (r.ExpiresAt.After(now) &amp;&amp; r.LastSeenAt.After(idleBefore)) {
++&#9;&#9;return false, nil
++&#9;}
++&#9;s.deleteLocked(id)
++&#9;return true, nil
++}
++
 +// Revoke implements Store.
 +func (s *MemoryStore) Revoke(_ context.Context, id string) error {
 +&#9;s.mu.Lock()
@@ -2591,7 +2738,7 @@ index 0000000..6bab701
 +&#9;}
 +&#9;return len(dead), nil
 +}</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/memstore_test.go#L13">gateway/internal/session/memstore_test.go:13</a><details><summary>Source changes · +28 −0</summary><pre>diff --git a/gateway/internal/session/memstore_test.go b/gateway/internal/session/memstore_test.go
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/memstore_test.go#L13">gateway/internal/session/memstore_test.go:13</a><details><summary>Source changes · +28 −0</summary><pre>diff --git a/gateway/internal/session/memstore_test.go b/gateway/internal/session/memstore_test.go
 new file mode 100644
 index 0000000..07d9f94
 --- /dev/null
@@ -2625,7 +2772,7 @@ index 0000000..07d9f94
 +&#9;&#9;t.Fatalf(&quot;err = %v&quot;, err)
 +&#9;}
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/doc.go#L1">gateway/internal/session/pgstore/doc.go:1</a><details><summary>Source changes · +70 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/doc.go b/gateway/internal/session/pgstore/doc.go
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/doc.go#L1">gateway/internal/session/pgstore/doc.go:1</a><details><summary>Source changes · +70 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/doc.go b/gateway/internal/session/pgstore/doc.go
 new file mode 100644
 index 0000000..b86972c
 --- /dev/null
@@ -2701,7 +2848,7 @@ index 0000000..b86972c
 +// is used. Without Docker the tests skip; set SESSION_PG_REQUIRED=1 (CI) to
 +// fail instead.
 +package pgstore</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/errors.go#L13">gateway/internal/session/pgstore/errors.go:13</a><details><summary>Source changes · +27 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/errors.go b/gateway/internal/session/pgstore/errors.go
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/errors.go#L13">gateway/internal/session/pgstore/errors.go:13</a><details><summary>Source changes · +27 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/errors.go b/gateway/internal/session/pgstore/errors.go
 new file mode 100644
 index 0000000..231b076
 --- /dev/null
@@ -2734,9 +2881,9 @@ index 0000000..231b076
 +&#9;lockSessions     = &quot;openhands-gateway/pgstore/web_sessions&quot;
 +&#9;lockTransactions = &quot;openhands-gateway/pgstore/oidc_login_transactions&quot;
 +)</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/manager_test.go#L30">gateway/internal/session/pgstore/manager_test.go:30</a><details><summary>Source changes · +144 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/manager_test.go b/gateway/internal/session/pgstore/manager_test.go
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/manager_test.go#L30">gateway/internal/session/pgstore/manager_test.go:30</a><details><summary>Source changes · +144 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/manager_test.go b/gateway/internal/session/pgstore/manager_test.go
 new file mode 100644
-index 0000000..caf4205
+index 0000000..d1f4dfc
 --- /dev/null
 +++ b/gateway/internal/session/pgstore/manager_test.go
 @@ -0,0 +1,144 @@
@@ -2861,7 +3008,7 @@ index 0000000..caf4205
 +&#9;&#9;t.Fatalf(&quot;rotation: %d %v&quot;, code, set)
 +&#9;}
 +&#9;rotated := set[0]
-+&#9;if code, _, _ := whoami(a, cookie); code != http.StatusOK {
++&#9;if code, recovered, _ := whoami(a, cookie); code != http.StatusOK || len(recovered) != 1 || recovered[0].Value != rotated.Value {
 +&#9;&#9;t.Fatalf(&quot;the previous cookie is refused within the grace period: %d&quot;, code)
 +&#9;}
 +&#9;if code, _, _ := whoami(a, rotated); code != http.StatusOK {
@@ -2884,7 +3031,7 @@ index 0000000..caf4205
 +&#9;&#9;t.Fatalf(&quot;%d rows survive the revocation&quot;, n)
 +&#9;}
 +}</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/migration_test.go#L17">gateway/internal/session/pgstore/migration_test.go:17</a><details><summary>Source changes · +131 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/migration_test.go b/gateway/internal/session/pgstore/migration_test.go
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/migration_test.go#L17">gateway/internal/session/pgstore/migration_test.go:17</a><details><summary>Source changes · +131 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/migration_test.go b/gateway/internal/session/pgstore/migration_test.go
 new file mode 100644
 index 0000000..be1466c
 --- /dev/null
@@ -3021,7 +3168,7 @@ index 0000000..be1466c
 +&#9;&#9;}
 +&#9;}
 +}</pre></details></section>
-<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/postgres_test.go#L37">gateway/internal/session/pgstore/postgres_test.go:37</a><details><summary>Source changes · +211 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/postgres_test.go b/gateway/internal/session/pgstore/postgres_test.go
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/postgres_test.go#L37">gateway/internal/session/pgstore/postgres_test.go:37</a><details><summary>Source changes · +211 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/postgres_test.go b/gateway/internal/session/pgstore/postgres_test.go
 new file mode 100644
 index 0000000..ed2f911
 --- /dev/null
@@ -3238,7 +3385,7 @@ index 0000000..ed2f911
 +&#9;sort.Strings(out)
 +&#9;return out
 +}</pre></details></section>
-<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/sealing.go#L30">gateway/internal/session/pgstore/sealing.go:30</a><details><summary>Source changes · +96 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/sealing.go b/gateway/internal/session/pgstore/sealing.go
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/sealing.go#L30">gateway/internal/session/pgstore/sealing.go:30</a><details><summary>Source changes · +96 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/sealing.go b/gateway/internal/session/pgstore/sealing.go
 new file mode 100644
 index 0000000..e0b1d98
 --- /dev/null
@@ -3340,12 +3487,12 @@ index 0000000..e0b1d98
 +}
 +
 +func aad(key string) []byte { return []byte(&quot;oidc_login_transactions\x00&quot; + key) }</pre></details></section>
-<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/sessions.go#L34">gateway/internal/session/pgstore/sessions.go:34</a><details><summary>Source changes · +298 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/sessions.go b/gateway/internal/session/pgstore/sessions.go
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/sessions.go#L34">gateway/internal/session/pgstore/sessions.go:34</a><details><summary>Source changes · +308 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/sessions.go b/gateway/internal/session/pgstore/sessions.go
 new file mode 100644
-index 0000000..9c31dfd
+index 0000000..413b785
 --- /dev/null
 +++ b/gateway/internal/session/pgstore/sessions.go
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,308 @@
 +package pgstore
 +
 +import (
@@ -3596,6 +3743,16 @@ index 0000000..9c31dfd
 +&#9;return err
 +}
 +
++func (s *SessionStore) Expire(ctx context.Context, id string, now, idleBefore time.Time) (bool, error) {
++&#9;res, err := s.db.ExecContext(ctx,
++&#9;&#9;`DELETE FROM web_sessions WHERE id = $1 AND (expires_at &lt;= $2 OR last_seen_at &lt;= $3)`, id, now, idleBefore)
++&#9;if err != nil {
++&#9;&#9;return false, err
++&#9;}
++&#9;n, err := res.RowsAffected()
++&#9;return n == 1, err
++}
++
 +// Revoke implements session.Store. The keys go with the session (cascade).
 +func (s *SessionStore) Revoke(ctx context.Context, id string) error {
 +&#9;_, err := s.db.ExecContext(ctx, `DELETE FROM web_sessions WHERE id = $1`, id)
@@ -3644,7 +3801,7 @@ index 0000000..9c31dfd
 +&#9;}
 +&#9;return t.Time.UTC()
 +}</pre></details></section>
-<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/sessions_test.go#L22">gateway/internal/session/pgstore/sessions_test.go:22</a><details><summary>Source changes · +459 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/sessions_test.go b/gateway/internal/session/pgstore/sessions_test.go
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/sessions_test.go#L22">gateway/internal/session/pgstore/sessions_test.go:22</a><details><summary>Source changes · +459 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/sessions_test.go b/gateway/internal/session/pgstore/sessions_test.go
 new file mode 100644
 index 0000000..a07846e
 --- /dev/null
@@ -4109,7 +4266,7 @@ index 0000000..a07846e
 +&#9;}
 +&#9;return fmt.Sprint(counts)
 +}</pre></details></section>
-<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/transactions.go#L47">gateway/internal/session/pgstore/transactions.go:47</a><details><summary>Source changes · +144 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/transactions.go b/gateway/internal/session/pgstore/transactions.go
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/transactions.go#L47">gateway/internal/session/pgstore/transactions.go:47</a><details><summary>Source changes · +144 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/transactions.go b/gateway/internal/session/pgstore/transactions.go
 new file mode 100644
 index 0000000..ba62391
 --- /dev/null
@@ -4259,7 +4416,7 @@ index 0000000..ba62391
 +&#9;n, err := res.RowsAffected()
 +&#9;return int(n), err
 +}</pre></details></section>
-<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/pgstore/transactions_test.go#L26">gateway/internal/session/pgstore/transactions_test.go:26</a><details><summary>Source changes · +320 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/transactions_test.go b/gateway/internal/session/pgstore/transactions_test.go
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/pgstore/transactions_test.go#L26">gateway/internal/session/pgstore/transactions_test.go:26</a><details><summary>Source changes · +320 −0</summary><pre>diff --git a/gateway/internal/session/pgstore/transactions_test.go b/gateway/internal/session/pgstore/transactions_test.go
 new file mode 100644
 index 0000000..1cf3bdf
 --- /dev/null
@@ -4585,12 +4742,12 @@ index 0000000..1cf3bdf
 +&#9;&#9;t.Errorf(&quot;Take on a closed database: %v&quot;, err)
 +&#9;}
 +}</pre></details></section>
-<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/sealing.go#L23">gateway/internal/session/sealing.go:23</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/internal/session/sealing.go b/gateway/internal/session/sealing.go
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/sealing.go#L24">gateway/internal/session/sealing.go:24</a><details><summary>Source changes · +86 −0</summary><pre>diff --git a/gateway/internal/session/sealing.go b/gateway/internal/session/sealing.go
 new file mode 100644
-index 0000000..e4f4111
+index 0000000..0d141d4
 --- /dev/null
 +++ b/gateway/internal/session/sealing.go
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,86 @@
 +package session
 +
 +import (
@@ -4609,8 +4766,9 @@ index 0000000..e4f4111
 +// keys derives independent sub keys from TokenKey, one per purpose, so that a
 +// value valid for one purpose can never be replayed for another.
 +type keys struct {
-+&#9;aead cipher.AEAD
-+&#9;csrf []byte
++&#9;aead     cipher.AEAD
++&#9;csrf     []byte
++&#9;rotation []byte
 +}
 +
 +func derive(master []byte, purpose string) []byte {
@@ -4628,7 +4786,15 @@ index 0000000..e4f4111
 +&#9;if err != nil {
 +&#9;&#9;return nil, err
 +&#9;}
-+&#9;return &amp;keys{aead: aead, csrf: derive(master, &quot;csrf/v1&quot;)}, nil
++&#9;return &amp;keys{aead: aead, csrf: derive(master, &quot;csrf/v1&quot;), rotation: derive(master, &quot;rotation/v1&quot;)}, nil
++}
++
++// A replica can reissue a lost rotation response only with the original
++// cookie. The database contains only digests of both values.
++func (k *keys) successor(id, presented string) string {
++&#9;mac := hmac.New(sha256.New, k.rotation)
++&#9;mac.Write([]byte(id + &quot;\x00&quot; + presented))
++&#9;return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 +}
 +
 +// seal encrypts the tokens. The session id is authenticated as additional
@@ -4668,12 +4834,12 @@ index 0000000..e4f4111
 +&#9;m.Write([]byte(sessionID))
 +&#9;return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 +}</pre></details></section>
-<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/sessiontest/contract.go#L23">gateway/internal/session/sessiontest/contract.go:23</a><details><summary>Source changes · +249 −0</summary><pre>diff --git a/gateway/internal/session/sessiontest/contract.go b/gateway/internal/session/sessiontest/contract.go
+<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/sessiontest/contract.go#L23">gateway/internal/session/sessiontest/contract.go:23</a><details><summary>Source changes · +267 −0</summary><pre>diff --git a/gateway/internal/session/sessiontest/contract.go b/gateway/internal/session/sessiontest/contract.go
 new file mode 100644
-index 0000000..24470ec
+index 0000000..695dd0b
 --- /dev/null
 +++ b/gateway/internal/session/sessiontest/contract.go
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,267 @@
 +// Package sessiontest holds the behavioural contract every session.Store must
 +// satisfy. A durable implementation (Postgres, #4) runs it against a real
 +// database:
@@ -4716,6 +4882,24 @@ index 0000000..24470ec
 +&#9;run := func(name string, f func(t *testing.T, s session.Store)) {
 +&#9;&#9;t.Run(name, func(t *testing.T) { f(t, newStore(t)) })
 +&#9;}
++
++&#9;run(&quot;expiry checks the latest activity atomically&quot;, func(t *testing.T, s session.Store) {
++&#9;&#9;if err := s.Create(ctx, record(&quot;id1&quot;, &quot;k1&quot;, &quot;alice&quot;)); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if err := s.Touch(ctx, &quot;id1&quot;, t0.Add(time.Minute)); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if deleted, err := s.Expire(ctx, &quot;id1&quot;, t0.Add(time.Hour), t0); err != nil || deleted {
++&#9;&#9;&#9;t.Fatalf(&quot;renewed session: deleted=%v err=%v&quot;, deleted, err)
++&#9;&#9;}
++&#9;&#9;if deleted, err := s.Expire(ctx, &quot;id1&quot;, t0.Add(time.Hour), t0.Add(time.Minute)); err != nil || !deleted {
++&#9;&#9;&#9;t.Fatalf(&quot;idle session: deleted=%v err=%v&quot;, deleted, err)
++&#9;&#9;}
++&#9;&#9;if _, err := s.GetByKey(ctx, &quot;k1&quot;); !errors.Is(err, session.ErrNotFound) {
++&#9;&#9;&#9;t.Fatalf(&quot;key survived expiry: %v&quot;, err)
++&#9;&#9;}
++&#9;})
 +
 +&#9;run(&quot;create then get by key and id&quot;, func(t *testing.T, s session.Store) {
 +&#9;&#9;if err := s.Create(ctx, record(&quot;id1&quot;, &quot;k1&quot;, &quot;alice&quot;)); err != nil {
@@ -4923,12 +5107,12 @@ index 0000000..24470ec
 +&#9;&#9;}
 +&#9;})
 +}</pre></details></section>
-<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/internal/session/store.go#L1">gateway/internal/session/store.go:1</a><details><summary>Source changes · +103 −0</summary><pre>diff --git a/gateway/internal/session/store.go b/gateway/internal/session/store.go
+<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/internal/session/store.go#L1">gateway/internal/session/store.go:1</a><details><summary>Source changes · +106 −0</summary><pre>diff --git a/gateway/internal/session/store.go b/gateway/internal/session/store.go
 new file mode 100644
-index 0000000..a8cd622
+index 0000000..f46db05
 --- /dev/null
 +++ b/gateway/internal/session/store.go
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,106 @@
 +package session
 +
 +import (
@@ -5024,6 +5208,9 @@ index 0000000..a8cd622
 +&#9;// Rotate replaces Key=oldKey by newKey, keeps oldKey as PreviousKey until
 +&#9;// graceUntil and sets RotatedAt to at.
 +&#9;Rotate(ctx context.Context, id, oldKey, newKey string, graceUntil, at time.Time) error
++&#9;// Expire atomically deletes only if absolute or idle expiry still holds.
++&#9;// It returns true only for a deleted row.
++&#9;Expire(ctx context.Context, id string, now, idleBefore time.Time) (bool, error)
 +&#9;// Revoke deletes one session. Unknown ids are not an error.
 +&#9;Revoke(ctx context.Context, id string) error
 +&#9;// RevokeSubject deletes every session of an identity and returns their ids.
@@ -5032,7 +5219,7 @@ index 0000000..a8cd622
 +&#9;// LastSeenAt is not after idleBefore, and returns how many it deleted.
 +&#9;Purge(ctx context.Context, expiredBefore, idleBefore time.Time) (int, error)
 +}</pre></details></section>
-<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/migrations/sql/0003_sessions.down.sql#L3">gateway/migrations/sql/0003_sessions.down.sql:3</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/migrations/sql/0003_sessions.down.sql b/gateway/migrations/sql/0003_sessions.down.sql
+<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/migrations/sql/0003_sessions.down.sql#L3">gateway/migrations/sql/0003_sessions.down.sql:3</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/migrations/sql/0003_sessions.down.sql b/gateway/migrations/sql/0003_sessions.down.sql
 new file mode 100644
 index 0000000..45ba80e
 --- /dev/null
@@ -5047,7 +5234,7 @@ index 0000000..45ba80e
 +DROP FUNCTION IF EXISTS web_sessions_require_current_key();
 +
 +COMMIT;</pre></details></section>
-<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6cd42af3da5c7ca51aebf0763229d61bb8a693d8/gateway/migrations/sql/0003_sessions.up.sql#L16">gateway/migrations/sql/0003_sessions.up.sql:16</a><details><summary>Source changes · +135 −0</summary><pre>diff --git a/gateway/migrations/sql/0003_sessions.up.sql b/gateway/migrations/sql/0003_sessions.up.sql
+<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6ebe8bd051819b6c5a3d30ecae98b54212ec60d4/gateway/migrations/sql/0003_sessions.up.sql#L16">gateway/migrations/sql/0003_sessions.up.sql:16</a><details><summary>Source changes · +135 −0</summary><pre>diff --git a/gateway/migrations/sql/0003_sessions.up.sql b/gateway/migrations/sql/0003_sessions.up.sql
 new file mode 100644
 index 0000000..708ab85
 --- /dev/null
