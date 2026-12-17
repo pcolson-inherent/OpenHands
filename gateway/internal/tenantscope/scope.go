@@ -238,6 +238,17 @@ func (s *Scoper) admit(ctx context.Context, q Querier, req Request) (admitted, e
 		if rec.Archived, err = s.archive(ctx, q, req.Tenant); err != nil {
 			return admitted{}, &unavailable{err}
 		}
+		// The first read may predate a role change committed while waiting
+		// for the tenant lock. READ COMMITTED gives this query a fresh snapshot.
+		// Membership writers must update tenants.lock_version before commit.
+		var currentUser string
+		err = q.QueryRowContext(ctx, loadFacts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).Scan(&currentUser, &kind, &owner, &role, &row)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return admitted{}, &unavailable{err}
+		}
+		if err != nil || currentUser != user || role == "" || kind != string(access.KindGroup) {
+			return admitted{}, &Refusal{access.ReasonNotMember}
+		}
 	}
 
 	decide := func(k access.Kagent) access.Decision {

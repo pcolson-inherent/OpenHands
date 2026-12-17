@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/pcolson-inherent/openhands/gateway/api"
 	"github.com/pcolson-inherent/openhands/gateway/internal/tenant"
@@ -231,7 +232,11 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.deps.Authorizer.Authorize(r.Context(), id, tid); err != nil {
+	// Group authorization and catalog reads hold a shared tenant lock.
+	// Bound the combined wait so membership writes can make progress.
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.deps.Authorizer.Authorize(ctx, id, tid); err != nil {
 		if errors.Is(err, ErrForbidden) {
 			writeProblem(w, http.StatusForbidden, "forbidden")
 			return
@@ -240,7 +245,7 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agents, err := s.deps.Catalog.ListAgents(r.Context(), id, tid)
+	agents, err := s.deps.Catalog.ListAgents(ctx, id, tid)
 	if err != nil {
 		if errors.Is(err, ErrForbidden) {
 			writeProblem(w, http.StatusForbidden, "forbidden")

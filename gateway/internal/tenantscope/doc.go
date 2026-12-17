@@ -14,7 +14,7 @@
 //  3. applies the deployment policy (personal, groups, both);
 //  4. reads the archived state of the group (GroupArchive, tenants.archived_at of
 //     migration 0002) in the same transaction, under a share lock of the tenant
-//     row, so an archive cannot commit while the request is in flight;
+//     row, and rereads membership to observe changes committed during the wait;
 //  5. calls access.Decide with those facts. Its refusal is final;
 //  6. sets the transaction-local settings gateway.tenant_id and
 //     gateway.user_id, then runs the callback;

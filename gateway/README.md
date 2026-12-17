@@ -93,10 +93,12 @@ ingress and keep the HTTP listener private. Register the public origin plus
 - `GET /auth/session` returns the profile and CSRF token for a valid session.
 - `POST /auth/logout` revokes the session. Include Origin and `X-CSRF-Token`.
 
-Liveness stays available. Readiness remains 503 while tenant authorization
-and the kagent catalog are disconnected. With authentication enabled, the
-agents route returns 401 without a session and 503 for an authenticated
-request with a valid tenant ID. No execution backend is available.
+With managed authentication enabled, the agents route returns 401 without a
+session and 403 for an unknown tenant, missing membership, excluded policy or
+archived group. The gateway rechecks group membership under the archive lock.
+Authorization and catalog lookup share a ten-second deadline. A permitted
+request reaches the unavailable kagent adapter and returns 503. With healthy
+PostgreSQL, only kagent fails readiness. No execution backend is available.
 
 Configure Keycloak to issue ID tokens with the gateway client as the sole
 audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)

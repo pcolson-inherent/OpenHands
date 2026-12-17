@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,13 +15,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/pcolson-inherent/openhands/gateway/internal/access"
 	"github.com/pcolson-inherent/openhands/gateway/internal/config"
+	"github.com/pcolson-inherent/openhands/gateway/internal/httpapi"
 	"github.com/pcolson-inherent/openhands/gateway/internal/memberships"
 	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
 	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
 	provisionpg "github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore"
 	"github.com/pcolson-inherent/openhands/gateway/internal/session"
 	sessionpg "github.com/pcolson-inherent/openhands/gateway/internal/session/pgstore"
+	"github.com/pcolson-inherent/openhands/gateway/internal/tenant"
+	"github.com/pcolson-inherent/openhands/gateway/internal/tenantscope"
 )
 
 const (
@@ -39,7 +45,7 @@ var requiredSchema = []struct{ table, columns string }{
 	{"users", "id:uuid"},
 	{"external_references", "user_id:uuid issuer:text subject:text"},
 	{"tenants", "id:uuid kind:text personal_owner_user_id:uuid lock_version:int8"},
-	{"memberships", "tenant_id:uuid user_id:uuid role:text"},
+	{"memberships", "tenant_id:uuid user_id:uuid role:text created_at:timestamptz"},
 	{"web_sessions", "id:text issuer:text subject:text email:text email_verified:bool display_name:text preferred_username:text groups:jsonb realm_roles:jsonb provider_session_id:text auth_time:timestamptz sealed_tokens:bytea created_at:timestamptz rotated_at:timestamptz last_seen_at:timestamptz expires_at:timestamptz"},
 	{"web_session_keys", "key:text session_id:text slot:int2 valid_until:timestamptz"},
 	{"oidc_login_transactions", "key:text sealed:bytea expires_at:timestamptz created_at:timestamptz"},
@@ -48,9 +54,11 @@ var requiredSchema = []struct{ table, columns string }{
 // managedStack is the browser authentication wired to PostgreSQL. It is built
 // before the listener opens and owns the database pool.
 type managedStack struct {
-	logger *slog.Logger
-	pool   *pgxpool.Pool
-	db     *sql.DB
+	tenants *tenantscope.Scoper
+	catalog httpapi.Catalog
+	logger  *slog.Logger
+	pool    *pgxpool.Pool
+	db      *sql.DB
 
 	members      http.Handler
 	sessions     *session.Manager
@@ -100,6 +108,19 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	}
 
 	key := []byte(cfg.SessionKey.Reveal())
+	cursorMAC := hmac.New(sha256.New, key)
+	cursorMAC.Write([]byte("gateway/tenant-cursor/v1"))
+	m.tenants, err = tenantscope.New(tenantscope.Config{DB: m.db, Policy: cfg.Policy, Archive: tenantscope.GroupArchive, CursorKey: cursorMAC.Sum(nil)})
+	if err != nil {
+		return nil, err
+	}
+	// Until the real adapter is connected, run the tenant checks but grant no kagent access.
+	m.catalog, err = m.tenants.Catalog(httpapi.Unwired{}, tenantscope.KagentSourceFunc(func(context.Context, httpapi.Identity, tenant.ID) (access.Kagent, error) {
+		return access.Kagent{}, httpapi.ErrUnavailable
+	}))
+	if err != nil {
+		return nil, err
+	}
 	m.transactions, err = sessionpg.NewTransactionStore(m.db, sessionpg.TransactionOptions{
 		Key: key, MaxTransactions: cfg.MaxLoginTransactions,
 	})

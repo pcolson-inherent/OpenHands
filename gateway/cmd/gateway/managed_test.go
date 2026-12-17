@@ -312,27 +312,46 @@ func TestManagedBrowserLoginProvisionsTheAccountAndStoresTheSessionDurably(t *te
 	g.assertNoSecretInLogs()
 }
 
-func TestManagedBusinessRoutesAndReadinessStayClosedUntilAuthorizationAndKagentAreWired(t *testing.T) {
+func TestManagedTenantAuthorizationPrecedesUnavailableKagent(t *testing.T) {
 	db, provider := newDatabase(t, true), newFakeProvider(t)
 	g := startGateway(t, gatewayOptions{provider: provider, db: db})
 	browser := g.browser()
 	g.login(browser)
 
-	resp, body := g.do(browser, http.MethodGet, agentsPath, nil)
-	var problem struct{ Code string }
-	if err := json.Unmarshal([]byte(body), &problem); err != nil || resp.StatusCode != http.StatusServiceUnavailable || problem.Code != "unavailable" {
-		t.Fatalf("authenticated business route = %d %s, want 503 from the unwired authorizer", resp.StatusCode, body)
+	var personal, group string
+	if err := db.DB.QueryRow("SELECT id FROM tenants WHERE kind='personal'").Scan(&personal); err != nil {
+		t.Fatal(err)
 	}
+	if err := db.DB.QueryRow(`WITH team AS (INSERT INTO tenants(kind,name) VALUES ('group','Test') RETURNING id)
+ INSERT INTO memberships(tenant_id,user_id,role) SELECT team.id,users.id,'owner' FROM team,users RETURNING tenant_id`).Scan(&group); err != nil {
+		t.Fatal(err)
+	}
+	check := func(path string, want int, code string) {
+		t.Helper()
+		resp, body := g.do(browser, http.MethodGet, path, nil)
+		var problem struct{ Code string }
+		if json.Unmarshal([]byte(body), &problem) != nil || resp.StatusCode != want || problem.Code != code {
+			t.Fatalf("%s = %d %s, want %d %s", path, resp.StatusCode, body, want, code)
+		}
+	}
+	check(agentsPath, 403, "forbidden")
+	check("/v1/tenants/"+personal+"/agents", 503, "unavailable")
+	groupPath := "/v1/tenants/" + group + "/agents"
+	check(groupPath, 503, "unavailable")
+	if _, err := db.DB.Exec("UPDATE tenants SET archived_at=now() WHERE id=$1", group); err != nil {
+		t.Fatal(err)
+	}
+	check(groupPath, 403, "forbidden")
 	if resp, _ := g.do(browser, http.MethodGet, "/healthz", nil); resp.StatusCode != 200 {
 		t.Errorf("/healthz = %d", resp.StatusCode)
 	}
-	resp, body = g.do(browser, http.MethodGet, "/readyz", nil)
+	resp, body := g.do(browser, http.MethodGet, "/readyz", nil)
 	var ready struct{ Failing []string }
 	if err := json.Unmarshal([]byte(body), &ready); err != nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("/readyz = %d %s, want 503", resp.StatusCode, body)
 	}
-	if got := strings.Join(ready.Failing, ","); got != "kagent,tenants" {
-		t.Errorf("failing checks = %q, want kagent,tenants (identity is wired and usable)", got)
+	if got := strings.Join(ready.Failing, ","); got != "kagent" {
+		t.Errorf("failing checks = %q, want kagent", got)
 	}
 }
 

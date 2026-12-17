@@ -602,3 +602,42 @@ func TestCacheDropsEntriesOfReplacedMembershipsToFreeCapacity(t *testing.T) {
 		t.Error("bob's entry for his current membership is missing")
 	}
 }
+
+func TestRemovalBeforeArchiveLockPreventsCatalogAccess(t *testing.T) {
+	e := newEnv(t, 4)
+	alice, bob := e.user(t, "alice"), e.user(t, "bob")
+	tid := e.group(t, alice)
+	e.join(t, tid, bob, access.RoleMember)
+	sc := newScoper(t, e, provision.PolicyGroups, func(ctx context.Context, q tenantscope.Querier, id tenant.ID) (bool, error) {
+		// Commit a removal after the preliminary membership read, before FOR SHARE.
+		if _, err := e.admin.ExecContext(ctx, "DELETE FROM memberships WHERE tenant_id=$1 AND user_id=$2", tid.String(), bob.String()); err != nil {
+			t.Fatal(err)
+		}
+		return tenantscope.GroupArchive(ctx, q, id)
+	})
+	inner, k := &fakeCatalog{}, &fakeKagent{grant: kagentWrite}
+	cat, err := sc.Catalog(inner, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cat.ListAgents(context.Background(), ident("bob"), tid)
+	if !errors.Is(err, httpapi.ErrForbidden) || k.calls.Load() != 0 || inner.calls.Load() != 0 {
+		t.Fatalf("removed member: err=%v grants=%d calls=%d", err, k.calls.Load(), inner.calls.Load())
+	}
+}
+
+func TestAgentRouteBoundsTimeHoldingGroupLock(t *testing.T) {
+	e := newEnv(t, 4)
+	tid := e.group(t, e.user(t, "alice"))
+	sc := groupScoper(t, e, provision.PolicyGroups)
+	source := tenantscope.KagentSourceFunc(func(ctx context.Context, _ httpapi.Identity, _ tenant.ID) (access.Kagent, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 10*time.Second {
+			t.Error("grant lookup can block group changes indefinitely")
+		}
+		return kagentWrite, nil
+	})
+	if got := getAgents(route(t, sc, "alice", &fakeCatalog{}, source), tid); got != 200 {
+		t.Fatalf("status = %d", got)
+	}
+}

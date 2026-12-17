@@ -71,7 +71,10 @@ refuse la requête (`unavailable`) : un état inconnu n'est jamais lu comme « a
 `Config.Archive` reste obligatoire (`New` refuse `nil`), l'intégrateur y passe
 `tenantscope.GroupArchive`.
 
-Le verrou rend le contrôle transactionnel :
+La gateway relit le rôle et la version de l’adhésion après la prise du verrou.
+Un retrait validé pendant l’attente interdit donc tout appel au catalogue.
+La route des agents limite à dix secondes le contrôle et la lecture du catalogue.
+Le verrou garantit deux propriétés.
 
 - un archivage non validé tient la ligne : la requête attend son issue puis lit
   `archived_at` (READ COMMITTED relit la ligne) et est refusée si le groupe est archivé ;
