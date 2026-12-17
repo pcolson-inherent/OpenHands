@@ -32,12 +32,16 @@ const (
 	defaultTransactionPurgeInterval = time.Minute
 )
 
-// requiredTables is the schema the gateway needs and never creates: the
-// identity and tenancy tables (migration 0001) and the shared session and login
-// transaction tables (migration 0003).
-var requiredTables = []string{
-	"users", "external_references", "tenants", "memberships",
-	"web_sessions", "web_session_keys", "oidc_login_transactions",
+// Required columns from migrations 0001 and 0003. Later migrations may
+// add columns. Compare PostgreSQL types as well as names before listening.
+var requiredSchema = []struct{ table, columns string }{
+	{"users", "id:uuid"},
+	{"external_references", "user_id:uuid issuer:text subject:text"},
+	{"tenants", "id:uuid kind:text personal_owner_user_id:uuid lock_version:int8"},
+	{"memberships", "tenant_id:uuid user_id:uuid role:text"},
+	{"web_sessions", "id:text issuer:text subject:text email:text email_verified:bool display_name:text preferred_username:text groups:jsonb realm_roles:jsonb provider_session_id:text auth_time:timestamptz sealed_tokens:bytea created_at:timestamptz rotated_at:timestamptz last_seen_at:timestamptz expires_at:timestamptz"},
+	{"web_session_keys", "key:text session_id:text slot:int2 valid_until:timestamptz"},
+	{"oidc_login_transactions", "key:text sealed:bytea expires_at:timestamptz created_at:timestamptz"},
 }
 
 // managedStack is the browser authentication wired to PostgreSQL. It is built
@@ -150,16 +154,27 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	return m, nil
 }
 
-// requireSchema fails when a required table is missing. It only reads the
-// catalog: applying migrations is an operator action, never the gateway's.
+// requireSchema checks the catalog without issuing writes or migrations.
 func requireSchema(ctx context.Context, db *sql.DB) error {
-	for _, table := range requiredTables {
-		var present bool
-		if err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&present); err != nil {
+	const compatible = `
+		SELECT NOT EXISTS (
+			SELECT 1 FROM unnest(string_to_array($2::text, ' ')) AS expected(spec)
+			WHERE NOT EXISTS (
+				SELECT 1 FROM pg_catalog.pg_attribute a
+				JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+				WHERE c.oid = to_regclass($1) AND c.relkind IN ('r','p')
+				  AND NOT a.attisdropped AND a.attname = split_part(spec, ':', 1)
+				  AND a.atttypid = to_regtype('pg_catalog.' || split_part(spec, ':', 2))
+				  AND a.atttypmod = -1
+			)
+		)`
+	for _, required := range requiredSchema {
+		var ok bool
+		if err := db.QueryRowContext(ctx, compatible, required.table, required.columns).Scan(&ok); err != nil {
 			return errors.New("database schema check failed")
 		}
-		if !present {
-			return fmt.Errorf("database schema is incomplete: table %s is missing; apply migrations 0001 and 0003 before starting, the gateway never migrates", table)
+		if !ok {
+			return fmt.Errorf("missing or incompatible table %s, check migrations 0001 and 0003", required.table)
 		}
 	}
 	return nil

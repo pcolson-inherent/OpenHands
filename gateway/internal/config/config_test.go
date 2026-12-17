@@ -242,3 +242,19 @@ func TestSecretsNeverRenderInFormattedOutput(t *testing.T) {
 		t.Error("the session key is rendered")
 	}
 }
+
+func TestBrowserOriginPorts(t *testing.T) {
+	for port, suffix := range map[string]string{"0443": "", "008080": ":8080", "65536": "invalid", "0": "invalid"} {
+		cfg, err := config.Load(env(managedEnv(map[string]string{"GATEWAY_PUBLIC_ORIGIN": "https://canvas.example:" + port})))
+		if suffix == "invalid" {
+			if err == nil {
+				t.Errorf("accepted port %s", port)
+			}
+			continue
+		}
+		want := "https://canvas.example" + suffix
+		if err != nil || cfg.Auth.PublicOrigin != want || cfg.Auth.RedirectURL != want+"/auth/callback" {
+			t.Errorf("port %s: origin %q, err %v", port, cfg.Auth.PublicOrigin, err)
+		}
+	}
+}

@@ -150,8 +150,12 @@ func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:    a.cfg.Now().Add(a.cfg.TransactionTTL),
 	}
 	if err := a.cfg.Store.Save(r.Context(), storeKey(state), tx); err != nil {
-		a.cfg.Logger.Error("oidc: cannot save login transaction")
-		http.Error(w, "too many pending logins", http.StatusServiceUnavailable)
+		message := "login storage unavailable"
+		if errors.Is(err, ErrStoreFull) {
+			message = "too many pending logins"
+		}
+		a.cfg.Logger.Error("oidc: " + message)
+		http.Error(w, message, http.StatusServiceUnavailable)
 		return
 	}
 
@@ -272,10 +276,15 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
 		login.Tokens.Scope = scope
 	}
 	if err := a.cfg.Sessions.CreateSession(r.Context(), w, r, login); err != nil {
-		a.cfg.Logger.Error("oidc: session creation failed")
 		// Drop anything the session layer may have put on the response.
 		w.Header().Del("Set-Cookie")
 		http.SetCookie(w, a.cookie(state, "", -1))
+		if errors.Is(err, ErrSessionCapacity) {
+			a.cfg.Logger.Error("oidc: session capacity reached")
+			http.Error(w, "session capacity reached", http.StatusServiceUnavailable)
+			return
+		}
+		a.cfg.Logger.Error("oidc: session creation failed")
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}

@@ -11,6 +11,8 @@ var (
 	// ErrTransactionNotFound is returned by Take for an unknown, expired or
 	// already consumed state.
 	ErrTransactionNotFound = errors.New("oidc: transaction not found")
+	// ErrSessionCapacity signals that the session creator reached its quota.
+	ErrSessionCapacity = errors.New("oidc: session capacity reached")
 	// ErrStoreFull is returned by Save when the store refuses new logins.
 	ErrStoreFull = errors.New("oidc: transaction store is full")
 )

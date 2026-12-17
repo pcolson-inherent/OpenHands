@@ -215,8 +215,14 @@ func parseHTTPSOrigin(raw string) (string, error) {
 		host = "[" + host + "]"
 	}
 	out := "https://" + host
-	if port := u.Port(); port != "" && port != "443" {
-		out += ":" + port
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", errors.New("port must be between 1 and 65535")
+		}
+		if n != 443 {
+			out += ":" + strconv.FormatUint(n, 10)
+		}
 	}
 	return out, nil
 }

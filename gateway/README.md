@@ -81,7 +81,8 @@ With `GATEWAY_AUTH_ENABLED=true`, set the following values before startup.
 | `GATEWAY_LOGIN_STARTS_TOTAL` | no | Per-minute limit at least as large as the peer limit, default 800. |
 
 Apply migrations 0001 and 0003 before startup. The gateway checks for the
-required tables and never runs migrations itself. Terminate TLS at the
+required tables, column names and types. It never runs migrations or validates
+every database constraint. Terminate TLS at the
 ingress and keep the HTTP listener private. Register the public origin plus
 `/auth/callback` as the exact redirect URI. Serve the four routes on that origin.
 
@@ -101,6 +102,8 @@ and 800 overall (LoginStartsTotal) per fixed minute. Excess requests return
 429 before discovery or storage. The database enforces the configured pending login limit.
 Slow provider discovery can delay reservations across windows. If the
 store fills after recovery, new logins receive 503 until space is available.
+The response distinguishes pending transaction capacity, active session capacity
+and failure to store a pending login. No storage diagnostic is sent to the browser.
 Adjust both limits for custom TTLs, store capacity and replica count.
 Behind a reverse proxy all clients sharing its address share this budget.
 Apply per-client limits at the ingress and size the shared budget before

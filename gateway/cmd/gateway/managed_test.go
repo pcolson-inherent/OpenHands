@@ -484,3 +484,32 @@ func eventually(t *testing.T, d time.Duration, what string, cond func() bool) {
 		time.Sleep(25 * time.Millisecond)
 	}
 }
+
+func TestLoginReportsCapacitySeparatelyFromStorageFailure(t *testing.T) {
+	db, provider := newDatabase(t, true), newFakeProvider(t)
+	g := startGateway(t, gatewayOptions{provider: provider, db: db, configure: func(env map[string]string) {
+		env["GATEWAY_MAX_SESSIONS"] = "1"
+		env["GATEWAY_MAX_LOGIN_TRANSACTIONS"] = "1"
+	}})
+	g.login(g.browser())
+	check := func(want string) {
+		t.Helper()
+		browser := g.browser()
+		resp, body := g.do(browser, "GET", "/auth/login?return_to=/app", nil)
+		if resp.StatusCode != 503 || strings.TrimSpace(body) != want || g.sessionCookie(browser) != nil || !strings.Contains(g.logs.String(), want) {
+			t.Errorf("want %q, got status %d, body %q", want, resp.StatusCode, body)
+		}
+	}
+	check("session capacity reached")
+	pending := g.browser()
+	pending.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if response := g.login(pending); response.StatusCode != http.StatusFound {
+		t.Fatalf("pending login: %d", response.StatusCode)
+	}
+	check("too many pending logins")
+	if _, err := db.DB.Exec("DROP TABLE oidc_login_transactions"); err != nil {
+		t.Fatal(err)
+	}
+	check("login storage unavailable")
+	g.assertNoSecretInLogs()
+}

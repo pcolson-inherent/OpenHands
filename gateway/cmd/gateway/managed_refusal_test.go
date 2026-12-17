@@ -216,3 +216,16 @@ func TestManagedAuthenticationStaysOffWithoutExplicitActivation(t *testing.T) {
 		t.Errorf("shutdown returned %v", err)
 	}
 }
+
+func TestIncompatibleColumns(t *testing.T) {
+	for _, change := range []string{"DROP COLUMN email", "ALTER COLUMN email TYPE varchar(20)"} {
+		db := newDatabase(t, true)
+		if _, err := db.DB.Exec("ALTER TABLE web_sessions " + change); err != nil {
+			t.Fatal(err)
+		}
+		_, err := runRefused(t, completeEnv(db.DSN))
+		if !strings.Contains(err.Error(), "web_sessions") {
+			t.Errorf("expected incompatible table after %s, got %v", change, err)
+		}
+	}
+}
