@@ -171,6 +171,17 @@ type Event struct {
 	// Time is the server time at recording, UTC, microsecond precision.
 	Time time.Time
 	Entry
+	// Repeats is the number of identical refusals (same tenant, account,
+	// operation and reason, in the same time window) that were counted instead
+	// of written, after this one. It is set by a store that folds repeated
+	// refusals, only on the first refusal of a window, and is zero everywhere
+	// else, in particular on every allowed event: the event itself is never
+	// modified, the count lives in its own table. Total refusals of the window
+	// are 1 + Repeats.
+	Repeats int64
+	// LastRepeat is the server time of the latest counted repeat. It is the
+	// zero time when Repeats is zero.
+	LastRepeat time.Time
 }
 
 func roleKnown(r access.Role) bool {

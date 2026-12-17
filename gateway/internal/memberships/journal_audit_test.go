@@ -24,9 +24,14 @@ import (
 // memberships package. They run against the real migrations and the real audit
 // store; nothing here fakes the journal.
 
-const auditMigration = "../../migrations/sql/0027_audit.up.sql"
+const (
+	auditMigration       = "../../migrations/sql/0027_audit.up.sql"
+	auditDenialMigration = "../../migrations/sql/0046_audit_denial_aggregation.up.sql"
+)
 
-func auditMigrations() []string { return append(append([]string{}, migrationPaths...), auditMigration) }
+func auditMigrations() []string {
+	return append(append([]string{}, migrationPaths...), auditMigration, auditDenialMigration)
+}
 
 func auditDB(t *testing.T, maxConns int) *sql.DB { return newDB(t, maxConns, auditMigrations()...) }
 
@@ -81,6 +86,16 @@ func (f fixture) events() []auditRow {
 		f.t.Fatal(err)
 	}
 	return out
+}
+
+// counted is the number of repeated refusals folded into counters.
+func (f fixture) counted() int {
+	f.t.Helper()
+	var n int
+	if err := f.db.QueryRow(`SELECT coalesce(sum(occurrences - 1), 0) FROM audit_denial_windows`).Scan(&n); err != nil {
+		f.t.Fatal(err)
+	}
+	return n
 }
 
 // failJournalWrites makes every insert into the journal fail with a driver
@@ -254,7 +269,8 @@ func TestAuditRefusalSurvivesAJournalFailure(t *testing.T) {
 }
 
 // Of eight concurrent removals of one member exactly one succeeds; the journal
-// holds one allow for it and a refusal for each of the others.
+// holds one allow for it, and the refusals of the others are written once and
+// counted: none is lost, none is written twice.
 func TestAuditStaysConsistentUnderConcurrency(t *testing.T) {
 	svc, f := newAuditedService(t, 20, AuditJournalOptions{})
 	owner, _ := f.user()
@@ -286,8 +302,8 @@ func TestAuditStaysConsistentUnderConcurrency(t *testing.T) {
 			deny++
 		}
 	}
-	if ok != 1 || allow != 1 || deny != n-1 {
-		t.Fatalf("successes=%d allow=%d deny=%d, want 1, 1 and %d", ok, allow, deny, n-1)
+	if ok != 1 || allow != 1 || deny != 1 || f.counted() != n-2 {
+		t.Fatalf("successes=%d allow=%d deny events=%d counted=%d, want 1, 1, 1 and %d", ok, allow, deny, f.counted(), n-2)
 	}
 }
 
@@ -317,6 +333,7 @@ func TestAuditReadiness(t *testing.T) {
 			`CREATE ROLE ` + role + ` LOGIN PASSWORD 'pw'`,
 			`GRANT USAGE ON SCHEMA public TO ` + role,
 			`GRANT SELECT ON audit_events TO ` + role,
+			`GRANT SELECT, INSERT, UPDATE ON audit_denial_windows TO ` + role,
 		} {
 			if _, err := admin.Exec(q); err != nil {
 				t.Fatal(err)
@@ -458,7 +475,7 @@ func TestNewPostgresHandlerRefusesAJournalWithoutItsMigration(t *testing.T) {
 // traced for a change is the one of the manual row, a refusal to list is
 // written like the other refusals, and a successful list writes nothing.
 func TestAuditJournalWithGroupSync(t *testing.T) {
-	migrations := append(append([]string{}, syncMigrationPaths...), auditMigration)
+	migrations := append(append([]string{}, syncMigrationPaths...), auditMigration, auditDenialMigration)
 	db := newDB(t, 5, migrations...)
 	svc, err := NewService(db, active, provision.PolicyBoth, WithGroupSync(), WithJournal(NewAuditJournal(AuditJournalOptions{})))
 	if err != nil {
@@ -498,5 +515,141 @@ func TestAuditJournalWithGroupSync(t *testing.T) {
 		e.Actor != reader.String() || e.Tenant != g.String() || e.ResourceType != "tenant" || e.ResourceID != g.String() ||
 		e.Previous != "" || e.New != "" {
 		t.Fatalf("list refusal event = %+v", e)
+	}
+}
+
+// A refusal repeated by one account is one event and a count: the journal of
+// the group does not fill up, and nothing is lost.
+func TestAuditRepeatedRefusalsAreBoundedAndCounted(t *testing.T) {
+	m := &audit.Counters{}
+	svc, f := newAuditedService(t, 30, AuditJournalOptions{Metrics: m})
+	ctx := context.Background()
+	owner, _ := f.user()
+	member, _ := f.user()
+	other, _ := f.user()
+	g := f.group(owner)
+	other2 := f.group(other)
+	f.member(g, member, access.RoleMember)
+
+	const n = 60
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Each call names another target: the target is not part of the key.
+			if _, err := svc.Add(ctx, member, g, mustUser(t, newUUID()), access.RoleReader); !errors.Is(err, ErrForbidden) {
+				t.Errorf("got %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if ev := f.events(); len(ev) != 1 || ev[0].Operation != "membership.add" || ev[0].Outcome != "deny" || ev[0].Actor != member.String() {
+		t.Fatalf("events = %+v, want the first refusal only", ev)
+	}
+	if got := f.counted(); got != n-1 {
+		t.Fatalf("counted = %d, want %d", got, n-1)
+	}
+	if s := m.Snapshot(); s.DenialsRecorded != 1 || s.DenialsAggregated != n-1 || s.WriteFailuresDeny != 0 {
+		t.Fatalf("metrics = %+v", s)
+	}
+
+	// Other accounts, other groups, other actions keep their own first trace.
+	if err := svc.Remove(ctx, member, g, owner); !errors.Is(err, ErrForbidden) { // another action
+		t.Fatal(err)
+	}
+	newcomer, _ := f.user()
+	if _, err := svc.Add(ctx, other, other2, newcomer, access.RoleReader); err != nil { // allowed in their own group
+		t.Fatal(err)
+	}
+	if _, err := svc.Add(ctx, other, g, mustUser(t, newUUID()), access.RoleReader); !errors.Is(err, ErrForbidden) { // a stranger
+		t.Fatal(err)
+	}
+	if _, err := svc.Add(ctx, member, other2, mustUser(t, newUUID()), access.RoleReader); !errors.Is(err, ErrForbidden) { // same account, another group
+		t.Fatal(err)
+	}
+	if got := len(f.events()); got != 5 {
+		t.Fatalf("events = %d, want 5 (the first refusal, a removal, an allowed add, two other refusals)", got)
+	}
+}
+
+// Every allowed mutation keeps its own row, in its own transaction, however
+// many there are and whatever the refusals around them.
+func TestAuditAllowedMutationsAreNeverAggregated(t *testing.T) {
+	svc, f := newAuditedService(t, 6, AuditJournalOptions{})
+	ctx := context.Background()
+	owner, _ := f.user()
+	g := f.group(owner)
+	var added []access.UserID
+	for i := 0; i < 5; i++ {
+		u, _ := f.user()
+		added = append(added, u)
+		if _, err := svc.Add(ctx, owner, g, u, access.RoleReader); err != nil {
+			t.Fatal(err)
+		}
+		// A refusal between two identical allowed changes must not merge them.
+		if _, err := svc.Add(ctx, added[0], g, mustUser(t, newUUID()), access.RoleReader); !errors.Is(err, ErrForbidden) {
+			t.Fatal(err)
+		}
+	}
+	allow, deny := 0, 0
+	for _, e := range f.events() {
+		switch e.Outcome {
+		case "allow":
+			allow++
+		case "deny":
+			deny++
+		}
+	}
+	if allow != 5 || deny != 1 || f.counted() != 4 {
+		t.Fatalf("allow=%d deny=%d counted=%d, want 5, 1 and 4", allow, deny, f.counted())
+	}
+}
+
+// The refusal is the same, and the journal failure is a failed write, never a
+// counted refusal.
+func TestAuditRefusalIsUnchangedWhenTheCountersFail(t *testing.T) {
+	m := &audit.Counters{}
+	var logs syncBuffer
+	svc, f := newAuditedService(t, 3, AuditJournalOptions{Metrics: m, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	ctx := context.Background()
+	owner, _ := f.user()
+	member, _ := f.user()
+	g := f.group(owner)
+	f.member(g, member, access.RoleMember)
+	target := mustUser(t, newUUID())
+
+	_, healthy := svc.Add(ctx, member, g, target, access.RoleReader)
+	if _, err := f.db.Exec(`ALTER TABLE audit_denial_windows RENAME TO gone`); err != nil {
+		t.Fatal(err)
+	}
+	_, broken := svc.Add(ctx, member, g, target, access.RoleReader)
+	if healthy == nil || broken == nil || healthy.Error() != broken.Error() || !errors.Is(broken, ErrForbidden) {
+		t.Fatalf("refusals differ: %v / %v", healthy, broken)
+	}
+	if s := m.Snapshot(); s.DenialsRecorded != 1 || s.DenialsAggregated != 0 || s.WriteFailuresDeny != 1 {
+		t.Fatalf("metrics = %+v", s)
+	}
+	// The counters serve refusals only: an allowed change keeps its own row,
+	// committed with the change, while they are down.
+	newcomer, _ := f.user()
+	if _, err := svc.Add(ctx, owner, g, newcomer, access.RoleReader); err != nil {
+		t.Fatalf("an allowed change depends on the counters: %v", err)
+	}
+	if ev := f.events(); len(ev) != 2 || ev[1].Outcome != "allow" || ev[1].ResourceID != newcomer.String() {
+		t.Fatalf("events = %+v, want the first refusal and the allowed change", ev)
+	}
+	_, _ = f.db.Exec(`ALTER TABLE gone RENAME TO audit_denial_windows`)
+	if strings.Contains(logs.String(), "gone") || strings.Contains(logs.String(), target.String()) {
+		t.Fatalf("log leaks: %q", logs.String())
+	}
+}
+
+func TestAuditReadinessNeedsTheCounters(t *testing.T) {
+	ctx := context.Background()
+	j := NewAuditJournal(AuditJournalOptions{})
+	db := newDB(t, 2, append(append([]string{}, migrationPaths...), auditMigration)...) // 0027 without 0046
+	if err := j.Ready(ctx, db); err == nil {
+		t.Fatal("a database without migration 0046 must stop the mount")
 	}
 }

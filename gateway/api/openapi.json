@@ -172,7 +172,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Most recent events first. Reuse next_cursor with the same filters.",
+            "description": "Most recent events first. Reuse next_cursor with the same filters. Repeated refusals of one account are written once per time window and counted (repeat_count); each authorized read and each change keeps its own event.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuditPage" } } }
           },
           "400": {
@@ -479,7 +479,9 @@
                 "reason": { "type": "string" },
                 "resource": { "type": "object", "required": ["type"], "properties": { "type": { "type": "string" }, "id": { "type": "string", "format": "uuid" } } },
                 "previous_role": { "type": "string" },
-                "new_role": { "type": "string" }
+                "new_role": { "type": "string" },
+                "repeat_count": { "type": "integer", "minimum": 1, "description": "Only on the first refusal of a time window that the same account repeated for the same operation and reason: how many identical refusals were counted after it instead of being written. The window holds 1 + repeat_count refusals." },
+                "last_repeat_at": { "type": "string", "format": "date-time", "description": "Time of the latest counted repeat. Present with repeat_count." }
               }
             }
           }

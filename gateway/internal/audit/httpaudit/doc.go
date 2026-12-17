@@ -50,6 +50,17 @@
 // and is not traced. A refusal stays a refusal when its trace cannot be
 // written.
 //
+// # Repeated refusals
+//
+// A refusal is traced once per account, operation and reason in a time window
+// (Config.DenialWindow, one hour by default); the repeats only raise a counter.
+// The first refusal comes back in the journal with repeat_count and
+// last_repeat_at, so the 1 + repeat_count refusals of the window can be
+// verified. Authorized reads keep one event each. The answer to a refusal is the
+// same 403 whether the refusal is the first or a counted one, and whether the
+// journal can be written or not. Config.Metrics counts the refusals written, the
+// refusals counted and the writes that failed, apart from each other.
+//
 // # Pagination
 //
 // next_cursor is "v1." + the store cursor + "." + an HMAC-SHA256 over a domain
@@ -71,10 +82,11 @@
 //
 // # Database role
 //
-// The handler needs SELECT on external_references, tenants and memberships and
-// SELECT and INSERT on audit_events. Sync also requires migration 0011 and
-// SELECT on effective_memberships. Tests verify the restricted role cannot
-// modify existing events or purge them. Apply 0001, 0002 and 0027 first.
+// The handler needs SELECT on external_references, tenants and memberships,
+// SELECT and INSERT on audit_events and SELECT, INSERT and UPDATE on
+// audit_denial_windows. Sync also requires migration 0011 and SELECT on
+// effective_memberships. Tests verify the restricted role cannot modify
+// existing events or purge them. Apply 0001, 0002, 0027 and 0046 first.
 //
 // # Tests
 //
@@ -88,9 +100,10 @@
 // # Limits
 //
 //   - Tenant and role share one SQL snapshot. Changes after authorization apply on the next request.
-//   - A refusal on an unknown tenant id is written in a journal nobody can read;
-//     there is no rate limit, so an authenticated account can fill the journal
-//     with refusals (see the audit package). A limit belongs in front of the route.
+//   - A refusal on an unknown tenant id is written in a journal nobody can read.
+//     The refusals of one account for one tenant are bounded (one event and a
+//     count per window), but an account that varies the tenant id still gets a
+//     first event for each. A rate limit belongs in front of the route.
 //   - The route does not depend on kagent, like Reader.
 //   - A single signing key, no rotation: changing it invalidates cursors in flight.
 //   - Only GET is served (no HEAD).

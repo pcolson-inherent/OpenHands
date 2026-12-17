@@ -142,10 +142,15 @@ func parseCursor(c string) (time.Time, string, error) {
 	return time.UnixMicro(n).UTC(), id, nil
 }
 
+// selectEvents reads an event with the count of the repeats folded into it, if
+// any (migration 0046). The counter is joined on the event it counts and on its
+// tenant, so a counter can never attach to an event of another tenant.
 const selectEvents = `
-SELECT id::text, occurred_at, tenant_id::text, actor_id::text, correlation_id, operation, outcome, reason,
-       resource_type, resource_id::text, previous_role, new_role
-FROM audit_events`
+SELECT e.id::text, e.occurred_at, e.tenant_id::text, e.actor_id::text, e.correlation_id, e.operation, e.outcome,
+       e.reason, e.resource_type, e.resource_id::text, e.previous_role, e.new_role,
+       w.occurrences - 1, w.last_seen_at
+FROM audit_events e
+LEFT JOIN audit_denial_windows w ON w.first_event_id = e.id AND w.tenant_id = e.tenant_id`
 
 // Query implements audit.Querier: the events of q.Tenant, newest first, one
 // page at a time.
@@ -163,35 +168,35 @@ func (s *Store) Query(ctx context.Context, q audit.Query) (audit.Page, error) {
 		return audit.Page{}, invalidQuery("time out of range")
 	}
 
-	where := []string{"tenant_id = $1::uuid"}
+	where := []string{"e.tenant_id = $1::uuid"}
 	args := []any{q.Tenant.String()}
 	arg := func(v any) string { args = append(args, v); return "$" + strconv.Itoa(len(args)) }
 
 	if !q.Since.IsZero() {
-		where = append(where, "occurred_at >= "+arg(q.Since.UTC())+"::timestamptz")
+		where = append(where, "e.occurred_at >= "+arg(q.Since.UTC())+"::timestamptz")
 	}
 	if !q.Until.IsZero() {
-		where = append(where, "occurred_at < "+arg(q.Until.UTC())+"::timestamptz")
+		where = append(where, "e.occurred_at < "+arg(q.Until.UTC())+"::timestamptz")
 	}
 	if q.Actor.String() != "" {
-		where = append(where, "actor_id = "+arg(q.Actor.String())+"::uuid")
+		where = append(where, "e.actor_id = "+arg(q.Actor.String())+"::uuid")
 	}
 	if q.Operation != "" {
-		where = append(where, "operation = "+arg(string(q.Operation)))
+		where = append(where, "e.operation = "+arg(string(q.Operation)))
 	}
 	if q.Outcome != "" {
-		where = append(where, "outcome = "+arg(string(q.Outcome)))
+		where = append(where, "e.outcome = "+arg(string(q.Outcome)))
 	}
 	if q.Cursor != "" {
 		at, id, err := parseCursor(q.Cursor)
 		if err != nil {
 			return audit.Page{}, err
 		}
-		where = append(where, "(occurred_at, id) < ("+arg(at)+"::timestamptz, "+arg(id)+"::uuid)")
+		where = append(where, "(e.occurred_at, e.id) < ("+arg(at)+"::timestamptz, "+arg(id)+"::uuid)")
 	}
 	// One more row than asked tells whether another page exists.
 	query := selectEvents + " WHERE " + strings.Join(where, " AND ") +
-		" ORDER BY occurred_at DESC, id DESC LIMIT " + arg(q.Limit+1)
+		" ORDER BY e.occurred_at DESC, e.id DESC LIMIT " + arg(q.Limit+1)
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -225,8 +230,11 @@ func scanEvent(rows *sql.Rows) (audit.Event, error) {
 		id, ten, actor, corr, op, outcome, reason, resType string
 		at                                                 time.Time
 		resID, prev, next                                  sql.NullString
+		repeats                                            sql.NullInt64
+		lastRepeat                                         sql.NullTime
 	)
-	if err := rows.Scan(&id, &at, &ten, &actor, &corr, &op, &outcome, &reason, &resType, &resID, &prev, &next); err != nil {
+	if err := rows.Scan(&id, &at, &ten, &actor, &corr, &op, &outcome, &reason, &resType, &resID, &prev, &next,
+		&repeats, &lastRepeat); err != nil {
 		return audit.Event{}, fmt.Errorf("pgstore: query: %w", err)
 	}
 	// A stored row that does not parse back is corruption: fail, never skip.
@@ -245,7 +253,7 @@ func scanEvent(rows *sql.Rows) (audit.Event, error) {
 	if err != nil {
 		return malformed("correlation id", err)
 	}
-	return audit.Event{
+	ev := audit.Event{
 		ID:   id,
 		Time: at.UTC(),
 		Entry: audit.Entry{
@@ -259,7 +267,11 @@ func scanEvent(rows *sql.Rows) (audit.Event, error) {
 			PreviousRole: access.Role(prev.String),
 			NewRole:      access.Role(next.String),
 		},
-	}, nil
+	}
+	if repeats.Valid && repeats.Int64 > 0 && lastRepeat.Valid {
+		ev.Repeats, ev.LastRepeat = repeats.Int64, lastRepeat.Time.UTC()
+	}
+	return ev, nil
 }
 
 // DeleteBefore implements audit.Purger. It runs the platform purge function,

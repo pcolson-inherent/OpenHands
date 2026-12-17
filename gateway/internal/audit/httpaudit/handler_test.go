@@ -494,7 +494,7 @@ func TestQueryParametersAreStrict(t *testing.T) {
 		"actor=" + strings.ToUpper(bob), "actor=not-a-uuid", "operation=drop", "operation=", "outcome=maybe", "outcome=ALLOW",
 		"%zz=1", "a=1;b=2", "operation=audit.read&operation=audit.read",
 	}
-	total := e.total()
+	total := e.refusals("")
 	for _, q := range bad {
 		r := e.get(path(tenantA, q), bob)
 		if r.status != 400 || e.problem(r).Code != "invalid_query" {
@@ -505,8 +505,9 @@ func TestQueryParametersAreStrict(t *testing.T) {
 			t.Errorf("%q as a member: %d", q, r.status)
 		}
 	}
-	if got, want := e.total(), total+len(bad); got != want { // only the refusals are traced
-		t.Errorf("events = %d, want %d: a refused read must be traced and an invalid query must not be", got, want)
+	// Only the refusals are traced, written or counted: one per request.
+	if got, want := e.refusals(""), total+len(bad); got != want {
+		t.Errorf("refusals = %d, want %d: a refused read must be traced and an invalid query must not be", got, want)
 	}
 	for _, q := range []string{"limit=1", "limit=500", "since=2026-05-30T12:00:00%2B02:00", "until=2026-07-01T00:00:00.123456Z", "operation=audit.read", "outcome=deny", "actor=" + alice} {
 		if r := e.get(path(tenantA, q), bob); r.status != 200 {
@@ -677,6 +678,8 @@ func TestConcurrentReadsAndRefusals(t *testing.T) {
 			t.Fatalf("request %d: %d, want %d", i, s, want)
 		}
 	}
+	// Every authorized read keeps its own trace. The refusals of the one
+	// account are one event and a count, whatever the interleaving.
 	allow, deny := 0, 0
 	for _, s := range e.journal(tenantA) {
 		if s.Op == "audit.read" && s.Outcome == "allow" {
@@ -686,8 +689,11 @@ func TestConcurrentReadsAndRefusals(t *testing.T) {
 			deny++
 		}
 	}
-	if allow != n || deny != n {
-		t.Fatalf("traces: %d allowed, %d refused, want %d each", allow, deny, n)
+	if allow != n || deny != 1 {
+		t.Fatalf("traces: %d allowed, %d refusal events, want %d and 1", allow, deny, n)
+	}
+	if got := e.refusals(tenantA); got != n {
+		t.Fatalf("refusals written or counted = %d, want %d", got, n)
 	}
 }
 

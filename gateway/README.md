@@ -82,7 +82,7 @@ With `GATEWAY_AUTH_ENABLED=true`, set the following values before startup.
 | `GATEWAY_LOGIN_STARTS_TOTAL` | no | Per-minute limit at least as large as the peer limit, default 800. |
 
 Apply migrations 0001 and 0003 before startup. For `groups` or `both`, also
-apply 0002 and 0027 after 0001. Existing session tables can stay in place. The gateway checks for the
+apply 0002, 0027 and 0046 after 0001 (0046 after 0027). Existing session tables can stay in place. The gateway checks for the
 required tables, column names and types. It never runs migrations or validates
 every database constraint. Terminate TLS at the
 ingress and keep the HTTP listener private. Register the public origin plus
@@ -155,13 +155,24 @@ GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -rac
 
 ## Group membership audit
 
-Apply migration `0027_audit` before starting managed mode with policy
-`groups` or `both`. Grant the gateway role SELECT and INSERT on audit_events.
-Apply `0028_audit_purge_minimum_retention` after it (see Periodic audit
-purge below). Keep purge privileges on a separate platform role. Allowed changes and
-their audit entries commit together. Access denials are logged after rollback.
-If the journal is unavailable, the gateway rejects changes and still denies
-unauthorized requests. Personal-only deployments do not require this migration.
+Apply migrations `0027_audit` and `0046_audit_denial_aggregation` before
+starting managed mode with policy `groups` or `both`. Grant the gateway role
+SELECT and INSERT on audit_events, and SELECT, INSERT and UPDATE on
+audit_denial_windows (no DELETE). Keep purge privileges on a separate platform
+role. Allowed changes and their audit entries commit together. Access denials
+are logged after rollback. If the journal is unavailable, the gateway rejects
+changes and still denies unauthorized requests. Personal-only deployments do not
+require these migrations.
+
+Repeated refusals are bounded: for one account, tenant, operation and reason, the
+first refusal of each one-hour window is an audit event and the repeats only
+increment a counter shown as `repeat_count` on that event. PostgreSQL serializes updates across
+replicas. Authorized changes and reads keep one event each.
+The gateway logs `audit journal counters` every minute while they change, with
+refusals written, refusals counted and failed writes (level WARN) as separate
+numbers. Migration 0046 does not replace the purge function: it can be applied
+before or after 0028, and its counters leave with the events they count when the
+purge runs.
 
 ## Optional OIDC group synchronization
 
@@ -192,8 +203,7 @@ groups, personal spaces and unrelated accounts receive the same 403.
 Set `GATEWAY_AUDIT_RETENTION_DAYS` to an integer from 30 to 3650. The default
 is 365. The API hides older events immediately. Physical deletion is done by
 the separate `audit-purge` job described below, with the same retention
-period. No deletion job runs inside the gateway. Rate-limit this endpoint at the ingress because denied
-reads also generate journal entries.
+period. No deletion job runs inside the gateway. Keep an ingress rate limit because a caller can vary the tenant identifier to start new counters.
 
 ### Periodic audit purge
 

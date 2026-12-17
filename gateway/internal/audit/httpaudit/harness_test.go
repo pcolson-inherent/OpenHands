@@ -190,6 +190,12 @@ func (c *fakeClock) Now() time.Time {
 	return c.t
 }
 
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
 // sessions is the stand-in for the session layer. The session is named by a
 // header the test sets; the handler under test never reads it.
 type sessions struct {
@@ -217,6 +223,7 @@ type options struct {
 	policy    provision.Policy
 	retention int // days
 	key       []byte
+	window    time.Duration // denial window, default one hour
 }
 
 type env struct {
@@ -227,6 +234,7 @@ type env struct {
 	h        http.Handler
 	clock    *fakeClock
 	sessions *sessions
+	metrics  *audit.Counters
 	seq      atomic.Int64
 }
 
@@ -264,20 +272,21 @@ func newEnv(t *testing.T, mods ...func(*options)) *env {
 		t.Fatal(err)
 	}
 	admin.SetMaxOpenConns(4)
-	for _, m := range []string{"0001_identity_tenancy.up.sql", "0002_groups.up.sql", "0027_audit.up.sql"} {
+	for _, m := range []string{"0001_identity_tenancy.up.sql", "0002_groups.up.sql", "0027_audit.up.sql", "0046_audit_denial_aggregation.up.sql"} {
 		mustExec(t, admin, readMigration(t, m))
 	}
 	// The least privilege the route needs, and nothing else.
 	mustExec(t, admin, `GRANT USAGE ON SCHEMA public TO `+role+`;
 		GRANT SELECT ON external_references, tenants, memberships TO `+role+`;
-		GRANT SELECT, INSERT ON audit_events TO `+role)
+		GRANT SELECT, INSERT ON audit_events TO `+role+`;
+		GRANT SELECT, INSERT, UPDATE ON audit_denial_windows TO `+role)
 	app, err := sql.Open("pgx", dsn(role, rolePass, name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	app.SetMaxOpenConns(8)
 
-	e := &env{t: t, admin: admin, app: app, dbRole: role, clock: &fakeClock{t: t0}, sessions: &sessions{}}
+	e := &env{t: t, admin: admin, app: app, dbRole: role, clock: &fakeClock{t: t0}, sessions: &sessions{}, metrics: &audit.Counters{}}
 	t.Cleanup(func() {
 		app.Close()
 		admin.Close()
@@ -295,6 +304,7 @@ func newEnv(t *testing.T, mods ...func(*options)) *env {
 	}
 	e.h, err = httpaudit.NewPostgres(httpaudit.Config{
 		DB: app, Sessions: e.sessions, Policy: o.policy, Retention: ret, CursorKey: o.key, Clock: e.clock.Now,
+		Metrics: e.metrics, DenialWindow: o.window,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -441,6 +451,8 @@ type eventJSON struct {
 	} `json:"resource"`
 	PreviousRole string `json:"previous_role"`
 	NewRole      string `json:"new_role"`
+	RepeatCount  int64  `json:"repeat_count"`
+	LastRepeatAt string `json:"last_repeat_at"`
 }
 
 type listJSON struct {
@@ -515,6 +527,21 @@ func (e *env) journal(tenantID string) []stored {
 		e.t.Fatal(err)
 	}
 	return out
+}
+
+// refusals counts the refusals of the journal of tenantID, written or counted:
+// the denied events plus the repeats folded into their counters. "" means every
+// tenant.
+func (e *env) refusals(tenantID string) int {
+	e.t.Helper()
+	var n int
+	if err := e.admin.QueryRow(`SELECT
+		(SELECT count(*) FROM audit_events WHERE outcome = 'deny' AND ($1 = '' OR tenant_id::text = $1))
+		+ (SELECT coalesce(sum(occurrences - 1), 0) FROM audit_denial_windows WHERE $1 = '' OR tenant_id::text = $1)`,
+		tenantID).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
 }
 
 func (e *env) total() int {

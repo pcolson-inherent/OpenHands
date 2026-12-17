@@ -28,9 +28,11 @@ import (
 // real PostgreSQL schema. Every field except Clock and Logger is required.
 type Config struct {
 	// DB is the gateway pool, with migrations 0001 (identity and tenancy), 0002
-	// (groups, archived_at) and 0027 (audit) applied. Its role needs SELECT on
-	// external_references, tenants and memberships, and SELECT and INSERT on
-	// audit_events: nothing else, and in particular no UPDATE, DELETE or
+	// (groups, archived_at), 0027 (audit) and 0046 (audit denial aggregation)
+	// applied. Its role needs SELECT on external_references, tenants and
+	// memberships, SELECT and INSERT on audit_events, and SELECT, INSERT and
+	// UPDATE on audit_denial_windows: nothing else, and in particular no
+	// UPDATE or DELETE on audit_events, no DELETE on the counters and no
 	// EXECUTE on audit_purge_before.
 	DB *sql.DB
 	// Sessions is the server-side session layer (the session Manager, as an
@@ -56,6 +58,13 @@ type Config struct {
 	// Logger receives one line per request and the causes of failures. It never
 	// receives a cursor, an identity or an event. Optional.
 	Logger *slog.Logger
+	// Metrics counts the refusals written, the refusals folded into a counter
+	// and the journal writes that failed, apart from each other. Optional.
+	Metrics audit.Metrics
+	// DenialWindow is the window in which repeated refusals of one account for
+	// one operation and reason in one tenant are written once and counted
+	// (pgstore.DenialAppender). Default one hour.
+	DenialWindow time.Duration
 }
 
 // Pattern is the net/http ServeMux pattern (method-less, Go 1.22 wildcard
@@ -102,7 +111,13 @@ func NewPostgres(cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	logger, err := audit.NewLogger(store, audit.LoggerOptions{Clock: clock, OnError: report})
+	// Allowed reads are written one by one. A refusal is written once per
+	// window and account and counted after that (migration 0046).
+	denials, err := pgstore.NewDenialAppender(cfg.DB, pgstore.DenialOptions{Window: cfg.DenialWindow, Metrics: cfg.Metrics})
+	if err != nil {
+		return nil, err
+	}
+	logger, err := audit.NewLogger(denials, audit.LoggerOptions{Clock: clock, OnError: report, Metrics: cfg.Metrics})
 	if err != nil {
 		return nil, err
 	}
@@ -365,15 +380,24 @@ type eventBody struct {
 	Resource      resourceBody `json:"resource"`
 	PreviousRole  string       `json:"previous_role,omitempty"`
 	NewRole       string       `json:"new_role,omitempty"`
+	// RepeatCount and LastRepeatAt appear on the first refusal of a window
+	// that was repeated: the number of identical refusals counted after it and
+	// the time of the latest one. The refusals of the window are 1 + RepeatCount.
+	RepeatCount  int64  `json:"repeat_count,omitempty"`
+	LastRepeatAt string `json:"last_repeat_at,omitempty"`
 }
 
 func bodyOf(e audit.Event) eventBody {
-	return eventBody{
+	b := eventBody{
 		ID: e.ID, Time: e.Time.UTC().Format(time.RFC3339Nano), CorrelationID: e.Correlation.String(),
 		ActorID: e.Actor.String(), Operation: string(e.Operation), Outcome: string(e.Outcome), Reason: string(e.Reason),
 		Resource:     resourceBody{Type: string(e.Resource.Type), ID: e.Resource.ID},
 		PreviousRole: string(e.PreviousRole), NewRole: string(e.NewRole),
 	}
+	if e.Repeats > 0 {
+		b.RepeatCount, b.LastRepeatAt = e.Repeats, e.LastRepeat.UTC().Format(time.RFC3339Nano)
+	}
+	return b
 }
 
 var problemTitles = map[string]string{

@@ -166,7 +166,7 @@ func newDatabase(t *testing.T, migrate bool) testDatabase {
 	}
 	t.Cleanup(func() { db.Close() })
 	if migrate {
-		for _, m := range []string{"0001_identity_tenancy.up.sql", "0002_groups.up.sql", "0003_sessions.up.sql", "0027_audit.up.sql"} {
+		for _, m := range []string{"0001_identity_tenancy.up.sql", "0002_groups.up.sql", "0003_sessions.up.sql", "0027_audit.up.sql", "0046_audit_denial_aggregation.up.sql"} {
 			if _, err := db.ExecContext(ctx, readMigration(t, m)); err != nil {
 				t.Fatalf("apply %s: %v", m, err)
 			}

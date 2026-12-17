@@ -73,6 +73,32 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/0001_identity_tenancy.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/0001_identity_tenancy.down.sql
 ```
 
+## Journal d'audit : 0046, refus répétés (#46)
+
+`sql/0046_audit_denial_aggregation.up.sql` (après `0027_audit`) ajoute
+`audit_denial_windows` : un compteur par (tenant, compte, opération, raison,
+fenêtre) qui pointe vers l'événement de premier refus de `audit_events`
+(`first_event_id`, sans clé étrangère). Le journal n'est pas modifié. Le compteur
+ne peut que croître (déclencheur), ne porte que des UUID, des dates, un entier et
+deux codes de syntaxe stricte, et n'est supprimé que par la purge de rétention :
+un déclencheur `AFTER DELETE` sur `audit_events` retire les compteurs des
+événements que la purge vient de supprimer, quelle que soit la coupure.
+
+0046 ne remplace pas `audit_purge_before()`. La migration 0028 (plancher de
+720 heures de la purge) réécrit cette fonction ; les deux migrations s'appliquent
+donc dans n'importe quel ordre, et le plancher comme la purge des compteurs
+tiennent dans les deux cas. `0046_audit_denial_aggregation.down.sql` supprime les
+compteurs et laisse les événements ; il est rejouable et sans effet si 0027 a déjà
+été annulée.
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/0046_audit_denial_aggregation.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/0046_audit_denial_aggregation.down.sql
+```
+
+Les tests (`internal/audit/pgstore/denial*_test.go`) tournent sur PostgreSQL
+Docker éphémère, y compris l'ordre 0027, 0028, 0046 et l'ordre inverse.
+
 ## Tests reproductibles
 
 Prérequis : Docker local et l'image PostgreSQL utilisée par défaut

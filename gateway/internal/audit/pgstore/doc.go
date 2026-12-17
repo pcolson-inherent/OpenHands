@@ -30,7 +30,22 @@
 // over a *sql.Tx it is durable when the caller commits, which is the caller's
 // to check.
 //
+// # Bounded refusals
+//
+// DenialAppender is the Appender the gateway uses for the journal it serves
+// (migration 0046). An allowed event is written as above. A refusal is written
+// once per (tenant, account, operation, reason, window): the first one is an
+// ordinary immutable row, and the repeats of the window raise one counter row
+// of audit_denial_windows that points at it, in the same single statement, so
+// concurrent refusals of one process or of several replicas give one event and
+// an exact count. Query returns the count with the first event (Event.Repeats,
+// Event.LastRepeat), joined on the event id and the tenant. The counters are
+// removed with the first event they count, by a trigger on audit_events that
+// does not touch audit_purge_before().
+//
 // # Reading
+//
+// Query needs 0046 as well as 0027.
 //
 // Query always filters on the tenant, orders by (occurred_at, id) descending
 // and pages by keyset: the cursor is "<microseconds>.<id>" of the last event
@@ -54,6 +69,7 @@
 // migration.
 //
 //	GRANT INSERT, SELECT ON audit_events TO gateway_app;
+//	GRANT INSERT, SELECT, UPDATE ON audit_denial_windows TO gateway_app;
 //	GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO gateway_platform;
 //
 // The retention period and its bounds are those of audit.Retention and
