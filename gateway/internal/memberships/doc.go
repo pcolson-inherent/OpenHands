@@ -33,6 +33,15 @@
 // the orchestrator, which mounts the handler on Patterns without this package
 // touching the global router.
 //
+// Group synchronization (optional, issue #11): Config.GroupSync or
+// WithGroupSync make the service decide on the effective roles of migration 0011
+// (strongest of the manual row and the active synchronized row) and protect an
+// active synchronized membership from any manual change, removal, transfer and
+// elevation (ErrSyncedMembership). Manual operations only write the manual row.
+// It is off by default, which is the behaviour of issue #10 without migration
+// 0011. List (GET /v1/tenants/{tenant_id}/members) shows the members of a group
+// to its owners and admins with their roles and provenance, and no secret.
+//
 // These routes are local to the managed gateway and never call kagent.
 // Journal (optional, issue #27): WithJournal or Config.Journal traces each
 // allowed mutation through its own transaction (no change without its trace)

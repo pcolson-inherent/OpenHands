@@ -54,6 +54,9 @@ type Service struct {
 	archive ArchiveGuard
 	groups  bool    // the account policy exposes groups
 	journal Journal // optional trace of the mutations (WithJournal); nil when off
+	// groupSync: the roles that count are the effective ones of migration 0011
+	// and active synchronized memberships are protected (WithGroupSync).
+	groupSync bool
 }
 
 // NewService returns a Service. The archive guard is mandatory: with nil the
@@ -111,7 +114,7 @@ func (s *Service) Add(ctx context.Context, actor access.UserID, t tenant.ID, tar
 func (s *Service) ChangeRole(ctx context.Context, actor access.UserID, t tenant.ID, target access.UserID, role access.Role) (Member, error) {
 	err := s.execute(ctx, op{action: access.ActionMembershipChangeRole, actor: actor, tenant: t, target: &target, newRole: role},
 		func(ctx context.Context, tx *sql.Tx, f facts) error {
-			return setRole(ctx, tx, t, target, f.target.Role, role)
+			return setRole(ctx, tx, t, target, f.targetHeld.manual, role)
 		})
 	if err != nil {
 		return Member{}, err
@@ -145,7 +148,7 @@ func (s *Service) TransferOwnership(ctx context.Context, actor access.UserID, t 
 		func(ctx context.Context, tx *sql.Tx, f facts) error {
 			// Promote first so that the last owner guard sees two owners when
 			// it checks the demotion of the actor.
-			if err := setRole(ctx, tx, t, target, f.target.Role, access.RoleOwner); err != nil {
+			if err := setRole(ctx, tx, t, target, f.targetHeld.manual, access.RoleOwner); err != nil {
 				return err
 			}
 			return setRole(ctx, tx, t, actor, access.RoleOwner, access.RoleAdmin)
@@ -162,10 +165,15 @@ type op struct {
 	corr    string // correlation id of the call, for the journal
 }
 
-// facts are the server-side records Decide ran on.
+// facts are the server-side records Decide ran on. actor and target carry the
+// effective role (the one that counts for access.Decide); actorHeld and
+// targetHeld keep where that role comes from. Without GroupSync both are the
+// manual row.
 type facts struct {
-	actor  *access.Membership // nil when the actor is not a member
-	target *access.Target     // nil for Leave
+	actor      *access.Membership // nil when the actor is not a member
+	target     *access.Target     // nil for Leave
+	actorHeld  standing
+	targetHeld standing
 }
 
 var errRetry = errors.New("memberships: transaction conflict")
@@ -237,8 +245,11 @@ func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.
 	rec.Archived = archived
 
 	var f facts
-	if f.actor, err = loadMembership(ctx, tx, o.tenant, o.actor); err != nil {
+	if f.actorHeld, err = s.loadStanding(ctx, tx, o.tenant, o.actor, true); err != nil {
 		return err
+	}
+	if f.actorHeld.effective != "" {
+		f.actor = &access.Membership{TenantID: o.tenant, UserID: o.actor, Role: f.actorHeld.effective}
 	}
 	req := access.Request{
 		Actor:           o.actor,
@@ -251,14 +262,10 @@ func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.
 		// reach kagent.
 	}
 	if o.target != nil {
-		tm, err := loadMembership(ctx, tx, o.tenant, *o.target)
-		if err != nil {
+		if f.targetHeld, err = s.loadStanding(ctx, tx, o.tenant, *o.target, true); err != nil {
 			return err
 		}
-		f.target = &access.Target{TenantID: o.tenant, UserID: *o.target}
-		if tm != nil {
-			f.target.Role = tm.Role
-		}
+		f.target = &access.Target{TenantID: o.tenant, UserID: *o.target, Role: f.targetHeld.effective}
 		req.Target = f.target
 	}
 
@@ -272,6 +279,9 @@ func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.
 			return ErrOwnerMustTransfer
 		}
 		return &DeniedError{Reason: d.Reason}
+	}
+	if err := s.guardSynced(o, f); err != nil {
+		return err
 	}
 	if err := apply(ctx, tx, f); err != nil {
 		return err
@@ -294,12 +304,20 @@ func (s *Service) noteRefusal(refused **JournalEntry, o op, f facts, reason acce
 
 // lockTenant locks the tenant row and returns its stored record, without the
 // archive flag. found is false when the tenant does not exist.
-func lockTenant(ctx context.Context, tx *sql.Tx, id tenant.ID) (rec access.Tenant, found bool, err error) {
+func lockTenant(ctx context.Context, tx *sql.Tx, id tenant.ID) (access.Tenant, bool, error) {
+	return readTenant(ctx, tx, id, true)
+}
+
+// readTenant reads the stored record of a tenant, without the archive flag,
+// and locks its row when lock is set (the read-only list does not).
+func readTenant(ctx context.Context, tx *sql.Tx, id tenant.ID, lock bool) (rec access.Tenant, found bool, err error) {
 	var kind string
 	var owner sql.NullString
-	err = tx.QueryRowContext(ctx,
-		`SELECT kind, personal_owner_user_id::text FROM tenants WHERE id = $1::uuid FOR NO KEY UPDATE`,
-		id.String()).Scan(&kind, &owner)
+	q := `SELECT kind, personal_owner_user_id::text FROM tenants WHERE id = $1::uuid`
+	if lock {
+		q += ` FOR NO KEY UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, q, id.String()).Scan(&kind, &owner)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return access.Tenant{}, false, nil
@@ -315,13 +333,15 @@ func lockTenant(ctx context.Context, tx *sql.Tx, id tenant.ID) (rec access.Tenan
 	return rec, true, nil
 }
 
-// loadMembership reads and locks one membership. It returns nil when the
-// account is not a member.
-func loadMembership(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID) (*access.Membership, error) {
+// loadMembership reads one manual membership row, and locks it when lock is
+// set. It returns nil when the account has none.
+func loadMembership(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID, lock bool) (*access.Membership, error) {
 	var role string
-	err := tx.QueryRowContext(ctx,
-		`SELECT role FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid FOR UPDATE`,
-		t.String(), u.String()).Scan(&role)
+	q := `SELECT role FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`
+	if lock {
+		q += ` FOR UPDATE`
+	}
+	err := tx.QueryRowContext(ctx, q, t.String(), u.String()).Scan(&role)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil
@@ -376,7 +396,7 @@ func guardOwnerLoss(ctx context.Context, tx *sql.Tx, t tenant.ID, role access.Ro
 // which already refuses to remove an owner: the guard also holds if the
 // permission matrix is relaxed or another caller reuses it.
 func deleteMember(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID) error {
-	m, err := loadMembership(ctx, tx, t, u)
+	m, err := loadMembership(ctx, tx, t, u, true)
 	if err != nil {
 		return err
 	}
@@ -426,7 +446,7 @@ func classify(err error) error {
 	if err == nil {
 		return nil
 	}
-	for _, known := range []error{ErrForbidden, ErrNotFound, ErrOwnerMustTransfer, ErrLastOwner, ErrConflict, ErrUnavailable, errRetry} {
+	for _, known := range []error{ErrForbidden, ErrNotFound, ErrOwnerMustTransfer, ErrLastOwner, ErrSyncedMembership, ErrConflict, ErrUnavailable, errRetry} {
 		if errors.Is(err, known) {
 			return err
 		}

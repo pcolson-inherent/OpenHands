@@ -172,8 +172,9 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 		journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger})
 	}
 	m.members, err = memberships.NewPostgresHandler(memberships.Config{
-		Journal: journal,
-		DB:      m.db, Sessions: m.sessions, Policy: cfg.Policy, Logger: m.logger,
+		GroupSync: cfg.GroupMappings != nil,
+		Journal:   journal,
+		DB:        m.db, Sessions: m.sessions, Policy: cfg.Policy, Logger: m.logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("membership handler: %w", err)

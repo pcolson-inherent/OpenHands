@@ -33,6 +33,7 @@ const maxBody = 1 << 10
 // NewHandler returns the membership routes. It is not mounted by this package:
 // the caller mounts it, and the routes are not part of api/openapi.json yet.
 //
+//	GET    /v1/tenants/{tenant_id}/members                                 200 {tenant_id,members:[{user_id,role,manual_role,synced_role,sources,current}]}
 //	POST   /v1/tenants/{tenant_id}/members            {"user_id","role"}  201 {tenant_id,user_id,role}
 //	PATCH  /v1/tenants/{tenant_id}/members/{user_id}  {"role"}            200 {tenant_id,user_id,role}
 //	DELETE /v1/tenants/{tenant_id}/members/{user_id}                      204
@@ -73,7 +74,7 @@ var routes = []struct {
 	steps   func(h *handler) map[string]step
 }{
 	{"/v1/tenants/{tenant_id}/members", func(h *handler) map[string]step {
-		return map[string]step{http.MethodPost: h.add}
+		return map[string]step{http.MethodGet: h.list, http.MethodPost: h.add}
 	}},
 	{"/v1/tenants/{tenant_id}/members/{user_id}", func(h *handler) map[string]step {
 		return map[string]step{http.MethodPatch: h.changeRole, http.MethodDelete: h.remove}
@@ -122,7 +123,7 @@ func (h *handler) route(methods map[string]step) http.HandlerFunc {
 		st, ok := methods[r.Method]
 		if !ok {
 			allow := ""
-			for _, m := range []string{http.MethodPatch, http.MethodPost, http.MethodDelete} {
+			for _, m := range []string{http.MethodGet, http.MethodPatch, http.MethodPost, http.MethodDelete} {
 				if _, ok := methods[m]; ok {
 					if allow != "" {
 						allow += ", "
@@ -184,6 +185,45 @@ type memberBody struct {
 
 func memberResponse(m Member) memberBody {
 	return memberBody{TenantID: m.TenantID.String(), UserID: m.UserID.String(), Role: string(m.Role)}
+}
+
+// memberInfoBody is one entry of the list: the opaque account id, the effective
+// role, the role of each source (null when it does not apply) and whether the
+// entry is the caller. Nothing else about the account is exposed.
+type memberInfoBody struct {
+	UserID     string   `json:"user_id"`
+	Role       string   `json:"role"`
+	ManualRole *string  `json:"manual_role"`
+	SyncedRole *string  `json:"synced_role"`
+	Sources    []Source `json:"sources"`
+	Current    bool     `json:"current"`
+}
+
+func roleOrNil(r access.Role) *string {
+	if r == "" {
+		return nil
+	}
+	s := string(r)
+	return &s
+}
+
+func (h *handler) list(c call) (int, any, error) {
+	ms, err := h.svc.List(c.r.Context(), c.actor, c.tenant)
+	if err != nil {
+		return 0, nil, err
+	}
+	members := make([]memberInfoBody, 0, len(ms))
+	for _, m := range ms {
+		members = append(members, memberInfoBody{
+			UserID: m.UserID.String(), Role: string(m.Role),
+			ManualRole: roleOrNil(m.ManualRole), SyncedRole: roleOrNil(m.SyncedRole),
+			Sources: m.Sources(), Current: m.Current,
+		})
+	}
+	return http.StatusOK, struct {
+		TenantID string           `json:"tenant_id"`
+		Members  []memberInfoBody `json:"members"`
+	}{c.tenant.String(), members}, nil
 }
 
 func (h *handler) add(c call) (int, any, error) {
@@ -322,6 +362,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		h.problem(w, r, http.StatusNotFound, "not_found")
 	case errors.Is(err, ErrOwnerMustTransfer):
 		h.problem(w, r, http.StatusConflict, "owner_must_transfer")
+	case errors.Is(err, ErrSyncedMembership):
+		h.problem(w, r, http.StatusConflict, "synced_membership")
 	case errors.Is(err, ErrLastOwner), errors.Is(err, ErrConflict):
 		h.problem(w, r, http.StatusConflict, "conflict")
 	default:
@@ -344,6 +386,7 @@ var problemTitles = map[string]string{
 	"not_found":              "Not found",
 	"method_not_allowed":     "Method not allowed",
 	"owner_must_transfer":    "An owner must transfer ownership before leaving",
+	"synced_membership":      "An active synchronized membership cannot be changed manually",
 	"conflict":               "The membership changed concurrently or would break a group invariant",
 	"unavailable":            "Service unavailable",
 }

@@ -128,7 +128,13 @@ func (o op) entry(corr string, f facts, reason access.Reason) JournalEntry {
 		e.Target = *o.target
 	}
 	if f.target != nil {
-		e.PreviousRole = knownRole(f.target.Role)
+		// An allowed change reports the role of the manual row it moved; a
+		// refusal reports the role the decision saw, the effective one.
+		prev := f.target.Role
+		if reason == "" {
+			prev = f.targetHeld.manual
+		}
+		e.PreviousRole = knownRole(prev)
 	}
 	switch o.action {
 	case access.ActionMembershipAdd, access.ActionMembershipChangeRole:

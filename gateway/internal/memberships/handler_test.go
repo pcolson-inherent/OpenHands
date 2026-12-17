@@ -230,7 +230,7 @@ func TestHandlerRejectsMalformedRequests(t *testing.T) {
 		{"trailing data", "POST", base + "/members", ok + `{}`, nil, 400, "invalid_body"},
 		{"not json", "PATCH", base + "/members/" + cand.String(), `nope`, nil, 400, "invalid_body"},
 		{"huge body", "POST", base + "/members", `{"user_id":"` + strings.Repeat("a", 4096) + `"}`, nil, 413, "payload_too_large"},
-		{"wrong method", "GET", base + "/members", "", nil, 405, "method_not_allowed"},
+		{"wrong method", "PUT", base + "/members", "", nil, 405, "method_not_allowed"},
 		{"unknown route", "GET", "/v1/tenants/" + g.String() + "/nothing", "", nil, 404, "not_found"},
 	}
 	for _, c := range cases {

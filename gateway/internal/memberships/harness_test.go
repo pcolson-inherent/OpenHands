@@ -41,6 +41,11 @@ var migrationPaths = []string{
 	"../../migrations/sql/0002_groups.up.sql",
 }
 
+// syncMigrationPaths add migration 0011 (synchronized memberships, #11) for the
+// tests of Config.GroupSync.
+var syncMigrationPaths = append(append([]string{}, migrationPaths...),
+	"../../migrations/sql/0011_group_sync.up.sql")
+
 var (
 	adminDSN string
 	skipWhy  string
@@ -137,6 +142,12 @@ func startPostgres() (cleanup func(), err error) {
 func testDB(t *testing.T, maxConns int) *sql.DB {
 	t.Helper()
 	return newDB(t, maxConns, migrationPaths...)
+}
+
+// testDBSync returns a pool with migrations 0001, 0002 and 0011 applied.
+func testDBSync(t *testing.T, maxConns int) *sql.DB {
+	t.Helper()
+	return newDB(t, maxConns, syncMigrationPaths...)
 }
 
 // newDB returns a pool on a new database with the given migration files applied.
@@ -382,3 +393,41 @@ func (f fixture) archived(t tenant.ID) bool {
 // active is the real archive guard: it reads tenants.archived_at, so a group
 // created by the fixtures is active until fixture.archive archives it.
 var active = PostgresArchiveGuard()
+
+// synced seeds a synchronized membership (table synced_memberships, 0011) that
+// expires after ttl; a negative ttl seeds an expired one. The clock is the
+// database one, like the effective_memberships view.
+func (f fixture) synced(t tenant.ID, u access.UserID, role access.Role, ttl time.Duration) {
+	f.t.Helper()
+	f.exec(`INSERT INTO synced_memberships (tenant_id, user_id, role, expires_at)
+	        VALUES ($1, $2, $3, now() + ($4 * interval '1 second'))`,
+		t.String(), u.String(), string(role), ttl.Seconds())
+}
+
+// syncedRole returns the stored synchronized role (expired or not), or "".
+func (f fixture) syncedRole(t tenant.ID, u access.UserID) access.Role {
+	f.t.Helper()
+	var r string
+	err := f.db.QueryRow(`SELECT role FROM synced_memberships WHERE tenant_id = $1 AND user_id = $2`, t.String(), u.String()).Scan(&r)
+	if err == sql.ErrNoRows {
+		return ""
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return access.Role(r)
+}
+
+// effectiveRole reads the effective_memberships view of 0011.
+func (f fixture) effectiveRole(t tenant.ID, u access.UserID) access.Role {
+	f.t.Helper()
+	var r string
+	err := f.db.QueryRow(`SELECT role FROM effective_memberships WHERE tenant_id = $1 AND user_id = $2`, t.String(), u.String()).Scan(&r)
+	if err == sql.ErrNoRows {
+		return ""
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return access.Role(r)
+}
