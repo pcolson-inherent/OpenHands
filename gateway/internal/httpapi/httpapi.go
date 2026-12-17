@@ -217,6 +217,7 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 	id, err := s.deps.Authenticator.Authenticate(r)
 	if err != nil {
 		if errors.Is(err, ErrUnauthenticated) {
+			w.Header().Set("WWW-Authenticate", `Session realm="canvas"`)
 			writeProblem(w, http.StatusUnauthorized, "unauthenticated")
 			return
 		}

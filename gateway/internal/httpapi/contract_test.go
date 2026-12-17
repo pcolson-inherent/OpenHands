@@ -25,6 +25,21 @@ type spec struct {
 		} `json:"responses"`
 	} `json:"paths"`
 	Components struct {
+		Parameters struct {
+			TenantID struct {
+				Schema struct {
+					Not struct{ Const string }
+				}
+			} `json:"TenantId"`
+		}
+		Responses struct {
+			Unauthenticated struct {
+				Headers map[string]struct {
+					Required bool
+					Schema   struct{ Const string }
+				}
+			}
+		}
 		Schemas struct {
 			Problem struct {
 				Properties struct {
@@ -154,5 +169,25 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
 		if !codes[want] {
 			t.Errorf("no documented scenario produced problem code %q", want)
 		}
+	}
+}
+
+func TestSessionChallengeMatchesContract(t *testing.T) {
+	challenge := loadSpec(t).Components.Responses.Unauthenticated.Headers["WWW-Authenticate"]
+	res := do(t, newFixture().handler(t), http.MethodGet, agentsPath(tenantA), nil)
+	got := res.header.Get("WWW-Authenticate")
+	if res.status != http.StatusUnauthorized || !challenge.Required || got == "" || got != challenge.Schema.Const {
+		t.Fatalf("status %d, challenge %q, contract %+v", res.status, got, challenge)
+	}
+}
+
+func TestNilTenantRejectedByContractAndRoute(t *testing.T) {
+	const nilID = "00000000-0000-0000-0000-000000000000"
+	if loadSpec(t).Components.Parameters.TenantID.Schema.Not.Const != nilID {
+		t.Error("tenant parameter must exclude the nil UUID")
+	}
+	res := do(t, newFixture().handler(t), http.MethodGet, agentsPath(nilID), asAlice)
+	if res.status != http.StatusBadRequest || res.problem.Code != "invalid_tenant" {
+		t.Fatalf("nil tenant returned %d %q", res.status, res.problem.Code)
 	}
 }

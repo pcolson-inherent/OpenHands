@@ -18,7 +18,11 @@ source of truth and is embedded and served at `GET /v1/openapi.json`.
 | `GET /healthz` | Liveness. No dependency check. |
 | `GET /readyz` | 200 only when every dependency is usable, else 503 listing failing check names. |
 | `GET /v1/openapi.json` | The contract. |
-| `GET /v1/tenants/{tenant_id}/agents` | Business route. `tenant_id` is a canonical lowercase UUID, never defaulted. |
+| `GET /v1/tenants/{tenant_id}/agents` | Business route. `tenant_id` is a nonzero canonical lowercase UUID, never defaulted. |
+
+Readiness informs the orchestrator. Each request independently checks the
+dependencies it uses. A 401 carries the private `Session realm="canvas"`
+challenge for clients to initiate web login and obtain a session cookie.
 
 Business routes evaluate, in order: authentication (401), tenant syntax (400),
 tenant authorization (403), kagent (503 when unavailable). Errors are RFC 9457

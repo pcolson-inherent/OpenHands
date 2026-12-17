@@ -25,7 +25,7 @@
       "get": {
         "operationId": "getReadiness",
         "summary": "Readiness probe",
-        "description": "Ready only when every dependency required to serve business routes is usable. Until then business routes answer 503.",
+        "description": "Ready only when every dependency required to serve business routes is usable. This probe informs the orchestrator. Each business request checks its own dependencies and returns 503 if one it needs is unavailable.",
         "security": [],
         "responses": {
           "200": {
@@ -86,8 +86,8 @@
         "name": "tenant_id",
         "in": "path",
         "required": true,
-        "description": "Explicit tenant selection. Canonical lowercase UUID, never inferred or defaulted by the gateway.",
-        "schema": { "type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+        "description": "Explicit tenant selection. Nonzero canonical lowercase UUID, never inferred or defaulted by the gateway.",
+        "schema": { "type": "string", "format": "uuid", "not": { "const": "00000000-0000-0000-0000-000000000000" }, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
       }
     },
     "responses": {
@@ -97,6 +97,13 @@
       },
       "Unauthenticated": {
         "description": "No valid server-verified identity.",
+        "headers": {
+          "WWW-Authenticate": {
+            "required": true,
+            "description": "Private Session challenge. Sign in through the web login flow to obtain the webSession cookie.",
+            "schema": { "type": "string", "const": "Session realm=\"canvas\"" }
+          }
+        },
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "Forbidden": {
