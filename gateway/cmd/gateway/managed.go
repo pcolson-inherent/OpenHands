@@ -19,6 +19,8 @@ import (
 	"github.com/pcolson-inherent/openhands/gateway/internal/audit"
 	"github.com/pcolson-inherent/openhands/gateway/internal/audit/httpaudit"
 	"github.com/pcolson-inherent/openhands/gateway/internal/config"
+	"github.com/pcolson-inherent/openhands/gateway/internal/groups"
+	grouppg "github.com/pcolson-inherent/openhands/gateway/internal/groups/pgstore"
 	"github.com/pcolson-inherent/openhands/gateway/internal/httpapi"
 	"github.com/pcolson-inherent/openhands/gateway/internal/memberships"
 	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
@@ -63,6 +65,7 @@ type managedStack struct {
 	pool    *pgxpool.Pool
 	db      *sql.DB
 
+	groups       *groups.Handler
 	auditLog     http.Handler
 	spaces       http.Handler
 	members      http.Handler
@@ -150,6 +153,34 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 		return nil, err
 	}
 
+	if cfg.Policy != provision.PolicyPersonal {
+		var opts []grouppg.Option
+		if cfg.GroupMappings != nil {
+			opts = append(opts, grouppg.WithEffectiveMemberships())
+		}
+		store, err := grouppg.New(m.db, opts...)
+		if err != nil {
+			return nil, err
+		}
+		service, err := groups.NewService(store, cfg.GroupCreators, groups.Options{})
+		if err != nil {
+			return nil, err
+		}
+		auth := groups.AuthenticatorFunc(func(r *http.Request) (groups.Identity, error) {
+			id, err := m.sessions.Authenticate(r)
+			if errors.Is(err, httpapi.ErrUnauthenticated) {
+				return groups.Identity{}, groups.ErrUnauthenticated
+			}
+			if err != nil {
+				return groups.Identity{}, groups.ErrUnavailable
+			}
+			return groups.Identity{Issuer: id.Issuer, Subject: id.Subject}, nil
+		})
+		m.groups, err = groups.NewHandler(groups.HandlerDeps{Service: service, Authenticator: auth, Logger: logger})
+		if err != nil {
+			return nil, err
+		}
+	}
 	m.spaces, err = spaces.New(spaces.Config{Authenticator: m.sessions, DB: m.db, Policy: cfg.Policy, GroupCreators: cfg.GroupCreators})
 	if err != nil {
 		return nil, err
@@ -266,6 +297,9 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
 // /auth/logout) and the session middleware around the gateway handler.
 func (m *managedStack) mount(gateway http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	if m.groups != nil {
+		m.groups.Register(mux)
+	}
 	mux.Handle(spaces.Pattern, m.spaces)
 	mux.Handle(httpaudit.Pattern, m.auditLog)
 	for _, pattern := range memberships.Patterns() {

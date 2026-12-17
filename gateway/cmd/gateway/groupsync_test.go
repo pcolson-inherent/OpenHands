@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,6 +53,34 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
 	if !current.Current || current.Role != "admin" || current.SyncedRole != "admin" || current.ManualRole != nil {
 		t.Fatal("incorrect membership provenance")
 	}
+	rename := func(token, name string, want int) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPatch, g.origin+"/v1/groups/"+team, strings.NewReader(`{"name":"`+name+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", g.origin)
+		req.Header.Set("X-CSRF-Token", token)
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("group rename = %d, want %d", res.StatusCode, want)
+		}
+	}
+	rename("", "No CSRF", 403)
+	rename(g.csrf(c), "Renamed", 200)
+	if _, err := db.DB.Exec("UPDATE synced_memberships SET expires_at=now() WHERE tenant_id=$1", team); err != nil {
+		t.Fatal(err)
+	}
+	rename(g.csrf(c), "Expired", 404)
+	if db.count(t, "SELECT count(*) FROM tenants WHERE id=$1 AND name='Renamed'", team) != 1 {
+		t.Fatal("expired grant changed group")
+	}
+	g.login(c)
 	if _, err := db.DB.Exec(`INSERT INTO memberships(tenant_id,user_id,role) SELECT $1,user_id,'reader' FROM synced_memberships WHERE tenant_id=$1`, team); err != nil {
 		t.Fatal(err)
 	}
