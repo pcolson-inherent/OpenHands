@@ -15,8 +15,7 @@ export const QUERY_KEYS = {
 /** Managed mode: the gateway session and the spaces the account may open. */
 export const GATEWAY_QUERY_KEYS = {
   all: ["gateway"] as const,
-  session: ["gateway", "session"] as const,
-  tenants: ["gateway", "tenants"] as const,
+  access: ["gateway", "access"] as const,
 } as const;
 
 export const CONVERSATION_CONFIGURATION_QUERY_KEYS = {

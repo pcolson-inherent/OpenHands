@@ -32,6 +32,11 @@ A space the account cannot open (removed, archived, never granted, malformed id)
 gets one screen that shows no name, role or history. The same goes for an
 expired session, which offers sign in and returns to the same URL.
 
+When a tab regains focus, Canvas hides the previous account and spaces while
+it refreshes access. It checks the session before and after the space list.
+If the identity or CSRF token changes, Canvas discards the result and offers
+a retry. The gateway authorizes each operation independently.
+
 ## Gateway contract used
 
 All calls are same origin, with the session cookie, at the origin root (they are

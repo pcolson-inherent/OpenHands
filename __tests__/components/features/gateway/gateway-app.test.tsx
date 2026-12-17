@@ -191,6 +191,64 @@ describe("managed mode gateway app", () => {
       ).toBeInTheDocument();
     });
 
+    it("hides stale spaces until the returning tab finishes checking the new account", async () => {
+      useGateway();
+      renderGateway(`/spaces/${GROUP.id}`);
+      await screen.findByRole("heading", { name: GROUP.name });
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const requested = vi.fn();
+      server.use(
+        http.get("/auth/session", () =>
+          HttpResponse.json(
+            session({
+              subject: "user-2",
+              name: "Grace Hopper",
+              csrf_token: "csrf-2",
+            }),
+          ),
+        ),
+        http.get("/v1/tenants", async () => {
+          requested();
+          await pending;
+          return HttpResponse.json({ tenants: [OTHER_GROUP] });
+        }),
+      );
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      try {
+        await waitFor(() => expect(requested).toHaveBeenCalled());
+        expect(screen.queryAllByText(GROUP.name)).toHaveLength(0);
+        expect(screen.queryByText("Ada Lovelace")).not.toBeInTheDocument();
+      } finally {
+        release();
+      }
+      expect(await screen.findByText("Grace Hopper")).toBeInTheDocument();
+      expect(
+        screen.getByText("GATEWAY$SPACE_UNAVAILABLE_TITLE"),
+      ).toBeInTheDocument();
+    });
+
+    it("rejects a session change during a tenant lookup", async () => {
+      let current = session();
+      server.use(
+        http.get("/auth/session", () => HttpResponse.json(current)),
+        http.get("/v1/tenants", () => {
+          current = session({ subject: "user-2", csrf_token: "csrf-2" });
+          return HttpResponse.json({ tenants: [GROUP] });
+        }),
+      );
+      renderGateway(`/spaces/${GROUP.id}`);
+      expect(
+        await screen.findByText("GATEWAY$UNAVAILABLE_TITLE"),
+      ).toBeInTheDocument();
+      expect(screen.queryAllByText(GROUP.name)).toHaveLength(0);
+    });
+
     it("drops the group from the screen as soon as a refresh no longer lists it", async () => {
       let tenants: object[] = [PERSONAL, GROUP];
       useGateway({ tenants: () => tenants });

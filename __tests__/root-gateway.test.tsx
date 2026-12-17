@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,13 +24,14 @@ function renderApp() {
     ],
     { initialEntries: ["/"] },
   );
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <ActiveBackendProvider>
         <RouterProvider router={router} />
       </ActiveBackendProvider>
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 describe("root with the separate managed mode", () => {
@@ -51,13 +52,10 @@ describe("root with the separate managed mode", () => {
   });
 
   it("never contacts the gateway when the mode is not enabled", async () => {
-    server.use(
-      http.get("/server_info", () => HttpResponse.json({ version: "1.99.0" })),
-    );
-
-    renderApp();
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    const client = renderApp();
+    await screen.findByTestId("app-outlet-content");
+    // Finish the local settings and server-info probe before switching modes.
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(requested).not.toContain("/auth/session");
     expect(requested).not.toContain("/v1/tenants");
   });
@@ -85,9 +83,9 @@ describe("root with the separate managed mode", () => {
     async (value) => {
       vi.stubEnv("VITE_GATEWAY_ENABLED", value);
 
-      renderApp();
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const client = renderApp();
+      await screen.findByTestId("app-outlet-content");
+      await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(requested).not.toContain("/auth/session");
     },
   );
