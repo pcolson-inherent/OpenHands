@@ -1,8 +1,9 @@
 # Liste des espaces pour le sélecteur Canvas (issue #19)
 
-Package `spaces` : `GET /v1/tenants` liste uniquement les espaces (tenants) que le
-compte authentifié peut ouvrir. Ce lot ne monte aucune route, ne modifie aucune
-migration, n'appelle pas kagent et ne touche pas au frontend.
+En mode géré, `GET /v1/tenants` liste les espaces accessibles au compte connecté.
+Le champ facultatif `can_create_group` vaut `true` uniquement si la politique
+autorise les groupes et si le compte figure dans `GATEWAY_GROUP_CREATORS`.
+Une valeur absente implique un refus. Le serveur vérifie à nouveau chaque création.
 
 ## Contrat JSON
 
@@ -80,7 +81,7 @@ h, err := spaces.New(spaces.Config{
     DB:            db,     // *sql.DB, driver pgx (github.com/jackc/pgx/v5/stdlib)
     Policy:        policy, // provision.ParsePolicy(...)
 })
-// mux.Handle(spaces.Pattern, h)  (lot de montage du routeur, pas ici)
+mux.Handle(spaces.Pattern, h)
 ```
 
 `New` refuse (sans handler) un authentificateur ou une base `nil` et une politique
@@ -121,8 +122,7 @@ appliquant les fichiers `0001_identity_tenancy.up.sql` puis `0002_groups.up.sql`
 tels quels, et un rôle `gw_app` non propriétaire qui n'a que `SELECT` sur
 `external_references`, `tenants` et `memberships`. Sans Docker les tests SQL sont
 ignorés ; avec `SPACES_PG_REQUIRED=1` ils échouent. Les tests sans base (refus
-avant toute requête) tournent toujours. Ce dépôt ne contient pas encore tout
-l'arbre `gateway/` : les tests se lancent sur une archive de celui-ci.
+avant toute requête) tournent toujours.
 
 Couverts : isolation entre trois comptes et les trois politiques (rôles `owner`,
 `admin`, `member` et `reader`, groupes archivés propres ou partagés, groupes d'un

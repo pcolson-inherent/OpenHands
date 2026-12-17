@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/access"
+	"github.com/pcolson-inherent/openhands/gateway/internal/groups"
 	"github.com/pcolson-inherent/openhands/gateway/internal/httpapi"
 	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
 	"github.com/pcolson-inherent/openhands/gateway/internal/tenant"
@@ -33,16 +34,18 @@ type Config struct {
 	// external references, tenants and memberships. The caller owns its lifetime.
 	DB *sql.DB
 	// Policy is provision.ParsePolicy of the deployment setting.
-	Policy provision.Policy
+	Policy        provision.Policy
+	GroupCreators groups.CreationAuthorizer
 }
 
 // Handler serves GET and HEAD on Pattern. It keeps no state between requests
 // and is safe for concurrent use.
 type Handler struct {
-	auth  httpapi.Authenticator
-	db    *sql.DB
-	query string
-	args  func(id httpapi.Identity) []any
+	creators groups.CreationAuthorizer
+	auth     httpapi.Authenticator
+	db       *sql.DB
+	query    string
+	args     func(id httpapi.Identity) []any
 }
 
 var _ http.Handler = (*Handler)(nil)
@@ -65,6 +68,7 @@ func New(cfg Config) (*Handler, error) {
 		h.query = listPersonalSpaces
 		h.args = func(id httpapi.Identity) []any { return []any{id.Issuer, id.Subject} }
 	default: // groups, or both: ParsePolicy accepted nothing else.
+		h.creators = cfg.GroupCreators
 		personal := cfg.Policy == provision.PolicyBoth
 		h.query = listSpaces
 		h.args = func(id httpapi.Identity) []any { return []any{id.Issuer, id.Subject, personal} }
@@ -148,10 +152,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
+	canCreate := h.creators != nil && h.creators.AuthorizeGroupCreation(r.Context(), groups.Identity{Issuer: id.Issuer, Subject: id.Subject}) == nil
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(struct {
-		Tenants []Space `json:"tenants"`
-	}{list}); err != nil {
+		Tenants   []Space `json:"tenants"`
+		CanCreate bool    `json:"can_create_group,omitempty"`
+	}{list, canCreate}); err != nil {
 		writeProblem(w, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
