@@ -1,0 +1,2956 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Keeping two tabs isolated</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Keeping two tabs isolated</b><a href="#f0">gateway/README.md · +6 −4</a><a href="#f1">gateway/main.go · +6 −9</a><a href="#f2">gateway/managed.go · +25 −4</a><a href="#f3">gateway/managed_test.go · +27 −8</a><a href="#f4">httpapi/httpapi.go · +7 −2</a><a href="#f5">tenantscope/README.md · +207 −0</a><a href="#f6">tenantscope/archive.go · +54 −0</a><a href="#f7">tenantscope/archive_test.go · +643 −0</a><a href="#f8">tenantscope/cache.go · +113 −0</a><a href="#f9">tenantscope/catalog.go · +77 −0</a><a href="#f10">tenantscope/cursor.go · +65 −0</a><a href="#f11">tenantscope/doc.go · +75 −0</a><a href="#f12">tenantscope/pg_test.go · +325 −0</a><a href="#f13">tenantscope/scope.go · +380 −0</a><a href="#f14">tenantscope/scope_test.go · +726 −0</a></nav><main><h1>One account, two independent tenants</h1><p>The catalog used to have an unwired authorizer. The new <a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/scope.go#L154">request transaction</a> binds the verified account and selected tenant before a query or catalog lookup.</p>
+<svg viewBox="0 0 760 170" role="img" aria-label="Two independent request scopes reject crossed cursors"><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Tab A → Tenant A → Membership check → Issue cursor A</text><text x="380" y="132">Tab B → Tenant B → Membership check → Reject cursor A</text></svg>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/catalog.go#L60">catalog wrapper</a> checks archive state and authorization before the upstream call. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/archive_test.go#L606">concurrent removal test</a> exercises revocation while a request waits for the group lock. Composite references and row policies use a test table. Production resource migrations must define their own constraints.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +6 −4</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index 5c2fd14..4a781e1 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -93,10 +93,12 @@ ingress and keep the HTTP listener private. Register the public origin plus
+ - `GET /auth/session` returns the profile and CSRF token for a valid session.
+ - `POST /auth/logout` revokes the session. Include Origin and `X-CSRF-Token`.
+
+-Liveness stays available. Readiness remains 503 while tenant authorization
+-and the kagent catalog are disconnected. With authentication enabled, the
+-agents route returns 401 without a session and 503 for an authenticated
+-request with a valid tenant ID. No execution backend is available.
++With managed authentication enabled, the agents route returns 401 without a
++session and 403 for an unknown tenant, missing membership, excluded policy or
++archived group. The gateway rechecks group membership under the archive lock.
++Authorization and catalog lookup share a ten-second deadline. A permitted
++request reaches the unavailable kagent adapter and returns 503. With healthy
++PostgreSQL, only kagent fails readiness. No execution backend is available.
+
+ Configure Keycloak to issue ID tokens with the gateway client as the sole
+ audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/cmd/gateway/main.go#L26">gateway/cmd/gateway/main.go:26</a><details><summary>Source changes · +6 −9</summary><pre>diff --git a/gateway/cmd/gateway/main.go b/gateway/cmd/gateway/main.go
+index 2071ca8..9dabded 100644
+--- a/gateway/cmd/gateway/main.go
++++ b/gateway/cmd/gateway/main.go
+@@ -1,11 +1,7 @@
+ // Command gateway is the managed-mode gateway of Agent Canvas.
+ //
+-// Identity, tenant authorization and the kagent adapter are not all wired yet.
+-// Browser login, sessions and account provisioning exist but stay off unless
+-// GATEWAY_AUTH_ENABLED=true (see package config for every variable). Whatever
+-// the switch, the tenant authorizer, the agent catalog and the kagent check are
+-// httpapi.Unwired: readiness stays false and authenticated requests with a
+-// valid tenant ID fail at authorization until the adapters are connected.
++// Managed login enables PostgreSQL tenant checks. Execution stays unavailable
++// until the kagent delegation contract is validated and its adapter is wired.
+ package main
+
+ import (
+@@ -65,9 +61,7 @@ func runWith(ctx context.Context, getenv func(string) string, stderr io.Writer,
+ &#9;logger := slog.New(slog.NewTextHandler(stderr, nil))
+
+ &#9;// cfg.KagentURL is consumed by the kagent adapter once the delegation
+-&#9;// contract is validated. Until then nothing may reach kagent, and the
+-&#9;// tenant authorizer and the catalog stay unwired: no business route can
+-&#9;// succeed and readiness stays false.
++&#9;// contract is validated. Until then the catalog stays unavailable.
+ &#9;unwired := httpapi.Unwired{}
+ &#9;deps := httpapi.Deps{
+ &#9;&#9;Authenticator: unwired,
+@@ -88,6 +82,9 @@ func runWith(ctx context.Context, getenv func(string) string, stderr io.Writer,
+ &#9;&#9;defer managed.close()
+ &#9;&#9;deps.Authenticator = managed.sessions
+ &#9;&#9;deps.Checks[&quot;identity&quot;] = managed
++&#9;&#9;deps.Authorizer = managed.tenants
++&#9;&#9;deps.Catalog = managed.catalog
++&#9;&#9;deps.Checks[&quot;tenants&quot;] = managed
+ &#9;&#9;logger.Info(&quot;managed authentication enabled&quot;,
+ &#9;&#9;&#9;&quot;issuer&quot;, cfg.Auth.IssuerURL, &quot;origin&quot;, cfg.Auth.PublicOrigin, &quot;policy&quot;, string(cfg.Auth.Policy))
+ &#9;} else {</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/cmd/gateway/managed.go#L77">gateway/cmd/gateway/managed.go:77</a><details><summary>Source changes · +25 −4</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index 17a8d38..a0294d1 100644
+--- a/gateway/cmd/gateway/managed.go
++++ b/gateway/cmd/gateway/managed.go
+@@ -2,6 +2,8 @@ package main
+
+ import (
+ &#9;&quot;context&quot;
++&#9;&quot;crypto/hmac&quot;
++&#9;&quot;crypto/sha256&quot;
+ &#9;&quot;database/sql&quot;
+ &#9;&quot;errors&quot;
+ &#9;&quot;fmt&quot;
+@@ -13,13 +15,17 @@ import (
+ &#9;&quot;github.com/jackc/pgx/v5/pgxpool&quot;
+ &#9;&quot;github.com/jackc/pgx/v5/stdlib&quot;
+
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/memberships&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
+ &#9;provisionpg &quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/session&quot;
+ &#9;sessionpg &quot;github.com/pcolson-inherent/openhands/gateway/internal/session/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenantscope&quot;
+ )
+
+ const (
+@@ -39,7 +45,7 @@ var requiredSchema = []struct{ table, columns string }{
+ &#9;{&quot;users&quot;, &quot;id:uuid&quot;},
+ &#9;{&quot;external_references&quot;, &quot;user_id:uuid issuer:text subject:text&quot;},
+ &#9;{&quot;tenants&quot;, &quot;id:uuid kind:text personal_owner_user_id:uuid lock_version:int8&quot;},
+-&#9;{&quot;memberships&quot;, &quot;tenant_id:uuid user_id:uuid role:text&quot;},
++&#9;{&quot;memberships&quot;, &quot;tenant_id:uuid user_id:uuid role:text created_at:timestamptz&quot;},
+ &#9;{&quot;web_sessions&quot;, &quot;id:text issuer:text subject:text email:text email_verified:bool display_name:text preferred_username:text groups:jsonb realm_roles:jsonb provider_session_id:text auth_time:timestamptz sealed_tokens:bytea created_at:timestamptz rotated_at:timestamptz last_seen_at:timestamptz expires_at:timestamptz&quot;},
+ &#9;{&quot;web_session_keys&quot;, &quot;key:text session_id:text slot:int2 valid_until:timestamptz&quot;},
+ &#9;{&quot;oidc_login_transactions&quot;, &quot;key:text sealed:bytea expires_at:timestamptz created_at:timestamptz&quot;},
+@@ -48,9 +54,11 @@ var requiredSchema = []struct{ table, columns string }{
+ // managedStack is the browser authentication wired to PostgreSQL. It is built
+ // before the listener opens and owns the database pool.
+ type managedStack struct {
+-&#9;logger *slog.Logger
+-&#9;pool   *pgxpool.Pool
+-&#9;db     *sql.DB
++&#9;tenants *tenantscope.Scoper
++&#9;catalog httpapi.Catalog
++&#9;logger  *slog.Logger
++&#9;pool    *pgxpool.Pool
++&#9;db      *sql.DB
+
+ &#9;members      http.Handler
+ &#9;sessions     *session.Manager
+@@ -100,6 +108,19 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;}
+
+ &#9;key := []byte(cfg.SessionKey.Reveal())
++&#9;cursorMAC := hmac.New(sha256.New, key)
++&#9;cursorMAC.Write([]byte(&quot;gateway/tenant-cursor/v1&quot;))
++&#9;m.tenants, err = tenantscope.New(tenantscope.Config{DB: m.db, Policy: cfg.Policy, Archive: tenantscope.GroupArchive, CursorKey: cursorMAC.Sum(nil)})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;// Until the real adapter is connected, run the tenant checks but grant no kagent access.
++&#9;m.catalog, err = m.tenants.Catalog(httpapi.Unwired{}, tenantscope.KagentSourceFunc(func(context.Context, httpapi.Identity, tenant.ID) (access.Kagent, error) {
++&#9;&#9;return access.Kagent{}, httpapi.ErrUnavailable
++&#9;}))
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
+ &#9;m.transactions, err = sessionpg.NewTransactionStore(m.db, sessionpg.TransactionOptions{
+ &#9;&#9;Key: key, MaxTransactions: cfg.MaxLoginTransactions,
+ &#9;})</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +27 −8</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
+index 44c15bb..a8fc3be 100644
+--- a/gateway/cmd/gateway/managed_test.go
++++ b/gateway/cmd/gateway/managed_test.go
+@@ -312,27 +312,46 @@ func TestManagedBrowserLoginProvisionsTheAccountAndStoresTheSessionDurably(t *te
+ &#9;g.assertNoSecretInLogs()
+ }
+
+-func TestManagedBusinessRoutesAndReadinessStayClosedUntilAuthorizationAndKagentAreWired(t *testing.T) {
++func TestManagedTenantAuthorizationPrecedesUnavailableKagent(t *testing.T) {
+ &#9;db, provider := newDatabase(t, true), newFakeProvider(t)
+ &#9;g := startGateway(t, gatewayOptions{provider: provider, db: db})
+ &#9;browser := g.browser()
+ &#9;g.login(browser)
+
+-&#9;resp, body := g.do(browser, http.MethodGet, agentsPath, nil)
+-&#9;var problem struct{ Code string }
+-&#9;if err := json.Unmarshal([]byte(body), &amp;problem); err != nil || resp.StatusCode != http.StatusServiceUnavailable || problem.Code != &quot;unavailable&quot; {
+-&#9;&#9;t.Fatalf(&quot;authenticated business route = %d %s, want 503 from the unwired authorizer&quot;, resp.StatusCode, body)
++&#9;var personal, group string
++&#9;if err := db.DB.QueryRow(&quot;SELECT id FROM tenants WHERE kind=&#x27;personal&#x27;&quot;).Scan(&amp;personal); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := db.DB.QueryRow(`WITH team AS (INSERT INTO tenants(kind,name) VALUES (&#x27;group&#x27;,&#x27;Test&#x27;) RETURNING id)
++ INSERT INTO memberships(tenant_id,user_id,role) SELECT team.id,users.id,&#x27;owner&#x27; FROM team,users RETURNING tenant_id`).Scan(&amp;group); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;check := func(path string, want int, code string) {
++&#9;&#9;t.Helper()
++&#9;&#9;resp, body := g.do(browser, http.MethodGet, path, nil)
++&#9;&#9;var problem struct{ Code string }
++&#9;&#9;if json.Unmarshal([]byte(body), &amp;problem) != nil || resp.StatusCode != want || problem.Code != code {
++&#9;&#9;&#9;t.Fatalf(&quot;%s = %d %s, want %d %s&quot;, path, resp.StatusCode, body, want, code)
++&#9;&#9;}
++&#9;}
++&#9;check(agentsPath, 403, &quot;forbidden&quot;)
++&#9;check(&quot;/v1/tenants/&quot;+personal+&quot;/agents&quot;, 503, &quot;unavailable&quot;)
++&#9;groupPath := &quot;/v1/tenants/&quot; + group + &quot;/agents&quot;
++&#9;check(groupPath, 503, &quot;unavailable&quot;)
++&#9;if _, err := db.DB.Exec(&quot;UPDATE tenants SET archived_at=now() WHERE id=$1&quot;, group); err != nil {
++&#9;&#9;t.Fatal(err)
+ &#9;}
++&#9;check(groupPath, 403, &quot;forbidden&quot;)
+ &#9;if resp, _ := g.do(browser, http.MethodGet, &quot;/healthz&quot;, nil); resp.StatusCode != 200 {
+ &#9;&#9;t.Errorf(&quot;/healthz = %d&quot;, resp.StatusCode)
+ &#9;}
+-&#9;resp, body = g.do(browser, http.MethodGet, &quot;/readyz&quot;, nil)
++&#9;resp, body := g.do(browser, http.MethodGet, &quot;/readyz&quot;, nil)
+ &#9;var ready struct{ Failing []string }
+ &#9;if err := json.Unmarshal([]byte(body), &amp;ready); err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+ &#9;&#9;t.Fatalf(&quot;/readyz = %d %s, want 503&quot;, resp.StatusCode, body)
+ &#9;}
+-&#9;if got := strings.Join(ready.Failing, &quot;,&quot;); got != &quot;kagent,tenants&quot; {
+-&#9;&#9;t.Errorf(&quot;failing checks = %q, want kagent,tenants (identity is wired and usable)&quot;, got)
++&#9;if got := strings.Join(ready.Failing, &quot;,&quot;); got != &quot;kagent&quot; {
++&#9;&#9;t.Errorf(&quot;failing checks = %q, want kagent&quot;, got)
+ &#9;}
+ }</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/httpapi/httpapi.go#L91">gateway/internal/httpapi/httpapi.go:91</a><details><summary>Source changes · +7 −2</summary><pre>diff --git a/gateway/internal/httpapi/httpapi.go b/gateway/internal/httpapi/httpapi.go
+index 515c73b..0a506a2 100644
+--- a/gateway/internal/httpapi/httpapi.go
++++ b/gateway/internal/httpapi/httpapi.go
+@@ -20,6 +20,7 @@ import (
+ &#9;&quot;log/slog&quot;
+ &#9;&quot;net/http&quot;
+ &#9;&quot;sort&quot;
++&#9;&quot;time&quot;
+
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/api&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
+@@ -231,7 +232,11 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
+ &#9;&#9;return
+ &#9;}
+
+-&#9;if err := s.deps.Authorizer.Authorize(r.Context(), id, tid); err != nil {
++&#9;// Group authorization and catalog reads hold a shared tenant lock.
++&#9;// Bound the combined wait so membership writes can make progress.
++&#9;ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
++&#9;defer cancel()
++&#9;if err := s.deps.Authorizer.Authorize(ctx, id, tid); err != nil {
+ &#9;&#9;if errors.Is(err, ErrForbidden) {
+ &#9;&#9;&#9;writeProblem(w, http.StatusForbidden, &quot;forbidden&quot;)
+ &#9;&#9;&#9;return
+@@ -240,7 +245,7 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
+ &#9;&#9;return
+ &#9;}
+
+-&#9;agents, err := s.deps.Catalog.ListAgents(r.Context(), id, tid)
++&#9;agents, err := s.deps.Catalog.ListAgents(ctx, id, tid)
+ &#9;if err != nil {
+ &#9;&#9;if errors.Is(err, ErrForbidden) {
+ &#9;&#9;&#9;writeProblem(w, http.StatusForbidden, &quot;forbidden&quot;)</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/README.md#L130">gateway/internal/tenantscope/README.md:130</a><details><summary>Source changes · +207 −0</summary><pre>diff --git a/gateway/internal/tenantscope/README.md b/gateway/internal/tenantscope/README.md
+new file mode 100644
+index 0000000..4468b6e
+--- /dev/null
++++ b/gateway/internal/tenantscope/README.md
+@@ -0,0 +1,207 @@
++# Contexte de tenant par requête (issue #12, T06)
++
++Package `tenantscope` : chaque requête du mode géré obtient un `Scope`, qui vit
++exactement le temps d&#x27;une transaction PostgreSQL. Aucun tenant global, aucune
++lecture croisée. Ce lot ne monte aucune route, ne modifie aucune migration et
++n&#x27;appelle pas kagent.
++
++## Déroulement de `Scoper.Run`
++
++1. Ouverture d&#x27;une transaction (`READ COMMITTED`).
++2. Une seule requête lit le compte de l&#x27;identité vérifiée (`issuer`, `subject`),
++   le tenant du chemin (`tenant.ID`) et l&#x27;adhésion de ce compte dans ce tenant.
++   Rien n&#x27;est gardé entre deux requêtes : un membre retiré ou un rôle changé est
++   vu par la requête suivante.
++3. Politique de déploiement (`provision.Policy`) : `personal` n&#x27;expose que les
++   tenants personnels, `groups` que les groupes, `both` les deux. Un tenant masqué
++   par la politique reste en base, il est seulement inaccessible.
++4. Lecture de l&#x27;état d&#x27;archivage du groupe, dans la même transaction (`Config.Archive`,
++   `GroupArchive`, voir ci-dessous).
++5. `access.Decide` (issue #9) décide. Son refus est final : refus par défaut,
++   tenant personnel réservé à son titulaire, rôle, plafond kagent.
++6. `set_config(&#x27;gateway.tenant_id&#x27;, …, true)` et `gateway.user_id`, valables pour la
++   transaction seulement, puis exécution du callback.
++7. `COMMIT` si le callback renvoie `nil`, sinon `ROLLBACK`. Le `Scope` est fermé.
++
++Erreurs : un refus est `*Refusal` (`errors.Is(err, httpapi.ErrForbidden)`, `Reason`
++est un code fermé sans donnée utilisateur). Un compte inconnu, un tenant inconnu
++et un non membre donnent tous `not_member`. Une panne PostgreSQL, du contrôle
++d&#x27;archivage ou de kagent donne `httpapi.ErrUnavailable`, avec un texte statique
++et la cause accessible par `errors.Is` et `errors.As`. `Scoper.Authorize` satisfait
++`httpapi.Authorizer` (action `tenant.view`).
++
++## Ce qui empêche une lecture croisée
++
++| Couche | Rôle |
++|---|---|
++| `Scope.Query`, `QueryRow`, `Exec` | Le tenant est toujours `$1`, les arguments de l&#x27;appelant commencent à `$2`. Une requête qui n&#x27;utilise pas `$1` est refusée (`ErrNoTenantFilter`). C&#x27;est un garde-fou contre l&#x27;oubli, pas un analyseur SQL. |
++| Réglages `SET LOCAL` + RLS | Les réglages disparaissent au `COMMIT` ou `ROLLBACK`. Une connexion du pool réutilisée pour un autre tenant, ou hors scope, ne porte aucun tenant. Une politique RLS sur `gateway.tenant_id` limite aussi une requête qui oublie son filtre. |
++| Clés composites | Les tables de ressources référencent leurs parents par `(tenant_id, id)` : une ligne ne peut pas pointer vers une ressource d&#x27;un autre tenant. |
++
++Un `Scope` conservé après la requête échoue avec `ErrScopeClosed`, et un curseur
++SQL ouvert par lui ne renvoie plus de ligne.
++
++## Pagination et cache
++
++- `Scope.EncodeCursor` signe une position (HMAC-SHA256, clé du `Scoper`) liée au
++  tenant et au compte. Rejouer un curseur dans un autre tenant, avec un autre
++  compte, modifié ou mal formé donne `ErrInvalidCursor`. La position est en plus
++  refiltrée par tenant dans la requête.
++- `Cache[V]` est une valeur de l&#x27;appelant, de capacité bornée, clé
++  `(tenant, compte, droits, clé)`. Elle n&#x27;est lisible et écrivable que par un `Scope`
++  ouvert : un compte refusé ou révoqué ne l&#x27;atteint jamais. `Invalidate(scope)`
++  vide le tenant du scope pour tous les comptes.
++- Les droits sont dans la clé : la ligne d&#x27;adhésion lue à chaque requête (rôle,
++  transaction qui l&#x27;a écrite, date de création) et l&#x27;état d&#x27;archivage du groupe.
++  Un retrait puis une réadmission (même avec le même rôle), une rétrogradation
++  puis une remontée au rôle d&#x27;origine, un archivage puis une restauration donnent
++  une autre clé : le compte relit ses données avec ses droits actuels, même si
++  aucune requête n&#x27;a touché le cache entre-temps. `Set` supprime aussi les entrées
++  du même compte écrites sous d&#x27;autres droits, qui ne sont plus lisibles.
++- Le curseur ne contient qu&#x27;une position, refiltrée par tenant et par les droits
++  du `Scope` courant : il ne transporte aucune ressource.
++
++## Contrôle d&#x27;archivage (issue #8, migration 0002)
++
++`GroupArchive` est le `ArchiveCheck` du schéma déployé : il lit `tenants.archived_at`
++(migration 0002) dans la transaction de la requête, avec `SELECT ... FOR SHARE` sur
++la ligne du tenant. Il n&#x27;est appelé que pour un groupe dont le compte est membre
++et que la politique expose. Un groupe inconnu, un tenant personnel ou une erreur
++refuse la requête (`unavailable`) : un état inconnu n&#x27;est jamais lu comme « actif ».
++`Config.Archive` reste obligatoire (`New` refuse `nil`), l&#x27;intégrateur y passe
++`tenantscope.GroupArchive`.
++
++La gateway relit le rôle et la version de l’adhésion après la prise du verrou.
++Un retrait validé pendant l’attente interdit donc tout appel au catalogue.
++La route des agents limite à dix secondes le contrôle et la lecture du catalogue.
++Le verrou garantit deux propriétés.
++
++- un archivage non validé tient la ligne : la requête attend son issue puis lit
++  `archived_at` (READ COMMITTED relit la ligne) et est refusée si le groupe est archivé ;
++- une fois l&#x27;état « actif » lu, un archivage ne peut pas être validé avant la fin de
++  la requête : aucune écriture ne passe dans un groupe archivé entre le contrôle et
++  le `COMMIT`.
++
++Un verrou partagé ne bloque pas les autres requêtes du groupe. Il fait attendre un
++archivage et aussi un changement d&#x27;adhésion du groupe (le déclencheur différé de la
++migration 0001 met `tenants.lock_version` à jour) jusqu&#x27;à la fin des requêtes en
++cours : une requête longue doit porter une échéance de contexte. Un changement
++d&#x27;adhésion ne peut donc pas être validé sous les pieds d&#x27;une requête en cours. Un
++interblocage avec une écriture qui référence l&#x27;adhésion est détecté par PostgreSQL
++(la requête échoue en `unavailable`, `groups/pgstore` rejoue déjà ses propres
++interblocages). `SELECT ... FOR SHARE` demande le privilège `UPDATE` sur au moins une
++colonne de `tenants` : le rôle de la gateway archive déjà les groupes, `UPDATE
++(archived_at)` suffit pour ce contrôle.
++
++## Route des agents
++
++`Scoper.Authorize` est demandé pour `tenant.view`, et un groupe archivé reste
++consultable (`access.Decide`). Il ne suffit donc pas pour les agents. `Scoper.Catalog`
++enveloppe le catalogue kagent : chaque appel décide `agent.list` (politique,
++adhésion, archivage, rôle, plafond kagent), puis appelle le catalogue réel dans le
++même `Scope`, sous le verrou d&#x27;archivage. Branchement, sans toucher au routage :
++
++```go
++scoper, _ := tenantscope.New(tenantscope.Config{DB: db, Policy: policy,
++    Archive: tenantscope.GroupArchive, CursorKey: key})
++catalog, _ := scoper.Catalog(kagentCatalog, kagentGrants) // KagentSource
++deps := httpapi.Deps{Authorizer: scoper, Catalog: catalog, /* ... */}
++```
++
++`KagentSource.Grant` (ou `KagentSourceFunc`, ou `Request.KagentLookup`) n&#x27;est appelé
++qu&#x27;une fois toutes les autres règles satisfaites : kagent n&#x27;est jamais interrogé pour
++un non-membre, un groupe masqué par la politique ou un groupe archivé. Ordre
++d&#x27;évaluation de `Run` : identité, compte et tenant, adhésion (un non-membre reçoit
++`not_member` quelle que soit la politique), politique, archivage, `access.Decide`,
++kagent. Un groupe archivé donne `tenant_archived` (403) même si kagent est
++indisponible.
++
++## Prérequis pour une table de ressources
++
++Le package ne crée aucune table. Une table qui porte des ressources de tenant doit :
++
++```sql
++-- clé primaire et références composites
++PRIMARY KEY (tenant_id, id)
++FOREIGN KEY (tenant_id, parent_id) REFERENCES parent (tenant_id, id)
++FOREIGN KEY (tenant_id, author_id) REFERENCES memberships (tenant_id, user_id)
++
++-- isolation par ligne, le rôle de la gateway ne doit pas être propriétaire
++ALTER TABLE t ENABLE ROW LEVEL SECURITY;
++CREATE POLICY tenant_isolation ON t
++  USING (tenant_id = NULLIF(current_setting(&#x27;gateway.tenant_id&#x27;, true), &#x27;&#x27;)::uuid)
++  WITH CHECK (tenant_id = NULLIF(current_setting(&#x27;gateway.tenant_id&#x27;, true), &#x27;&#x27;)::uuid);
++```
++
++Le rôle applicatif ne doit être ni superutilisateur, ni propriétaire des tables, ni
++`BYPASSRLS` (sinon `FORCE ROW LEVEL SECURITY`). Ces contraintes vivent dans la
++migration de chaque propriétaire de ressource : ce lot n&#x27;en modifie aucune.
++
++## Tests reproductibles
++
++Docker local requis. Le test démarre un PostgreSQL éphémère (`postgres:18-alpine`,
++surchargeable avec `POSTGRES_IMAGE`) sur `127.0.0.1`, port aléatoire, mots de
++passe aléatoires, sans volume, avec une base neuve migrée (0001 puis 0002, les
++fichiers réels) par test et un
++rôle `gw_app` non superutilisateur pour que la RLS s&#x27;applique. Le conteneur est
++supprimé à la fin. Sans Docker les tests sont ignorés, sauf si
++`TENANTSCOPE_PG_REQUIRED=1` (CI), où ils échouent.
++
++```bash
++cd gateway
++TENANTSCOPE_PG_REQUIRED=1 go test -race -count=1 ./internal/tenantscope
++```
++
++Couverture : deux onglets du même compte dans deux tenants avec transactions
++ouvertes en même temps, connexion unique réutilisée entre tenants, scope et
++curseur SQL conservés, filtre `$1` et référence composite inter-tenant,
++pagination keyset entrelacée entre deux tenants et curseur rejoué, cache,
++adhésion relue à chaque requête, rôles et refus d&#x27;`access.Decide`, politique
++`personal`/`groups`/`both`, archivage obligatoire. Pour #8 : archivage fait par
++`groups/pgstore` lui-même puis lu par `GroupArchive`, route HTTP réelle des agents
++(`httpapi.New`) qui refuse un groupe archivé alors que `tenant.view` l&#x27;autorise,
++aucun groupe atteignable en mode `personal` (4 rôles, actif et archivé, `Authorize`,
++route, `Run`), verrou d&#x27;archivage et d&#x27;adhésion, cache jamais servi après retrait,
++réadmission, rétrogradation puis remontée, archivage puis restauration.
++
++## Intégration
++
++Dépendances à ajouter à `gateway/go.mod` (versions vérifiées avec `go mod tidy`,
++`go 1.26.0`) :
++
++```text
++github.com/jackc/pgx/v5 v5.13.0
++```
++
++et ses dépendances indirectes (`pgpassfile`, `pgservicefile`, `puddle/v2`,
++`golang.org/x/sync`, `golang.org/x/text`) telles que `go mod tidy` les résout.
++Seuls les tests importent le pilote (`github.com/jackc/pgx/v5/stdlib`) ; la
++gateway l&#x27;importe aussi pour ouvrir le `*sql.DB` qu&#x27;elle passe à `Config.DB`.
++
++À brancher par l&#x27;intégrateur, hors de ce lot : `Scoper.Authorize` comme
++`httpapi.Authorizer`, `Scoper.Catalog(catalogueKagent, sourceKagent)` comme
++`httpapi.Catalog`, `tenantscope.GroupArchive` dans `Config.Archive`, la source des
++droits kagent (`KagentSource`, ou `Request.Kagent` / `Request.KagentLookup` pour les
++autres actions), la politique issue de `provision.ParsePolicy` et une clé de
++curseur de 32 octets au moins. Le rôle de la gateway doit avoir `UPDATE
++(archived_at)` sur `tenants` (déjà vrai s&#x27;il archive les groupes).
++
++## Limites
++
++- Aucune route montée, aucune table de ressources, aucune migration modifiée :
++  les clés composites et la RLS réelles seront à écrire avec les tables de #13, #14
++  et suivantes. Les tests les posent sur une table de test.
++- `GroupArchive` lit la colonne de la migration 0002. Si #8 déplace l&#x27;état d&#x27;archivage,
++  il faut remplacer ce `ArchiveCheck`, pas contourner `Config.Archive`.
++- Le verrou d&#x27;archivage retarde archivages et changements d&#x27;adhésion pendant les
++  requêtes en cours (voir plus haut). La fraîcheur de l&#x27;adhésion est celle de
++  l&#x27;ouverture du scope, protégée par ce verrou pour les écritures SQL ; une
++  connexion kagent ou un flux déjà ouvert doit être coupé par son propriétaire.
++- Le rôle de test n&#x27;a que `SELECT` sur les tables d&#x27;identité et `UPDATE (archived_at)`
++  sur `tenants` : les privilèges de production sont ceux du rôle de la gateway.
++- L&#x27;adhésion est vérifiée à l&#x27;ouverture du scope. Une révocation pendant une
++  requête longue prend effet à la requête suivante ; les flux et tâches longues
++  doivent être coupés par leur propriétaire (issue #18).
++- Les curseurs n&#x27;expirent pas ; la clé de signature ne tourne pas dans ce lot.
++- Le garde-fou `$1` ne remplace pas la RLS : une requête qui mentionne `$1` sans
++  l&#x27;utiliser n&#x27;est arrêtée que par la politique de ligne.</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/archive.go#L44">gateway/internal/tenantscope/archive.go:44</a><details><summary>Source changes · +54 −0</summary><pre>diff --git a/gateway/internal/tenantscope/archive.go b/gateway/internal/tenantscope/archive.go
+new file mode 100644
+index 0000000..992b030
+--- /dev/null
++++ b/gateway/internal/tenantscope/archive.go
+@@ -0,0 +1,54 @@
++package tenantscope
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// groupArchived reads the archived state of a group from tenants.archived_at
++// (migration 0002, written by the group lifecycle of issue #8) and keeps the
++// row under a share lock until the end of the request transaction.
++//
++// The lock is what makes the check transactional:
++//
++//   - an archive that has not committed yet holds the row, so the request waits
++//     for its outcome and then reads it (READ COMMITTED re-reads the row);
++//   - once the request has read &quot;active&quot;, an archive cannot commit before the
++//     request ends: it waits for the request. A write of the request cannot land
++//     in a group archived under its feet.
++//
++// A share lock does not conflict with other readers, so requests on the same
++// group never wait for each other. It does make an archive or a membership
++// change of the group wait for the requests in flight, so a request that runs
++// long (a catalog call to kagent) must carry a context deadline.
++//
++// SELECT ... FOR SHARE needs the UPDATE privilege on at least one column of
++// tenants. The gateway role already archives groups; nothing more than
++// UPDATE (archived_at) is needed for this check.
++const groupArchived = `
++SELECT archived_at IS NOT NULL
++FROM tenants
++WHERE id = $1::uuid AND kind = &#x27;group&#x27;
++FOR SHARE`
++
++// ErrGroupStateUnknown reports a group whose archived state could not be read.
++var ErrGroupStateUnknown = errors.New(&quot;tenantscope: archived state of the group is unknown&quot;)
++
++// GroupArchive is the ArchiveCheck of the deployed schema: it reads
++// tenants.archived_at inside the request transaction, under a share lock of the
++// row (see groupArchived). A tenant that is not a group, or that does not exist,
++// is an error: an unknown state is never read as &quot;active&quot;.
++func GroupArchive(ctx context.Context, q Querier, t tenant.ID) (bool, error) {
++&#9;var archived bool
++&#9;switch err := q.QueryRowContext(ctx, groupArchived, t.String()).Scan(&amp;archived); {
++&#9;case err == nil:
++&#9;&#9;return archived, nil
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return false, ErrGroupStateUnknown
++&#9;default:
++&#9;&#9;return false, err
++&#9;}
++}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/archive_test.go#L37">gateway/internal/tenantscope/archive_test.go:37</a><details><summary>Source changes · +643 −0</summary><pre>diff --git a/gateway/internal/tenantscope/archive_test.go b/gateway/internal/tenantscope/archive_test.go
+new file mode 100644
+index 0000000..30918c0
+--- /dev/null
++++ b/gateway/internal/tenantscope/archive_test.go
+@@ -0,0 +1,643 @@
++package tenantscope_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/jackc/pgx/v5/pgconn&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenantscope&quot;
++)
++
++// Compile time checks of the interfaces the gateway module connects.
++var (
++&#9;_ tenantscope.ArchiveCheck = tenantscope.GroupArchive
++&#9;_ tenantscope.KagentSource = tenantscope.KagentSourceFunc(nil)
++)
++
++// fakeKagent is the kagent grant source. It counts its calls so that the tests
++// can show it is not asked for a request already refused.
++type fakeKagent struct {
++&#9;calls atomic.Int64
++&#9;grant access.Kagent
++&#9;err   error
++}
++
++func (f *fakeKagent) Grant(context.Context, httpapi.Identity, tenant.ID) (access.Kagent, error) {
++&#9;f.calls.Add(1)
++&#9;return f.grant, f.err
++}
++
++// fakeCatalog stands for the kagent catalog behind the route.
++type fakeCatalog struct {
++&#9;calls atomic.Int64
++&#9;enter func() // runs inside the call, before it answers
++}
++
++func (f *fakeCatalog) ListAgents(context.Context, httpapi.Identity, tenant.ID) ([]httpapi.Agent, error) {
++&#9;f.calls.Add(1)
++&#9;if f.enter != nil {
++&#9;&#9;f.enter()
++&#9;}
++&#9;return []httpapi.Agent{{ID: &quot;a1&quot;, Name: &quot;Agent one&quot;}}, nil
++}
++
++// asIdentity authenticates every request as one fixed identity.
++type asIdentity httpapi.Identity
++
++func (a asIdentity) Authenticate(*http.Request) (httpapi.Identity, error) {
++&#9;return httpapi.Identity(a), nil
++}
++
++type ready struct{}
++
++func (ready) Check(context.Context) error { return nil }
++
++func groupScoper(t *testing.T, e env, policy provision.Policy) *tenantscope.Scoper {
++&#9;t.Helper()
++&#9;return newScoper(t, e, policy, tenantscope.GroupArchive)
++}
++
++// route builds the real HTTP handler of the gateway with the scoper as its
++// authorizer and the scoper&#x27;s agent catalog in front of inner.
++func route(t *testing.T, sc *tenantscope.Scoper, who string, inner httpapi.Catalog, k tenantscope.KagentSource) http.Handler {
++&#9;t.Helper()
++&#9;cat, err := sc.Catalog(inner, k)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;h, err := httpapi.New(httpapi.Deps{
++&#9;&#9;Authenticator: asIdentity(ident(who)),
++&#9;&#9;Authorizer:    sc,
++&#9;&#9;Catalog:       cat,
++&#9;&#9;Checks:        map[string]httpapi.Checker{&quot;db&quot;: ready{}},
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return h
++}
++
++func getAgents(h http.Handler, tid tenant.ID) int {
++&#9;rec := httptest.NewRecorder()
++&#9;h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, &quot;/v1/tenants/&quot;+tid.String()+&quot;/agents&quot;, nil))
++&#9;return rec.Code
++}
++
++func TestGroupArchiveReadsTheRealGroupLifecycle(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;tid := e.group(t, alice)
++&#9;sc := groupScoper(t, e, provision.PolicyGroups)
++&#9;ctx := context.Background()
++&#9;agents := request(ident(&quot;alice&quot;), tid, access.ActionAgentList)
++
++&#9;if err := sc.Run(ctx, agents, noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;active group refused: %v&quot;, err)
++&#9;}
++
++&#9;// Archive through the group module itself (issue #8), not through SQL
++&#9;// written for the test.
++&#9;store, err := pgstore.New(e.admin)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := store.ArchiveGroup(ctx, tid, groups.Identity{Issuer: testIssuer, Subject: &quot;alice&quot;}, time.Now()); err != nil {
++&#9;&#9;t.Fatalf(&quot;archive through the group module: %v&quot;, err)
++&#9;}
++
++&#9;if err := sc.Authorize(ctx, ident(&quot;alice&quot;), tid); err != nil {
++&#9;&#9;t.Fatalf(&quot;tenant.view must still allow an archived group: %v&quot;, err)
++&#9;}
++&#9;for _, a := range []access.Action{access.ActionAgentList, access.ActionAgentUse, access.ActionSessionCreate, access.ActionSessionList, access.ActionTenantRename} {
++&#9;&#9;called := false
++&#9;&#9;err := sc.Run(ctx, request(ident(&quot;alice&quot;), tid, a), func(context.Context, *tenantscope.Scope) error { called = true; return nil })
++&#9;&#9;wantRefusal(t, err, access.ReasonTenantArchived)
++&#9;&#9;if called {
++&#9;&#9;&#9;t.Errorf(&quot;%s ran in an archived group&quot;, a)
++&#9;&#9;}
++&#9;}
++
++&#9;e.unarchive(t, tid)
++&#9;if err := sc.Run(ctx, agents, noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;a restored group stays refused: %v&quot;, err)
++&#9;}
++}
++
++func TestGroupArchiveFailsClosedOnAnUnreadableState(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;group, personal := e.group(t, alice), e.personal(t, alice)
++&#9;missing, _ := tenant.Parse(&quot;22222222-2222-4222-8222-222222222222&quot;)
++
++&#9;tx, err := e.app.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;ctx := context.Background()
++
++&#9;if archived, err := tenantscope.GroupArchive(ctx, tx, group); err != nil || archived {
++&#9;&#9;t.Fatalf(&quot;active group: archived=%v err=%v&quot;, archived, err)
++&#9;}
++&#9;// An unknown state is an error, never &quot;active&quot;.
++&#9;for name, tid := range map[string]tenant.ID{&quot;unknown tenant&quot;: missing, &quot;personal tenant&quot;: personal} {
++&#9;&#9;if archived, err := tenantscope.GroupArchive(ctx, tx, tid); err == nil || archived {
++&#9;&#9;&#9;t.Errorf(&quot;%s: want an error, got archived=%v err=%v&quot;, name, archived, err)
++&#9;&#9;}
++&#9;}
++}
++
++func TestAgentRouteRefusesAnArchivedGroupEvenWhenTenantViewAllows(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;e.user(t, &quot;carol&quot;) // not a member
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleMember)
++&#9;sc := groupScoper(t, e, provision.PolicyGroups)
++&#9;ctx := context.Background()
++
++&#9;inner, kagent := &amp;fakeCatalog{}, &amp;fakeKagent{grant: kagentWrite}
++&#9;as := func(who string) http.Handler { return route(t, sc, who, inner, kagent) }
++
++&#9;if got := getAgents(as(&quot;alice&quot;), tid); got != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;active group, owner: want 200, got %d&quot;, got)
++&#9;}
++&#9;if got := getAgents(as(&quot;bob&quot;), tid); got != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;active group, member: want 200, got %d&quot;, got)
++&#9;}
++
++&#9;e.archive(t, tid)
++&#9;inner.calls.Store(0)
++&#9;kagent.calls.Store(0)
++
++&#9;for _, who := range []string{&quot;alice&quot;, &quot;bob&quot;} {
++&#9;&#9;if err := sc.Authorize(ctx, ident(who), tid); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: tenant.view must allow the archived group: %v&quot;, who, err)
++&#9;&#9;}
++&#9;&#9;if got := getAgents(as(who), tid); got != http.StatusForbidden {
++&#9;&#9;&#9;t.Errorf(&quot;%s: archived group, want 403, got %d&quot;, who, got)
++&#9;&#9;}
++&#9;}
++&#9;if inner.calls.Load() != 0 {
++&#9;&#9;t.Error(&quot;kagent catalog was reached for an archived group&quot;)
++&#9;}
++&#9;if kagent.calls.Load() != 0 {
++&#9;&#9;t.Error(&quot;kagent was asked about a request the gateway already refused&quot;)
++&#9;}
++
++&#9;// An archived group is refused as forbidden even when kagent is down: the
++&#9;// outcome does not depend on a dependency that has nothing to add.
++&#9;down := &amp;fakeKagent{err: errors.New(&quot;kagent down&quot;)}
++&#9;if got := getAgents(route(t, sc, &quot;alice&quot;, inner, down), tid); got != http.StatusForbidden {
++&#9;&#9;t.Errorf(&quot;archived group with kagent down: want 403, got %d&quot;, got)
++&#9;}
++
++&#9;e.unarchive(t, tid)
++&#9;if got := getAgents(as(&quot;alice&quot;), tid); got != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;restored group: want 200, got %d&quot;, got)
++&#9;}
++}
++
++func TestAgentRouteFailsClosedWithoutKagentOrMembership(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;e.user(t, &quot;carol&quot;)
++&#9;tid := e.group(t, alice)
++&#9;sc := groupScoper(t, e, provision.PolicyGroups)
++&#9;inner := &amp;fakeCatalog{}
++
++&#9;tests := []struct {
++&#9;&#9;name   string
++&#9;&#9;who    string
++&#9;&#9;kagent *fakeKagent
++&#9;&#9;want   int
++&#9;&#9;asked  bool // kagent consulted
++&#9;}{
++&#9;&#9;{&quot;kagent down&quot;, &quot;alice&quot;, &amp;fakeKagent{err: errors.New(&quot;down&quot;)}, http.StatusServiceUnavailable, true},
++&#9;&#9;{&quot;kagent answers nothing usable&quot;, &quot;alice&quot;, &amp;fakeKagent{}, http.StatusServiceUnavailable, true},
++&#9;&#9;{&quot;kagent grants no access&quot;, &quot;alice&quot;, &amp;fakeKagent{grant: access.Kagent{Level: access.KagentNoAccess}}, http.StatusForbidden, true},
++&#9;&#9;{&quot;non member never reaches kagent&quot;, &quot;carol&quot;, &amp;fakeKagent{grant: kagentWrite}, http.StatusForbidden, false},
++&#9;}
++&#9;for _, tc := range tests {
++&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;inner.calls.Store(0)
++&#9;&#9;&#9;got := getAgents(route(t, sc, tc.who, inner, tc.kagent), tid)
++&#9;&#9;&#9;if got != tc.want {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;want %d, got %d&quot;, tc.want, got)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if inner.calls.Load() != 0 {
++&#9;&#9;&#9;&#9;t.Error(&quot;the catalog was reached&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if asked := tc.kagent.calls.Load() &gt; 0; asked != tc.asked {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;kagent consulted = %v, want %v&quot;, asked, tc.asked)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;if _, err := sc.Catalog(nil, &amp;fakeKagent{}); err == nil {
++&#9;&#9;t.Error(&quot;Catalog accepted a nil catalog&quot;)
++&#9;}
++&#9;if _, err := sc.Catalog(inner, nil); err == nil {
++&#9;&#9;t.Error(&quot;Catalog accepted a nil kagent source&quot;)
++&#9;}
++}
++
++func TestPersonalPolicyExposesNoGroup(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;roles := map[string]access.Role{&quot;owner&quot;: access.RoleOwner, &quot;admin&quot;: access.RoleAdmin, &quot;member&quot;: access.RoleMember, &quot;reader&quot;: access.RoleReader}
++&#9;owner := e.user(t, &quot;owner&quot;)
++&#9;e.user(t, &quot;outsider&quot;)
++&#9;personal := e.personal(t, owner)
++&#9;active, archived := e.group(t, owner), e.group(t, owner)
++&#9;for name, role := range roles {
++&#9;&#9;if name == &quot;owner&quot; {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;u := e.user(t, name)
++&#9;&#9;e.join(t, active, u, role)
++&#9;&#9;e.join(t, archived, u, role)
++&#9;}
++&#9;e.archive(t, archived)
++
++&#9;var checks atomic.Int64
++&#9;counting := func(ctx context.Context, q tenantscope.Querier, tid tenant.ID) (bool, error) {
++&#9;&#9;checks.Add(1)
++&#9;&#9;return tenantscope.GroupArchive(ctx, q, tid)
++&#9;}
++&#9;sc := newScoper(t, e, provision.PolicyPersonal, counting)
++&#9;inner, kagent := &amp;fakeCatalog{}, &amp;fakeKagent{grant: kagentWrite}
++&#9;ctx := context.Background()
++
++&#9;for name := range roles {
++&#9;&#9;for _, g := range []tenant.ID{active, archived} {
++&#9;&#9;&#9;if err := sc.Authorize(ctx, ident(name), g); !errors.Is(err, httpapi.ErrForbidden) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s: Authorize reached a group in personal mode: %v&quot;, name, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if got := getAgents(route(t, sc, name, inner, kagent), g); got != http.StatusForbidden {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s: agents route reached a group in personal mode: %d&quot;, name, got)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;for _, a := range []access.Action{access.ActionTenantView, access.ActionAgentList, access.ActionSessionCreate, access.ActionMembershipLeave} {
++&#9;&#9;&#9;&#9;wantRefusal(t, sc.Run(ctx, request(ident(name), g, a), noop), tenantscope.ReasonPolicyExcluded)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;}
++&#9;if inner.calls.Load() != 0 || kagent.calls.Load() != 0 || checks.Load() != 0 {
++&#9;&#9;t.Errorf(&quot;a group was consulted in personal mode: catalog=%d kagent=%d archive=%d&quot;,
++&#9;&#9;&#9;inner.calls.Load(), kagent.calls.Load(), checks.Load())
++&#9;}
++
++&#9;// A stranger gets the answer it gets for a tenant that does not exist.
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;outsider&quot;), active, access.ActionTenantView), noop), access.ReasonNotMember)
++
++&#9;// The owner&#x27;s personal tenant is reachable under the very same scoper.
++&#9;if got := getAgents(route(t, sc, &quot;owner&quot;, inner, kagent), personal); got != http.StatusOK {
++&#9;&#9;t.Errorf(&quot;personal tenant in personal mode: want 200, got %d&quot;, got)
++&#9;}
++&#9;var kept int
++&#9;if err := e.admin.QueryRow(`SELECT count(*) FROM tenants WHERE kind = &#x27;group&#x27;`).Scan(&amp;kept); err != nil || kept != 2 {
++&#9;&#9;t.Fatalf(&quot;personal mode must keep the groups in the database: %d, %v&quot;, kept, err)
++&#9;}
++}
++
++// The archived state is read under a share lock of the tenant row, in the
++// transaction of the request. An archive cannot commit between the check and
++// the end of the request, and a request cannot start on a group whose archive
++// is in flight without waiting for its outcome.
++func TestArchiveCheckIsTransactional(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;tid := e.group(t, alice)
++&#9;sc := groupScoper(t, e, provision.PolicyGroups)
++&#9;ctx := context.Background()
++
++&#9;t.Run(&quot;an open request holds off the archive&quot;, func(t *testing.T) {
++&#9;&#9;inside, release := make(chan struct{}), make(chan struct{})
++&#9;&#9;done := make(chan error, 1)
++&#9;&#9;go func() {
++&#9;&#9;&#9;done &lt;- sc.Run(ctx, request(ident(&quot;alice&quot;), tid, access.ActionAgentList), func(context.Context, *tenantscope.Scope) error {
++&#9;&#9;&#9;&#9;close(inside)
++&#9;&#9;&#9;&#9;&lt;-release
++&#9;&#9;&#9;&#9;return nil
++&#9;&#9;&#9;})
++&#9;&#9;}()
++&#9;&#9;select {
++&#9;&#9;case &lt;-inside:
++&#9;&#9;case err := &lt;-done:
++&#9;&#9;&#9;t.Fatalf(&quot;request ended early: %v&quot;, err)
++&#9;&#9;case &lt;-time.After(30 * time.Second):
++&#9;&#9;&#9;t.Fatal(&quot;request never started&quot;)
++&#9;&#9;}
++
++&#9;&#9;tx, err := e.admin.Begin()
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;_, err = tx.Exec(`SET LOCAL lock_timeout = &#x27;300ms&#x27;`)
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;_, err = tx.Exec(`UPDATE tenants SET archived_at = now(), updated_at = now() WHERE id = $1::uuid`, tid.String())
++&#9;&#9;}
++&#9;&#9;var pgErr *pgconn.PgError
++&#9;&#9;if !errors.As(err, &amp;pgErr) || pgErr.Code != &quot;55P03&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;the archive must wait for the open request (lock_not_available), got %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;_ = tx.Rollback()
++
++&#9;&#9;close(release)
++&#9;&#9;if err := &lt;-done; err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;e.archive(t, tid) // the request is over: the archive goes through
++&#9;&#9;e.unarchive(t, tid)
++&#9;})
++
++&#9;t.Run(&quot;a request waits for an archive in flight and is then refused&quot;, func(t *testing.T) {
++&#9;&#9;tx, err := e.admin.Begin()
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;defer tx.Rollback()
++&#9;&#9;if _, err := tx.Exec(`UPDATE tenants SET archived_at = now(), updated_at = now() WHERE id = $1::uuid`, tid.String()); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++
++&#9;&#9;done := make(chan error, 1)
++&#9;&#9;go func() {
++&#9;&#9;&#9;done &lt;- sc.Run(ctx, request(ident(&quot;alice&quot;), tid, access.ActionAgentList), noop)
++&#9;&#9;}()
++&#9;&#9;select {
++&#9;&#9;case err := &lt;-done:
++&#9;&#9;&#9;t.Fatalf(&quot;the request did not wait for the archive in flight: %v&quot;, err)
++&#9;&#9;case &lt;-time.After(400 * time.Millisecond):
++&#9;&#9;}
++&#9;&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;select {
++&#9;&#9;case err := &lt;-done:
++&#9;&#9;&#9;wantRefusal(t, err, access.ReasonTenantArchived)
++&#9;&#9;case &lt;-time.After(30 * time.Second):
++&#9;&#9;&#9;t.Fatal(&quot;the request never resumed&quot;)
++&#9;&#9;}
++&#9;&#9;e.unarchive(t, tid)
++&#9;})
++
++&#9;t.Run(&quot;the catalog call runs under the same lock&quot;, func(t *testing.T) {
++&#9;&#9;var lockErr error
++&#9;&#9;inner := &amp;fakeCatalog{enter: func() {
++&#9;&#9;&#9;tx, err := e.admin.Begin()
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;lockErr = err
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;defer tx.Rollback()
++&#9;&#9;&#9;if _, err := tx.Exec(`SET LOCAL lock_timeout = &#x27;300ms&#x27;`); err != nil {
++&#9;&#9;&#9;&#9;lockErr = err
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;_, lockErr = tx.Exec(`UPDATE tenants SET archived_at = now() WHERE id = $1::uuid`, tid.String())
++&#9;&#9;}}
++&#9;&#9;if got := getAgents(route(t, sc, &quot;alice&quot;, inner, &amp;fakeKagent{grant: kagentWrite}), tid); got != http.StatusOK {
++&#9;&#9;&#9;t.Fatalf(&quot;want 200, got %d&quot;, got)
++&#9;&#9;}
++&#9;&#9;var pgErr *pgconn.PgError
++&#9;&#9;if !errors.As(lockErr, &amp;pgErr) || pgErr.Code != &quot;55P03&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;an archive committed while the catalog answered: %v&quot;, lockErr)
++&#9;&#9;}
++&#9;})
++}
++
++func TestCacheNeverServesRightsOfAPreviousMembership(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleMember)
++&#9;sc := groupScoper(t, e, provision.PolicyGroups)
++&#9;ctx := context.Background()
++
++&#9;cache, err := tenantscope.NewCache[string](8)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;action := access.ActionSessionList // tenant.view once the group is archived
++&#9;read := func(who string) (string, bool) {
++&#9;&#9;t.Helper()
++&#9;&#9;var v string
++&#9;&#9;var ok bool
++&#9;&#9;err := sc.Run(ctx, request(ident(who), tid, action), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;v, ok = cache.Get(s, &quot;view&quot;)
++&#9;&#9;&#9;return nil
++&#9;&#9;})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: %v&quot;, who, err)
++&#9;&#9;}
++&#9;&#9;return v, ok
++&#9;}
++&#9;fill := func(who, value string) {
++&#9;&#9;t.Helper()
++&#9;&#9;if err := sc.Run(ctx, request(ident(who), tid, action), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;cache.Set(s, &quot;view&quot;, value)
++&#9;&#9;&#9;return nil
++&#9;&#9;}); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: %v&quot;, who, err)
++&#9;&#9;}
++&#9;}
++&#9;wantMiss := func(step string) {
++&#9;&#9;t.Helper()
++&#9;&#9;if v, ok := read(&quot;bob&quot;); ok {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: bob was served %q built under an earlier membership&quot;, step, v)
++&#9;&#9;}
++&#9;}
++
++&#9;fill(&quot;alice&quot;, &quot;alice&#x27;s view&quot;)
++&#9;fill(&quot;bob&quot;, &quot;bob as member&quot;)
++&#9;if v, ok := read(&quot;bob&quot;); !ok || v != &quot;bob as member&quot; {
++&#9;&#9;t.Fatalf(&quot;bob lost his own entry while nothing changed: %q %v&quot;, v, ok)
++&#9;}
++
++&#9;// Removal then readmission with a lower role. Nothing touched the cache in
++&#9;// between, so only the readmission can tell the entry is stale.
++&#9;e.remove(t, tid, bob)
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionSessionList), noop), access.ReasonNotMember)
++&#9;e.join(t, tid, bob, access.RoleReader)
++&#9;wantMiss(&quot;readmitted as reader&quot;)
++
++&#9;// Readmission with the very same role is still a new membership.
++&#9;fill(&quot;bob&quot;, &quot;bob as reader&quot;)
++&#9;e.remove(t, tid, bob)
++&#9;e.join(t, tid, bob, access.RoleReader)
++&#9;wantMiss(&quot;readmitted with the same role&quot;)
++
++&#9;// Demotion, then promotion back to the role of the entry, with no request
++&#9;// in between: the entry predates the round trip.
++&#9;e.setRole(t, tid, bob, access.RoleMember)
++&#9;fill(&quot;bob&quot;, &quot;bob as member again&quot;)
++&#9;e.setRole(t, tid, bob, access.RoleReader)
++&#9;e.setRole(t, tid, bob, access.RoleMember)
++&#9;wantMiss(&quot;demoted then promoted back&quot;)
++
++&#9;// A change that does not involve bob leaves his entries and alice&#x27;s alone.
++&#9;fill(&quot;bob&quot;, &quot;bob, third time&quot;)
++&#9;e.setRole(t, tid, alice, access.RoleOwner) // alice&#x27;s own row, a no-op change for bob
++&#9;if v, ok := read(&quot;bob&quot;); !ok || v != &quot;bob, third time&quot; {
++&#9;&#9;t.Errorf(&quot;a change to another account purged bob&#x27;s entry: %q %v&quot;, v, ok)
++&#9;}
++
++&#9;// The archive state is part of what an entry was built under.
++&#9;action = access.ActionTenantView
++&#9;e.archive(t, tid)
++&#9;wantMiss(&quot;group archived&quot;)
++&#9;fill(&quot;bob&quot;, &quot;bob in the archived group&quot;)
++&#9;e.unarchive(t, tid)
++&#9;wantMiss(&quot;group restored&quot;)
++}
++
++// The same share lock means a membership change of a group (which advances
++// tenants.lock_version in a deferred trigger, migration 0001) cannot commit
++// while a request of that group is in flight. A request therefore never runs on
++// a membership that was removed or demoted under its feet, and a cache entry
++// can never be written by such a stale request.
++func TestMembershipChangeWaitsForRequestsInFlight(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleMember)
++&#9;sc := groupScoper(t, e, provision.PolicyGroups)
++&#9;ctx := context.Background()
++
++&#9;inside, release := make(chan struct{}), make(chan struct{})
++&#9;done := make(chan error, 1)
++&#9;go func() {
++&#9;&#9;done &lt;- sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionSessionList), func(context.Context, *tenantscope.Scope) error {
++&#9;&#9;&#9;close(inside)
++&#9;&#9;&#9;&lt;-release
++&#9;&#9;&#9;return nil
++&#9;&#9;})
++&#9;}()
++&#9;select {
++&#9;case &lt;-inside:
++&#9;case err := &lt;-done:
++&#9;&#9;t.Fatalf(&quot;request ended early: %v&quot;, err)
++&#9;case &lt;-time.After(30 * time.Second):
++&#9;&#9;t.Fatal(&quot;request never started&quot;)
++&#9;}
++
++&#9;tx, err := e.admin.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;_, err = tx.Exec(`SET LOCAL lock_timeout = &#x27;300ms&#x27;`)
++&#9;if err == nil {
++&#9;&#9;_, err = tx.Exec(`UPDATE memberships SET role = &#x27;reader&#x27; WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tid.String(), bob.String())
++&#9;}
++&#9;if err == nil {
++&#9;&#9;err = tx.Commit() // the deferred membership trigger runs here
++&#9;}
++&#9;_ = tx.Rollback()
++&#9;var pgErr *pgconn.PgError
++&#9;if !errors.As(err, &amp;pgErr) || pgErr.Code != &quot;55P03&quot; {
++&#9;&#9;t.Errorf(&quot;the demotion must wait for the request in flight, got %v&quot;, err)
++&#9;}
++
++&#9;close(release)
++&#9;if err := &lt;-done; err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;e.setRole(t, tid, bob, access.RoleReader) // the request is over: it goes through
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionSessionCreate), noop), access.ReasonRoleNotPermitted)
++}
++
++func TestCacheDropsEntriesOfReplacedMembershipsToFreeCapacity(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleMember)
++&#9;sc := groupScoper(t, e, provision.PolicyGroups)
++&#9;cache, err := tenantscope.NewCache[string](2)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx := context.Background()
++&#9;set := func(who, key string) {
++&#9;&#9;t.Helper()
++&#9;&#9;if err := sc.Run(ctx, request(ident(who), tid, access.ActionSessionList), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;cache.Set(s, key, who)
++&#9;&#9;&#9;return nil
++&#9;&#9;}); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;has := func(who, key string) bool {
++&#9;&#9;t.Helper()
++&#9;&#9;var ok bool
++&#9;&#9;if err := sc.Run(ctx, request(ident(who), tid, access.ActionSessionList), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;_, ok = cache.Get(s, key)
++&#9;&#9;&#9;return nil
++&#9;&#9;}); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return ok
++&#9;}
++
++&#9;set(&quot;alice&quot;, &quot;a&quot;)
++&#9;set(&quot;bob&quot;, &quot;old&quot;)
++&#9;e.setRole(t, tid, bob, access.RoleReader)
++&#9;set(&quot;bob&quot;, &quot;new&quot;) // two entries are allowed: the stale one of bob must go, not alice&#x27;s
++
++&#9;if !has(&quot;alice&quot;, &quot;a&quot;) {
++&#9;&#9;t.Error(&quot;a stale entry of bob evicted alice&#x27;s live entry&quot;)
++&#9;}
++&#9;if !has(&quot;bob&quot;, &quot;new&quot;) {
++&#9;&#9;t.Error(&quot;bob&#x27;s entry for his current membership is missing&quot;)
++&#9;}
++}
++
++func TestRemovalBeforeArchiveLockPreventsCatalogAccess(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleMember)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, func(ctx context.Context, q tenantscope.Querier, id tenant.ID) (bool, error) {
++&#9;&#9;// Commit a removal after the preliminary membership read, before FOR SHARE.
++&#9;&#9;if _, err := e.admin.ExecContext(ctx, &quot;DELETE FROM memberships WHERE tenant_id=$1 AND user_id=$2&quot;, tid.String(), bob.String()); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return tenantscope.GroupArchive(ctx, q, id)
++&#9;})
++&#9;inner, k := &amp;fakeCatalog{}, &amp;fakeKagent{grant: kagentWrite}
++&#9;cat, err := sc.Catalog(inner, k)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;_, err = cat.ListAgents(context.Background(), ident(&quot;bob&quot;), tid)
++&#9;if !errors.Is(err, httpapi.ErrForbidden) || k.calls.Load() != 0 || inner.calls.Load() != 0 {
++&#9;&#9;t.Fatalf(&quot;removed member: err=%v grants=%d calls=%d&quot;, err, k.calls.Load(), inner.calls.Load())
++&#9;}
++}
++
++func TestAgentRouteBoundsTimeHoldingGroupLock(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;tid := e.group(t, e.user(t, &quot;alice&quot;))
++&#9;sc := groupScoper(t, e, provision.PolicyGroups)
++&#9;source := tenantscope.KagentSourceFunc(func(ctx context.Context, _ httpapi.Identity, _ tenant.ID) (access.Kagent, error) {
++&#9;&#9;deadline, ok := ctx.Deadline()
++&#9;&#9;if !ok || time.Until(deadline) &gt; 10*time.Second {
++&#9;&#9;&#9;t.Error(&quot;grant lookup can block group changes indefinitely&quot;)
++&#9;&#9;}
++&#9;&#9;return kagentWrite, nil
++&#9;})
++&#9;if got := getAgents(route(t, sc, &quot;alice&quot;, &amp;fakeCatalog{}, source), tid); got != 200 {
++&#9;&#9;t.Fatalf(&quot;status = %d&quot;, got)
++&#9;}
++}</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/cache.go#L46">gateway/internal/tenantscope/cache.go:46</a><details><summary>Source changes · +113 −0</summary><pre>diff --git a/gateway/internal/tenantscope/cache.go b/gateway/internal/tenantscope/cache.go
+new file mode 100644
+index 0000000..e59f534
+--- /dev/null
++++ b/gateway/internal/tenantscope/cache.go
+@@ -0,0 +1,113 @@
++package tenantscope
++
++import (
++&#9;&quot;errors&quot;
++&#9;&quot;sync&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++type cacheKey struct {
++&#9;tenant tenant.ID
++&#9;actor  access.UserID
++&#9;// epoch is the rights the account held in the tenant when the entry was
++&#9;// stored (Scope.epoch): its membership row and the archived state. An entry
++&#9;// is reachable only by a scope of the same epoch.
++&#9;epoch string
++&#9;key   string
++}
++
++// Cache keeps values per tenant, account, rights and key, with a fixed
++// capacity. It is an ordinary value owned by the caller, not a global. It is
++// reachable only through an open Scope, whose tenant and account the caller
++// cannot choose, and a Scope exists only for an account that PostgreSQL showed
++// as a member for this very request. The cache therefore never serves a refused
++// or revoked account.
++//
++// The rights are part of the key. An entry stored under one membership is
++// invisible to every other: after a removal and a readmission, a demotion, a
++// promotion back to the former role, or an archive and a restore, the account
++// gets a miss and rebuilds the value under its current rights. This holds even
++// when no request reached the cache in between, because the scope&#x27;s rights come
++// from PostgreSQL for each request, not from the cache.
++//
++// Values are shared by reference: do not mutate a value after Set, and do not
++// cache what depends on more than (tenant, account, key). Call Invalidate after
++// a write that changes what the entries were built from.
++type Cache[V any] struct {
++&#9;mu      sync.Mutex
++&#9;max     int
++&#9;entries map[cacheKey]V
++&#9;order   []cacheKey // insertion order, oldest first
++}
++
++// NewCache returns a cache holding at most max entries; the oldest is evicted.
++func NewCache[V any](max int) (*Cache[V], error) {
++&#9;if max &lt; 1 {
++&#9;&#9;return nil, errors.New(&quot;tenantscope: cache capacity must be at least 1&quot;)
++&#9;}
++&#9;return &amp;Cache[V]{max: max, entries: make(map[cacheKey]V)}, nil
++}
++
++// Get returns the value stored by this tenant and account under key. A closed
++// scope always misses.
++func (c *Cache[V]) Get(s *Scope, key string) (V, bool) {
++&#9;var zero V
++&#9;if s.closed.Load() {
++&#9;&#9;return zero, false
++&#9;}
++&#9;c.mu.Lock()
++&#9;defer c.mu.Unlock()
++&#9;v, ok := c.entries[cacheKey{s.tenant, s.actor, s.epoch, key}]
++&#9;return v, ok
++}
++
++// Set stores v for this tenant, account and rights. A closed scope stores
++// nothing. Entries of the same account in the same tenant that were stored under
++// other rights are dropped: they can no longer be read, and must not push live
++// entries out.
++func (c *Cache[V]) Set(s *Scope, key string, v V) {
++&#9;if s.closed.Load() {
++&#9;&#9;return
++&#9;}
++&#9;k := cacheKey{s.tenant, s.actor, s.epoch, key}
++&#9;c.mu.Lock()
++&#9;defer c.mu.Unlock()
++&#9;kept := c.order[:0]
++&#9;for _, o := range c.order {
++&#9;&#9;if o.tenant == k.tenant &amp;&amp; o.actor == k.actor &amp;&amp; o.epoch != k.epoch {
++&#9;&#9;&#9;delete(c.entries, o)
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;kept = append(kept, o)
++&#9;}
++&#9;c.order = kept
++&#9;if _, exists := c.entries[k]; !exists {
++&#9;&#9;if len(c.order) == c.max {
++&#9;&#9;&#9;delete(c.entries, c.order[0])
++&#9;&#9;&#9;c.order = c.order[1:]
++&#9;&#9;}
++&#9;&#9;c.order = append(c.order, k)
++&#9;}
++&#9;c.entries[k] = v
++}
++
++// Invalidate drops every entry of the scope&#x27;s tenant, for every account. The
++// entries of other tenants are untouched.
++func (c *Cache[V]) Invalidate(s *Scope) {
++&#9;if s.closed.Load() {
++&#9;&#9;return
++&#9;}
++&#9;c.mu.Lock()
++&#9;defer c.mu.Unlock()
++&#9;kept := c.order[:0]
++&#9;for _, k := range c.order {
++&#9;&#9;if k.tenant == s.tenant {
++&#9;&#9;&#9;delete(c.entries, k)
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;kept = append(kept, k)
++&#9;}
++&#9;c.order = kept
++}</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/catalog.go#L27">gateway/internal/tenantscope/catalog.go:27</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/internal/tenantscope/catalog.go b/gateway/internal/tenantscope/catalog.go
+new file mode 100644
+index 0000000..523da2a
+--- /dev/null
++++ b/gateway/internal/tenantscope/catalog.go
+@@ -0,0 +1,77 @@
++package tenantscope
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// KagentSource tells what kagent grants an account in a tenant (the ceiling of
++// package access). The gateway module implements it with its kagent client; this
++// package never reaches kagent itself.
++//
++// An error, and the zero access.Kagent, both mean kagent is unavailable: the
++// request is refused as httpapi.ErrUnavailable. It is called with the request
++// transaction open, only once the gateway&#x27;s own rules allow the action.
++type KagentSource interface {
++&#9;Grant(ctx context.Context, id httpapi.Identity, t tenant.ID) (access.Kagent, error)
++}
++
++// KagentSourceFunc adapts a function to KagentSource.
++type KagentSourceFunc func(ctx context.Context, id httpapi.Identity, t tenant.ID) (access.Kagent, error)
++
++// Grant implements KagentSource.
++func (f KagentSourceFunc) Grant(ctx context.Context, id httpapi.Identity, t tenant.ID) (access.Kagent, error) {
++&#9;return f(ctx, id, t)
++}
++
++// Catalog returns the httpapi.Catalog for the agents route. Every call decides
++// access.ActionAgentList for the account in the tenant of the path, with the
++// full rules (policy, membership, archive, role, kagent ceiling), then calls
++// inner inside the same request scope, under the archive lock.
++//
++// It exists because httpapi.Authorizer is asked for tenant.view, which an
++// archived group still allows (an archived group stays readable). Agents are
++// not a view of the tenant: an archived group offers none. Wire the Scoper as
++// the Authorizer and this catalog as the Catalog and the route refuses an
++// archived group even though the authorizer let it through.
++//
++// Refusals are httpapi.ErrForbidden, failures httpapi.ErrUnavailable (see
++// Refusal). Whatever inner returns is returned unchanged.
++func (s *Scoper) Catalog(inner httpapi.Catalog, kagent KagentSource) (httpapi.Catalog, error) {
++&#9;if inner == nil {
++&#9;&#9;return nil, errors.New(&quot;tenantscope: nil catalog&quot;)
++&#9;}
++&#9;if kagent == nil {
++&#9;&#9;return nil, errors.New(&quot;tenantscope: nil kagent source&quot;)
++&#9;}
++&#9;return &amp;scopedCatalog{scoper: s, inner: inner, kagent: kagent}, nil
++}
++
++type scopedCatalog struct {
++&#9;scoper *Scoper
++&#9;inner  httpapi.Catalog
++&#9;kagent KagentSource
++}
++
++func (c *scopedCatalog) ListAgents(ctx context.Context, id httpapi.Identity, t tenant.ID) ([]httpapi.Agent, error) {
++&#9;var agents []httpapi.Agent
++&#9;err := c.scoper.Run(ctx, Request{
++&#9;&#9;Identity: id,
++&#9;&#9;Tenant:   t,
++&#9;&#9;Action:   access.ActionAgentList,
++&#9;&#9;KagentLookup: func(ctx context.Context) (access.Kagent, error) {
++&#9;&#9;&#9;return c.kagent.Grant(ctx, id, t)
++&#9;&#9;},
++&#9;}, func(ctx context.Context, _ *Scope) (err error) {
++&#9;&#9;agents, err = c.inner.ListAgents(ctx, id, t)
++&#9;&#9;return err
++&#9;})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;return agents, nil
++}</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/cursor.go#L25">gateway/internal/tenantscope/cursor.go:25</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/tenantscope/cursor.go b/gateway/internal/tenantscope/cursor.go
+new file mode 100644
+index 0000000..3c73f04
+--- /dev/null
++++ b/gateway/internal/tenantscope/cursor.go
+@@ -0,0 +1,65 @@
++package tenantscope
++
++import (
++&#9;&quot;crypto/hmac&quot;
++&#9;&quot;crypto/sha256&quot;
++&#9;&quot;encoding/base64&quot;
++&#9;&quot;errors&quot;
++)
++
++const (
++&#9;minKeyLen    = 32
++&#9;maxPosition  = 1024
++&#9;cursorDomain = &quot;tenantscope.cursor.v1&quot;
++)
++
++// Cursor errors.
++var (
++&#9;// ErrInvalidCursor reports a cursor that was not issued for this tenant and
++&#9;// this account, was altered, or is malformed. The cause is never detailed.
++&#9;ErrInvalidCursor = errors.New(&quot;tenantscope: invalid cursor&quot;)
++&#9;// ErrPositionTooLong reports a position that EncodeCursor refuses to sign.
++&#9;ErrPositionTooLong = errors.New(&quot;tenantscope: cursor position too long&quot;)
++)
++
++func (s *Scope) mac(position string) []byte {
++&#9;h := hmac.New(sha256.New, s.key)
++&#9;for _, part := range []string{cursorDomain, s.tenant.String(), s.actor.String(), position} {
++&#9;&#9;// Length-prefix each part so that no two tuples sign the same bytes.
++&#9;&#9;h.Write([]byte{byte(len(part) &gt;&gt; 8), byte(len(part))})
++&#9;&#9;h.Write([]byte(part))
++&#9;}
++&#9;return h.Sum(nil)
++}
++
++// EncodeCursor returns an opaque cursor for position, which is whatever the
++// caller&#x27;s keyset needs to resume (for instance the id of the last row). The
++// cursor is bound to this scope&#x27;s tenant and account by a signature, so it
++// proves nothing and opens nothing elsewhere. The position is still re-filtered
++// by tenant in SQL when it is used.
++func (s *Scope) EncodeCursor(position string) (string, error) {
++&#9;if s.closed.Load() {
++&#9;&#9;return &quot;&quot;, ErrScopeClosed
++&#9;}
++&#9;if len(position) &gt; maxPosition {
++&#9;&#9;return &quot;&quot;, ErrPositionTooLong
++&#9;}
++&#9;return base64.RawURLEncoding.EncodeToString(append(s.mac(position), position...)), nil
++}
++
++// DecodeCursor returns the position of a cursor issued by EncodeCursor for this
++// tenant and this account, and ErrInvalidCursor for anything else.
++func (s *Scope) DecodeCursor(token string) (string, error) {
++&#9;if s.closed.Load() {
++&#9;&#9;return &quot;&quot;, ErrScopeClosed
++&#9;}
++&#9;raw, err := base64.RawURLEncoding.DecodeString(token)
++&#9;if err != nil || len(raw) &lt;= sha256.Size || len(raw) &gt; sha256.Size+maxPosition {
++&#9;&#9;return &quot;&quot;, ErrInvalidCursor
++&#9;}
++&#9;position := string(raw[sha256.Size:])
++&#9;if !hmac.Equal(raw[:sha256.Size], s.mac(position)) {
++&#9;&#9;return &quot;&quot;, ErrInvalidCursor
++&#9;}
++&#9;return position, nil
++}</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/doc.go#L1">gateway/internal/tenantscope/doc.go:1</a><details><summary>Source changes · +75 −0</summary><pre>diff --git a/gateway/internal/tenantscope/doc.go b/gateway/internal/tenantscope/doc.go
+new file mode 100644
+index 0000000..4300844
+--- /dev/null
++++ b/gateway/internal/tenantscope/doc.go
+@@ -0,0 +1,75 @@
++// Package tenantscope gives every managed-mode request one tenant context that
++// lives exactly as long as one PostgreSQL transaction (issue #12).
++//
++// # One request, one scope
++//
++// Scoper.Run is the only way to obtain a Scope. For each call it:
++//
++//  1. opens a transaction;
++//  2. resolves the verified identity (issuer, subject) to the gateway account,
++//     and reads the tenant and the account&#x27;s membership in that tenant from
++//     PostgreSQL, in one statement that touches no other tenant. Nothing is
++//     remembered between requests, so a removed member or a changed role is
++//     seen by the next request;
++//  3. applies the deployment policy (personal, groups, both);
++//  4. reads the archived state of the group (GroupArchive, tenants.archived_at of
++//     migration 0002) in the same transaction, under a share lock of the tenant
++//     row, and rereads membership to observe changes committed during the wait;
++//  5. calls access.Decide with those facts. Its refusal is final;
++//  6. sets the transaction-local settings gateway.tenant_id and
++//     gateway.user_id, then runs the callback;
++//  7. commits when the callback returns nil and rolls back otherwise, and
++//     closes the Scope.
++//
++// The tenant is the UUID of the request path (tenant.ID). It never comes from a
++// header, a cookie, the body or a previous request, and it is held by the Scope
++// value, never by a package variable, a context key or a connection.
++//
++// # What stops a cross-tenant read
++//
++// Three layers, each enough to stop the others&#x27; mistakes:
++//
++//   - Scope.Query, Exec and QueryRow bind the tenant as $1 of every statement
++//     and refuse a statement that never mentions $1. The caller cannot pass
++//     another tenant: its own arguments start at $2.
++//   - The settings are SET LOCAL, so they disappear at commit or rollback. A
++//     pooled connection reused for another tenant, or for no scope at all,
++//     carries no tenant. A table owned by a resource service declares a row
++//     level security policy on gateway.tenant_id, so even a statement that
++//     forgets its filter returns only the tenant of the scope. The application
++//     role must not own the table and must not bypass row level security.
++//   - Resource tables reference each other and the memberships with composite
++//     keys that start with tenant_id, so a row cannot point to a resource of
++//     another tenant. These constraints belong to the migration of the table&#x27;s
++//     owner (this package changes no migration).
++//
++// A Scope fails with ErrScopeClosed once its request ended, and a cursor opened
++// by it stops yielding rows, so a retained handle reveals nothing.
++//
++// # Pagination and cache
++//
++// Scope.EncodeCursor signs a position with a key held by the Scoper and binds it
++// to the tenant and the account of the Scope. A cursor replayed in another
++// tenant, by another account, or altered, is ErrInvalidCursor. Cache keeps
++// values per (tenant, account, rights, key); it can only be read or written
++// through an open Scope, so a refused or revoked member never reaches it, and
++// the rights (the membership row and the archived state, read from PostgreSQL
++// for each request) are part of the key: after a removal and readmission, a
++// demotion or an archive, an entry built earlier is never served.
++//
++// # The agents route
++//
++// httpapi.Authorizer is asked for tenant.view, which an archived group still
++// allows. Scoper.Catalog wraps the kagent catalog so that the route also decides
++// agent.list, with the archive, the role and the kagent ceiling, and calls the
++// catalog inside the scope. Wire Scoper.Authorize as the Authorizer and
++// Scoper.Catalog as the Catalog.
++//
++// # What this package does not do
++//
++// It mounts no route, owns no table, writes no migration and does not call
++// kagent. Kagent facts (access.Kagent) come from the caller, directly or through
++// a KagentSource, and a zero value means unavailable. A scope is verified when it opens: a membership
++// removed during a long request takes effect on the next request, and live
++// streams must be cut by their own owner (issue #18).
++package tenantscope</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/pg_test.go#L43">gateway/internal/tenantscope/pg_test.go:43</a><details><summary>Source changes · +325 −0</summary><pre>diff --git a/gateway/internal/tenantscope/pg_test.go b/gateway/internal/tenantscope/pg_test.go
+new file mode 100644
+index 0000000..839eff9
+--- /dev/null
++++ b/gateway/internal/tenantscope/pg_test.go
+@@ -0,0 +1,325 @@
++package tenantscope_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;_ &quot;github.com/jackc/pgx/v5/stdlib&quot; // database/sql driver &quot;pgx&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// The tests run against a throwaway PostgreSQL container started by TestMain
++// (random name, random passwords, port bound to 127.0.0.1, no volume). Every
++// test gets its own freshly migrated database. Nothing existing is reused.
++//
++//&#9;POSTGRES_IMAGE              image to run (default postgres:18-alpine)
++//&#9;TENANTSCOPE_PG_REQUIRED=1   fail instead of skipping when Docker is missing
++
++// The real migrations, applied in order: 0001 (identity and tenancy) and 0002
++// (group lifecycle: tenants.archived_at). The tests never write their own copy
++// of either.
++var migrationPaths = []string{
++&#9;&quot;../../migrations/sql/0001_identity_tenancy.up.sql&quot;,
++&#9;&quot;../../migrations/sql/0002_groups.up.sql&quot;,
++}
++
++// fixtureSchema stands for the tables of a resource owner (sessions, notes...)
++// that the gateway does not have yet. It shows what such a table must declare
++// for the scope to be a real boundary: a tenant column in every key, composite
++// references that cannot cross tenants, and a row level security policy on the
++// transaction local settings the scope sets.
++const fixtureSchema = `
++CREATE TABLE notes (
++    tenant_id uuid NOT NULL REFERENCES tenants (id),
++    id uuid NOT NULL DEFAULT gen_random_uuid(),
++    author_id uuid NOT NULL,
++    title text NOT NULL,
++    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
++    PRIMARY KEY (tenant_id, id),
++    FOREIGN KEY (tenant_id, author_id) REFERENCES memberships (tenant_id, user_id)
++);
++CREATE TABLE note_items (
++    tenant_id uuid NOT NULL,
++    note_id uuid NOT NULL,
++    body text NOT NULL,
++    FOREIGN KEY (tenant_id, note_id) REFERENCES notes (tenant_id, id)
++);
++ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
++ALTER TABLE note_items ENABLE ROW LEVEL SECURITY;
++CREATE POLICY tenant_isolation ON notes
++    USING (tenant_id = NULLIF(current_setting(&#x27;gateway.tenant_id&#x27;, true), &#x27;&#x27;)::uuid)
++    WITH CHECK (tenant_id = NULLIF(current_setting(&#x27;gateway.tenant_id&#x27;, true), &#x27;&#x27;)::uuid);
++CREATE POLICY tenant_isolation ON note_items
++    USING (tenant_id = NULLIF(current_setting(&#x27;gateway.tenant_id&#x27;, true), &#x27;&#x27;)::uuid)
++    WITH CHECK (tenant_id = NULLIF(current_setting(&#x27;gateway.tenant_id&#x27;, true), &#x27;&#x27;)::uuid);
++GRANT SELECT ON users, external_references, tenants, memberships TO gw_app;
++-- Locking the tenant row (SELECT ... FOR SHARE, see GroupArchive) needs the
++-- UPDATE privilege on one column. The gateway role already archives groups, so
++-- the least it can be given for the check is the archived_at column.
++GRANT UPDATE (archived_at) ON tenants TO gw_app;
++GRANT SELECT, INSERT, UPDATE, DELETE ON notes, note_items TO gw_app;
++`
++
++var (
++&#9;hostPort    string
++&#9;adminPass   string
++&#9;appPass     string
++&#9;skipWhy     string
++&#9;databaseSeq atomic.Int64
++)
++
++func TestMain(m *testing.M) {
++&#9;cleanup, err := startPostgres()
++&#9;if err != nil {
++&#9;&#9;if os.Getenv(&quot;TENANTSCOPE_PG_REQUIRED&quot;) == &quot;1&quot; {
++&#9;&#9;&#9;fmt.Fprintln(os.Stderr, &quot;tenantscope tests: PostgreSQL is required:&quot;, err)
++&#9;&#9;&#9;os.Exit(1)
++&#9;&#9;}
++&#9;&#9;skipWhy = err.Error()
++&#9;}
++&#9;code := m.Run()
++&#9;if cleanup != nil {
++&#9;&#9;cleanup()
++&#9;}
++&#9;os.Exit(code)
++}
++
++func randomHex(n int) string {
++&#9;b := make([]byte, n)
++&#9;if _, err := rand.Read(b); err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;return hex.EncodeToString(b)
++}
++
++func docker(args ...string) (string, error) {
++&#9;out, err := exec.Command(&quot;docker&quot;, args...).CombinedOutput()
++&#9;return strings.TrimSpace(string(out)), err
++}
++
++func dsn(user, pass, database string) string {
++&#9;return fmt.Sprintf(&quot;postgres://%s:%s@%s/%s?sslmode=disable&quot;, user, pass, hostPort, database)
++}
++
++func startPostgres() (cleanup func(), err error) {
++&#9;if _, err := exec.LookPath(&quot;docker&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker not found: %w&quot;, err)
++&#9;}
++&#9;image := os.Getenv(&quot;POSTGRES_IMAGE&quot;)
++&#9;if image == &quot;&quot; {
++&#9;&#9;image = &quot;postgres:18-alpine&quot;
++&#9;}
++&#9;name := &quot;tenantscope-pgtest-&quot; + randomHex(6)
++&#9;adminPass, appPass = randomHex(16), randomHex(16)
++&#9;if out, err := docker(&quot;run&quot;, &quot;-d&quot;, &quot;--rm&quot;, &quot;--name&quot;, name,
++&#9;&#9;&quot;-e&quot;, &quot;POSTGRES_PASSWORD=&quot;+adminPass,
++&#9;&#9;&quot;-p&quot;, &quot;127.0.0.1::5432&quot;,
++&#9;&#9;&quot;--tmpfs&quot;, &quot;/var/lib/postgresql&quot;,
++&#9;&#9;image, &quot;-c&quot;, &quot;fsync=off&quot;, &quot;-c&quot;, &quot;max_connections=200&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker run %s: %v: %s&quot;, image, err, out)
++&#9;}
++&#9;cleanup = func() { _, _ = docker(&quot;rm&quot;, &quot;-f&quot;, name) }
++
++&#9;out, err := docker(&quot;port&quot;, name, &quot;5432/tcp&quot;)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, fmt.Errorf(&quot;docker port: %v: %s&quot;, err, out)
++&#9;}
++&#9;hostPort = strings.Fields(strings.Split(out, &quot;\n&quot;)[0])[0]
++
++&#9;db, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, adminPass, &quot;postgres&quot;))
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, err
++&#9;}
++&#9;defer db.Close()
++&#9;deadline := time.Now().Add(90 * time.Second)
++&#9;for {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;&#9;err = db.PingContext(ctx)
++&#9;&#9;cancel()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;cleanup()
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;postgres did not become ready: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;time.Sleep(300 * time.Millisecond)
++&#9;}
++&#9;// The application role owns nothing and is not a superuser, so row level
++&#9;// security applies to it exactly as in production.
++&#9;if _, err := db.Exec(&quot;CREATE ROLE gw_app LOGIN PASSWORD &#x27;&quot; + appPass + &quot;&#x27;&quot;); err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, err
++&#9;}
++&#9;return cleanup, nil
++}
++
++// env is one migrated database with two pools: admin (superuser, used to seed
++// and to change memberships behind the gateway&#x27;s back) and app (the
++// unprivileged role the gateway runs as).
++type env struct {
++&#9;admin *sql.DB
++&#9;app   *sql.DB
++}
++
++func newEnv(t *testing.T, appConns int) env {
++&#9;t.Helper()
++&#9;if skipWhy != &quot;&quot; {
++&#9;&#9;t.Skip(&quot;no PostgreSQL available: &quot; + skipWhy)
++&#9;}
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++
++&#9;root, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, adminPass, &quot;postgres&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer root.Close()
++&#9;name := fmt.Sprintf(&quot;tenantscope_%d&quot;, databaseSeq.Add(1))
++&#9;if _, err := root.ExecContext(ctx, &quot;CREATE DATABASE &quot;+name); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;admin, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, adminPass, name))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { admin.Close() })
++&#9;for _, path := range migrationPaths {
++&#9;&#9;migration, err := os.ReadFile(path)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;the migrations are required next to the gateway: %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;if _, err := admin.ExecContext(ctx, string(migration)); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;apply %s: %v&quot;, path, err)
++&#9;&#9;}
++&#9;}
++&#9;if _, err := admin.ExecContext(ctx, fixtureSchema); err != nil {
++&#9;&#9;t.Fatalf(&quot;apply the fixture schema: %v&quot;, err)
++&#9;}
++
++&#9;app, err := sql.Open(&quot;pgx&quot;, dsn(&quot;gw_app&quot;, appPass, name))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { app.Close() })
++&#9;app.SetMaxOpenConns(appConns)
++&#9;return env{admin: admin, app: app}
++}
++
++// seed helpers: they write through the admin pool, in one transaction where
++// the deferred triggers of the migration require it.
++
++func (e env) user(t *testing.T, subject string) access.UserID {
++&#9;t.Helper()
++&#9;tx, err := e.admin.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;var id string
++&#9;if err := tx.QueryRow(`INSERT INTO users DEFAULT VALUES RETURNING id::text`).Scan(&amp;id); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := tx.Exec(`INSERT INTO external_references (user_id, issuer, subject) VALUES ($1::uuid, $2, $3)`,
++&#9;&#9;id, testIssuer, subject); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;u, err := access.ParseUserID(id)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return u
++}
++
++func (e env) personal(t *testing.T, owner access.UserID) tenant.ID {
++&#9;t.Helper()
++&#9;return e.tenantWith(t, owner, `INSERT INTO tenants (kind, personal_owner_user_id) VALUES (&#x27;personal&#x27;, $1::uuid) RETURNING id::text`, owner.String())
++}
++
++func (e env) group(t *testing.T, owner access.UserID) tenant.ID {
++&#9;t.Helper()
++&#9;return e.tenantWith(t, owner, `INSERT INTO tenants (kind, name) VALUES (&#x27;group&#x27;, &#x27;test group&#x27;) RETURNING id::text`)
++}
++
++// tenantWith inserts a tenant and its owner membership in one transaction.
++func (e env) tenantWith(t *testing.T, owner access.UserID, insert string, args ...any) tenant.ID {
++&#9;t.Helper()
++&#9;tx, err := e.admin.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;var id string
++&#9;if err := tx.QueryRow(insert, args...).Scan(&amp;id); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := tx.Exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, &#x27;owner&#x27;)`,
++&#9;&#9;id, owner.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;tid, err := tenant.Parse(id)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return tid
++}
++
++func (e env) join(t *testing.T, tid tenant.ID, u access.UserID, role access.Role) {
++&#9;t.Helper()
++&#9;if _, err := e.admin.Exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, $3)`,
++&#9;&#9;tid.String(), u.String(), string(role)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++// archive and unarchive change the group lifecycle behind the gateway&#x27;s back,
++// as the group module (issue #8) does in production.
++func (e env) archive(t *testing.T, tid tenant.ID) {
++&#9;t.Helper()
++&#9;if _, err := e.admin.Exec(`UPDATE tenants SET archived_at = now(), updated_at = now() WHERE id = $1::uuid`, tid.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func (e env) unarchive(t *testing.T, tid tenant.ID) {
++&#9;t.Helper()
++&#9;if _, err := e.admin.Exec(`UPDATE tenants SET archived_at = NULL, updated_at = now() WHERE id = $1::uuid`, tid.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func (e env) setRole(t *testing.T, tid tenant.ID, u access.UserID, role access.Role) {
++&#9;t.Helper()
++&#9;if _, err := e.admin.Exec(`UPDATE memberships SET role = $3 WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tid.String(), u.String(), string(role)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func (e env) remove(t *testing.T, tid tenant.ID, u access.UserID) {
++&#9;t.Helper()
++&#9;if _, err := e.admin.Exec(`DELETE FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tid.String(), u.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/scope.go#L38">gateway/internal/tenantscope/scope.go:38</a><details><summary>Source changes · +380 −0</summary><pre>diff --git a/gateway/internal/tenantscope/scope.go b/gateway/internal/tenantscope/scope.go
+new file mode 100644
+index 0000000..add4460
+--- /dev/null
++++ b/gateway/internal/tenantscope/scope.go
+@@ -0,0 +1,380 @@
++package tenantscope
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;regexp&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;unicode/utf8&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Errors of a Scope. Run&#x27;s refusals are httpapi.ErrForbidden and
++// httpapi.ErrUnavailable (see Refusal), so the HTTP layer maps them unchanged.
++var (
++&#9;// ErrScopeClosed reports a Scope used after its request ended.
++&#9;ErrScopeClosed = errors.New(&quot;tenantscope: scope closed&quot;)
++&#9;// ErrNoTenantFilter reports a statement that does not use $1, the tenant.
++&#9;ErrNoTenantFilter = errors.New(&quot;tenantscope: statement does not use $1, the tenant&quot;)
++)
++
++// ReasonPolicyExcluded is the refusal reason for a tenant kind that the
++// deployment policy does not expose. Like the reasons of package access it
++// carries no user data.
++const ReasonPolicyExcluded access.Reason = &quot;policy_excluded&quot;
++
++// Refusal is the error of a request that was refused. It matches
++// httpapi.ErrForbidden with errors.Is. Reason is a closed code, safe to log.
++// An unknown account, an unknown tenant and a non member all report
++// access.ReasonNotMember, so a client cannot tell them apart.
++type Refusal struct{ Reason access.Reason }
++
++func (r *Refusal) Error() string { return httpapi.ErrForbidden.Error() + &quot;: &quot; + string(r.Reason) }
++func (r *Refusal) Unwrap() error { return httpapi.ErrForbidden }
++
++// unavailable matches httpapi.ErrUnavailable. Its text is static; the cause (a
++// database or archive source failure) stays reachable with errors.Is and
++// errors.As for the operator.
++type unavailable struct{ cause error }
++
++func (e *unavailable) Error() string   { return httpapi.ErrUnavailable.Error() }
++func (e *unavailable) Unwrap() []error { return []error{httpapi.ErrUnavailable, e.cause} }
++
++// Querier is the part of the transaction handed to an ArchiveCheck.
++type Querier interface {
++&#9;QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
++}
++
++// ArchiveCheck reports whether a group tenant is archived. It is mandatory: the
++// archived state belongs to the group lifecycle (issue #8), which this package
++// neither stores nor queries. The integrator wires #8&#x27;s own lookup here. It runs
++// inside the request transaction, only for a group tenant of which the account
++// is a member, and an error refuses the request as unavailable: an unknown
++// state is never read as &quot;active&quot;.
++type ArchiveCheck func(ctx context.Context, q Querier, t tenant.ID) (archived bool, err error)
++
++// Config holds everything a Scoper needs. There is no default for any field.
++type Config struct {
++&#9;// DB is the pool of the gateway role. It must not own the resource tables
++&#9;// nor bypass row level security. The caller owns its lifetime.
++&#9;DB *sql.DB
++&#9;// Policy is provision.ParsePolicy of the deployment setting.
++&#9;Policy provision.Policy
++&#9;// Archive is the archive source of issue #8.
++&#9;Archive ArchiveCheck
++&#9;// CursorKey signs pagination cursors, at least 32 random bytes.
++&#9;CursorKey []byte
++}
++
++// Scoper opens request scopes. It holds configuration only and is safe for
++// concurrent use.
++type Scoper struct {
++&#9;db      *sql.DB
++&#9;policy  provision.Policy
++&#9;archive ArchiveCheck
++&#9;key     []byte
++}
++
++// New validates cfg. An incomplete configuration is an error: nothing falls
++// back to a looser behaviour.
++func New(cfg Config) (*Scoper, error) {
++&#9;if cfg.DB == nil {
++&#9;&#9;return nil, errors.New(&quot;tenantscope: nil database&quot;)
++&#9;}
++&#9;if _, err := provision.ParsePolicy(string(cfg.Policy)); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;if cfg.Archive == nil {
++&#9;&#9;return nil, errors.New(&quot;tenantscope: the archive check of issue #8 is required&quot;)
++&#9;}
++&#9;if len(cfg.CursorKey) &lt; minKeyLen {
++&#9;&#9;return nil, fmt.Errorf(&quot;tenantscope: cursor key must be at least %d bytes&quot;, minKeyLen)
++&#9;}
++&#9;return &amp;Scoper{db: cfg.DB, policy: cfg.Policy, archive: cfg.Archive, key: append([]byte(nil), cfg.CursorKey...)}, nil
++}
++
++// Request describes one operation on one tenant. Every field comes from the
++// server: Identity from the Authenticator, Tenant from the path.
++type Request struct {
++&#9;Identity httpapi.Identity
++&#9;Tenant   tenant.ID
++&#9;Action   access.Action
++&#9;// Kagent is what kagent granted for this request. The zero value is
++&#9;// unavailable and refuses every action that needs kagent.
++&#9;Kagent access.Kagent
++&#9;// KagentLookup, when set, replaces Kagent. It is called at most once, only
++&#9;// when every other rule (policy, membership, archive, role) already allows
++&#9;// the action, so kagent is never asked about a request the gateway refuses.
++&#9;// An error is a service failure (httpapi.ErrUnavailable), never an allowance.
++&#9;KagentLookup func(context.Context) (access.Kagent, error)
++&#9;// Session, Target, NewRole and ShareLevel are the extra facts access.Decide
++&#9;// needs for the actions that name them. The caller loads them from the
++&#9;// authoritative stores, inside the tenant of Tenant.
++&#9;Session    *access.Session
++&#9;Target     *access.Target
++&#9;NewRole    access.Role
++&#9;ShareLevel access.ShareLevel
++}
++
++// Authorize implements httpapi.Authorizer: the account must be allowed to view
++// the tenant. It opens and closes a scope and runs nothing in it.
++func (s *Scoper) Authorize(ctx context.Context, id httpapi.Identity, t tenant.ID) error {
++&#9;return s.Run(ctx, Request{Identity: id, Tenant: t, Action: access.ActionTenantView},
++&#9;&#9;func(context.Context, *Scope) error { return nil })
++}
++
++// loadFacts reads, in one statement, the account of the identity, the tenant
++// and the account&#x27;s membership in it. It reads no other tenant. No row means an
++// unknown account or an unknown tenant. The last column identifies this very
++// membership row: the transaction that wrote it (xmin) and its creation time.
++// A role change rewrites the row and a readmission creates a new one, so the
++// value differs after every change of what the account may do in the tenant.
++const loadFacts = `
++SELECT r.user_id::text, t.kind, COALESCE(t.personal_owner_user_id::text, &#x27;&#x27;), COALESCE(m.role, &#x27;&#x27;),
++       COALESCE(m.xmin::text, &#x27;&#x27;) || &#x27;/&#x27; || COALESCE(m.created_at::text, &#x27;&#x27;)
++FROM external_references r
++JOIN tenants t ON t.id = $3::uuid
++LEFT JOIN memberships m ON m.tenant_id = t.id AND m.user_id = r.user_id
++WHERE r.issuer = $1 AND r.subject = $2`
++
++// Run executes fn in the scope of req. fn is not called unless the request is
++// allowed. The transaction commits if fn returns nil; any error from fn is
++// returned as is, after a rollback. The Scope and every cursor opened from it
++// are closed when Run returns.
++//
++// Refusals match httpapi.ErrForbidden (see Refusal). A failure of the database,
++// of the archive check or of kagent matches httpapi.ErrUnavailable. fn may be
++// run for several requests at once, each with its own Scope.
++func (s *Scoper) Run(ctx context.Context, req Request, fn func(context.Context, *Scope) error) (err error) {
++&#9;if !validKey(req.Identity.Issuer) || !validKey(req.Identity.Subject) {
++&#9;&#9;return &amp;Refusal{access.ReasonInvalidActor}
++&#9;}
++&#9;if req.Tenant == (tenant.ID{}) {
++&#9;&#9;return &amp;Refusal{access.ReasonTenantMismatch}
++&#9;}
++
++&#9;tx, err := s.db.BeginTx(ctx, &amp;sql.TxOptions{Isolation: sql.LevelReadCommitted})
++&#9;if err != nil {
++&#9;&#9;return &amp;unavailable{err}
++&#9;}
++&#9;scope := &amp;Scope{tx: tx, tenant: req.Tenant, key: s.key}
++&#9;// Whatever happens, including a panic in fn, the request ends closed and
++&#9;// rolled back unless it was committed (Rollback after Commit is a no-op).
++&#9;defer func() {
++&#9;&#9;scope.closed.Store(true)
++&#9;&#9;_ = tx.Rollback()
++&#9;}()
++
++&#9;adm, err := s.admit(ctx, tx, req)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;actor := adm.actor
++&#9;scope.actor, scope.role, scope.epoch = adm.actor, adm.role, adm.epoch
++
++&#9;if _, err := tx.ExecContext(ctx,
++&#9;&#9;`SELECT set_config(&#x27;gateway.tenant_id&#x27;, $1, true), set_config(&#x27;gateway.user_id&#x27;, $2, true)`,
++&#9;&#9;req.Tenant.String(), actor.String()); err != nil {
++&#9;&#9;return &amp;unavailable{err}
++&#9;}
++&#9;if err := fn(ctx, scope); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;scope.closed.Store(true)
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;return &amp;unavailable{err}
++&#9;}
++&#9;return nil
++}
++
++// admitted is what admit establishes for an allowed request.
++type admitted struct {
++&#9;actor access.UserID
++&#9;role  access.Role
++&#9;// epoch identifies the rights the account holds in the tenant: its
++&#9;// membership row and the archived state of the group, as read now.
++&#9;epoch string
++}
++
++// admit establishes the facts and applies the policy, the archive check and
++// access.Decide, in that order. The order is part of the contract: an account
++// that is not a member learns nothing about the tenant (not its kind, not the
++// policy, not its archived state), and neither the archive source nor kagent is
++// consulted for it.
++func (s *Scoper) admit(ctx context.Context, q Querier, req Request) (admitted, error) {
++&#9;var user, kind, owner, role, row string
++&#9;err := q.QueryRowContext(ctx, loadFacts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).
++&#9;&#9;Scan(&amp;user, &amp;kind, &amp;owner, &amp;role, &amp;row)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return admitted{}, &amp;Refusal{access.ReasonNotMember}
++&#9;case err != nil:
++&#9;&#9;return admitted{}, &amp;unavailable{err}
++&#9;}
++
++&#9;actor, err := access.ParseUserID(user)
++&#9;if err != nil {
++&#9;&#9;return admitted{}, &amp;unavailable{err}
++&#9;}
++&#9;if role == &quot;&quot; {
++&#9;&#9;return admitted{}, &amp;Refusal{access.ReasonNotMember}
++&#9;}
++&#9;rec := access.Tenant{ID: req.Tenant, Kind: access.TenantKind(kind)}
++&#9;if owner != &quot;&quot; {
++&#9;&#9;if rec.PersonalOwner, err = access.ParseUserID(owner); err != nil {
++&#9;&#9;&#9;return admitted{}, &amp;unavailable{err}
++&#9;&#9;}
++&#9;}
++&#9;if !s.exposes(rec.Kind) {
++&#9;&#9;return admitted{}, &amp;Refusal{ReasonPolicyExcluded}
++&#9;}
++&#9;if rec.Kind == access.KindGroup {
++&#9;&#9;if rec.Archived, err = s.archive(ctx, q, req.Tenant); err != nil {
++&#9;&#9;&#9;return admitted{}, &amp;unavailable{err}
++&#9;&#9;}
++&#9;&#9;// The first read may predate a role change committed while waiting
++&#9;&#9;// for the tenant lock. READ COMMITTED gives this query a fresh snapshot.
++&#9;&#9;// Membership writers must update tenants.lock_version before commit.
++&#9;&#9;var currentUser string
++&#9;&#9;err = q.QueryRowContext(ctx, loadFacts, req.Identity.Issuer, req.Identity.Subject, req.Tenant.String()).Scan(&amp;currentUser, &amp;kind, &amp;owner, &amp;role, &amp;row)
++&#9;&#9;if err != nil &amp;&amp; !errors.Is(err, sql.ErrNoRows) {
++&#9;&#9;&#9;return admitted{}, &amp;unavailable{err}
++&#9;&#9;}
++&#9;&#9;if err != nil || currentUser != user || role == &quot;&quot; || kind != string(access.KindGroup) {
++&#9;&#9;&#9;return admitted{}, &amp;Refusal{access.ReasonNotMember}
++&#9;&#9;}
++&#9;}
++
++&#9;decide := func(k access.Kagent) access.Decision {
++&#9;&#9;return access.Decide(access.Request{
++&#9;&#9;&#9;Actor:           actor,
++&#9;&#9;&#9;Action:          req.Action,
++&#9;&#9;&#9;Tenant:          rec,
++&#9;&#9;&#9;RequestedTenant: req.Tenant,
++&#9;&#9;&#9;Membership:      &amp;access.Membership{TenantID: req.Tenant, UserID: actor, Role: access.Role(role)},
++&#9;&#9;&#9;Session:         req.Session,
++&#9;&#9;&#9;Target:          req.Target,
++&#9;&#9;&#9;NewRole:         req.NewRole,
++&#9;&#9;&#9;ShareLevel:      req.ShareLevel,
++&#9;&#9;&#9;Kagent:          k,
++&#9;&#9;})
++&#9;}
++&#9;first := req.Kagent
++&#9;if req.KagentLookup != nil {
++&#9;&#9;first = access.Kagent{}
++&#9;}
++&#9;d := decide(first)
++&#9;if req.KagentLookup != nil &amp;&amp; d.Reason == access.ReasonKagentUnavailable {
++&#9;&#9;granted, err := req.KagentLookup(ctx)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return admitted{}, &amp;unavailable{err}
++&#9;&#9;}
++&#9;&#9;d = decide(granted)
++&#9;}
++&#9;switch err := d.Err(); {
++&#9;case err == nil:
++&#9;&#9;return admitted{actor: actor, role: access.Role(role), epoch: fmt.Sprintf(&quot;%s|%s|%t&quot;, role, row, rec.Archived)}, nil
++&#9;case errors.Is(err, access.ErrUnavailable):
++&#9;&#9;return admitted{}, &amp;unavailable{err}
++&#9;default:
++&#9;&#9;return admitted{}, &amp;Refusal{d.Reason}
++&#9;}
++}
++
++// exposes applies the deployment policy. A tenant kind that the policy hides is
++// kept in the database and is simply unreachable.
++func (s *Scoper) exposes(kind access.TenantKind) bool {
++&#9;switch kind {
++&#9;case access.KindPersonal:
++&#9;&#9;return s.policy == provision.PolicyPersonal || s.policy == provision.PolicyBoth
++&#9;case access.KindGroup:
++&#9;&#9;return s.policy == provision.PolicyGroups || s.policy == provision.PolicyBoth
++&#9;}
++&#9;return false
++}
++
++// validKey rejects an identity part that cannot be a stored key, before it
++// reaches the database. It does not trim or rewrite: keys compare byte for byte.
++func validKey(s string) bool {
++&#9;if s == &quot;&quot; || !utf8.ValidString(s) {
++&#9;&#9;return false
++&#9;}
++&#9;for _, r := range s {
++&#9;&#9;if r == 0 {
++&#9;&#9;&#9;return false
++&#9;&#9;}
++&#9;}
++&#9;return true
++}
++
++// Scope is the tenant context of one request. It is valid only inside the
++// callback of Run. It holds no connection of its own: its statements run in the
++// request transaction, which is gone when the request ends.
++type Scope struct {
++&#9;tx     *sql.Tx
++&#9;tenant tenant.ID
++&#9;actor  access.UserID
++&#9;role   access.Role
++&#9;epoch  string // see admitted.epoch
++&#9;key    []byte
++&#9;closed atomic.Bool
++}
++
++// Tenant is the tenant of the request.
++func (s *Scope) Tenant() tenant.ID { return s.tenant }
++
++// Actor is the verified gateway account.
++func (s *Scope) Actor() access.UserID { return s.actor }
++
++// Role is the actor&#x27;s role in the tenant, read when the request began.
++func (s *Scope) Role() access.Role { return s.role }
++
++var usesTenant = regexp.MustCompile(`\$1(?:[^0-9]|\z)`)
++
++// bind prepends the tenant as $1. A statement that never uses $1 cannot be
++// filtered by tenant and is refused. This is a guardrail against forgetting the
++// filter, not a SQL parser: row level security is the enforced boundary.
++func (s *Scope) bind(query string, args []any) ([]any, error) {
++&#9;if s.closed.Load() {
++&#9;&#9;return nil, ErrScopeClosed
++&#9;}
++&#9;if !usesTenant.MatchString(query) {
++&#9;&#9;return nil, ErrNoTenantFilter
++&#9;}
++&#9;return append([]any{s.tenant.String()}, args...), nil
++}
++
++// Query runs a statement in the request transaction. $1 is the tenant; args
++// start at $2. The rows are closed when the request ends.
++func (s *Scope) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
++&#9;bound, err := s.bind(query, args)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;return s.tx.QueryContext(ctx, query, bound...)
++}
++
++// QueryRow runs a statement expected to return one row and scans it into dest.
++// $1 is the tenant. It returns sql.ErrNoRows when there is none.
++func (s *Scope) QueryRow(ctx context.Context, dest []any, query string, args ...any) error {
++&#9;bound, err := s.bind(query, args)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;return s.tx.QueryRowContext(ctx, query, bound...).Scan(dest...)
++}
++
++// Exec runs a statement that returns no rows. $1 is the tenant.
++func (s *Scope) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
++&#9;bound, err := s.bind(query, args)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;return s.tx.ExecContext(ctx, query, bound...)
++}</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/scope_test.go#L30">gateway/internal/tenantscope/scope_test.go:30</a><details><summary>Source changes · +726 −0</summary><pre>diff --git a/gateway/internal/tenantscope/scope_test.go b/gateway/internal/tenantscope/scope_test.go
+new file mode 100644
+index 0000000..71a1df6
+--- /dev/null
++++ b/gateway/internal/tenantscope/scope_test.go
+@@ -0,0 +1,726 @@
++package tenantscope_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;slices&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/jackc/pgx/v5/pgconn&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenantscope&quot;
++)
++
++const testIssuer = &quot;https://idp.test/realms/canvas&quot;
++
++var (
++&#9;_ httpapi.Authorizer = (*tenantscope.Scoper)(nil)
++
++&#9;kagentWrite = access.Kagent{Level: access.KagentWrite, MaxShare: access.ShareContribute}
++)
++
++func ident(subject string) httpapi.Identity {
++&#9;return httpapi.Identity{Issuer: testIssuer, Subject: subject}
++}
++
++func neverArchived(context.Context, tenantscope.Querier, tenant.ID) (bool, error) {
++&#9;return false, nil
++}
++
++func newScoper(t *testing.T, e env, policy provision.Policy, archive tenantscope.ArchiveCheck) *tenantscope.Scoper {
++&#9;t.Helper()
++&#9;key := make([]byte, 32)
++&#9;if _, err := rand.Read(key); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;s, err := tenantscope.New(tenantscope.Config{DB: e.app, Policy: policy, Archive: archive, CursorKey: key})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return s
++}
++
++func request(id httpapi.Identity, tid tenant.ID, a access.Action) tenantscope.Request {
++&#9;return tenantscope.Request{Identity: id, Tenant: tid, Action: a, Kagent: kagentWrite}
++}
++
++func noop(context.Context, *tenantscope.Scope) error { return nil }
++
++func wantRefusal(t *testing.T, err error, reason access.Reason) {
++&#9;t.Helper()
++&#9;var ref *tenantscope.Refusal
++&#9;if !errors.Is(err, httpapi.ErrForbidden) || !errors.As(err, &amp;ref) || ref.Reason != reason {
++&#9;&#9;t.Fatalf(&quot;want forbidden/%s, got %v&quot;, reason, err)
++&#9;}
++}
++
++// Statements of the fixture resource. $1 is always the tenant of the scope.
++const (
++&#9;insertNote = `INSERT INTO notes (tenant_id, author_id, title)
++&#9;&#9;VALUES ($1::uuid, current_setting(&#x27;gateway.user_id&#x27;)::uuid, $2)`
++&#9;listAll = `SELECT title FROM notes WHERE tenant_id = $1::uuid ORDER BY created_at, id`
++&#9;// listPage is keyset pagination: the position is the id of the last row.
++&#9;listPage = `SELECT id::text, title FROM notes
++&#9;&#9;WHERE tenant_id = $1::uuid
++&#9;&#9;  AND ($2::uuid IS NULL OR (created_at, id) &gt;
++&#9;&#9;       (SELECT n.created_at, n.id FROM notes n WHERE n.tenant_id = $1::uuid AND n.id = $2::uuid))
++&#9;&#9;ORDER BY created_at, id LIMIT $3`
++)
++
++func addNotes(t *testing.T, sc *tenantscope.Scoper, id httpapi.Identity, tid tenant.ID, titles ...string) {
++&#9;t.Helper()
++&#9;err := sc.Run(context.Background(), request(id, tid, access.ActionSessionCreate), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;for _, title := range titles {
++&#9;&#9;&#9;if _, err := s.Exec(ctx, insertNote, title); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;return nil
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func titlesIn(ctx context.Context, s *tenantscope.Scope) ([]string, error) {
++&#9;rows, err := s.Query(ctx, listAll)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;defer rows.Close()
++&#9;var out []string
++&#9;for rows.Next() {
++&#9;&#9;var title string
++&#9;&#9;if err := rows.Scan(&amp;title); err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;&#9;out = append(out, title)
++&#9;}
++&#9;return out, rows.Err()
++}
++
++// page reads one page and returns the next cursor (&quot;&quot; at the end).
++func page(ctx context.Context, s *tenantscope.Scope, token string, limit int) (titles []string, next string, err error) {
++&#9;var after any
++&#9;if token != &quot;&quot; {
++&#9;&#9;last, err := s.DecodeCursor(token)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return nil, &quot;&quot;, err
++&#9;&#9;}
++&#9;&#9;after = last
++&#9;}
++&#9;rows, err := s.Query(ctx, listPage, after, limit)
++&#9;if err != nil {
++&#9;&#9;return nil, &quot;&quot;, err
++&#9;}
++&#9;defer rows.Close()
++&#9;var lastID string
++&#9;for rows.Next() {
++&#9;&#9;var title string
++&#9;&#9;if err := rows.Scan(&amp;lastID, &amp;title); err != nil {
++&#9;&#9;&#9;return nil, &quot;&quot;, err
++&#9;&#9;}
++&#9;&#9;titles = append(titles, title)
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;return nil, &quot;&quot;, err
++&#9;}
++&#9;if len(titles) == limit {
++&#9;&#9;next, err = s.EncodeCursor(lastID)
++&#9;}
++&#9;return titles, next, err
++}
++
++func TestNewRefusesAnIncompleteConfiguration(t *testing.T) {
++&#9;e := newEnv(t, 1)
++&#9;key := make([]byte, 32)
++&#9;valid := tenantscope.Config{DB: e.app, Policy: provision.PolicyBoth, Archive: neverArchived, CursorKey: key}
++
++&#9;tests := map[string]func(*tenantscope.Config){
++&#9;&#9;&quot;no database&quot;:                 func(c *tenantscope.Config) { c.DB = nil },
++&#9;&#9;&quot;no policy&quot;:                   func(c *tenantscope.Config) { c.Policy = &quot;&quot; },
++&#9;&#9;&quot;unknown policy&quot;:              func(c *tenantscope.Config) { c.Policy = &quot;Both&quot; },
++&#9;&#9;&quot;no archive check (issue #8)&quot;: func(c *tenantscope.Config) { c.Archive = nil },
++&#9;&#9;&quot;short cursor key&quot;:            func(c *tenantscope.Config) { c.CursorKey = make([]byte, 31) },
++&#9;}
++&#9;for name, mutate := range tests {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;cfg := valid
++&#9;&#9;&#9;mutate(&amp;cfg)
++&#9;&#9;&#9;if _, err := tenantscope.New(cfg); err == nil {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;New accepted an incomplete configuration&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++&#9;if _, err := tenantscope.New(valid); err != nil {
++&#9;&#9;t.Fatalf(&quot;complete configuration refused: %v&quot;, err)
++&#9;}
++}
++
++func TestTwoTabsOfOneAccountOperateInTwoTenantsWithoutCrossing(t *testing.T) {
++&#9;e := newEnv(t, 4)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;personal, group := e.personal(t, alice), e.group(t, alice)
++&#9;sc := newScoper(t, e, provision.PolicyBoth, neverArchived)
++
++&#9;type tab struct {
++&#9;&#9;tenant tenant.ID
++&#9;&#9;title  string
++&#9;&#9;seen   []string
++&#9;&#9;err    error
++&#9;}
++&#9;tabs := []*tab{{tenant: personal, title: &quot;personal note&quot;}, {tenant: group, title: &quot;group note&quot;}}
++
++&#9;// Both transactions stay open at the same time: each has written and none
++&#9;// has committed when either reads.
++&#9;written, release := make(chan struct{}, len(tabs)), make(chan struct{})
++&#9;var wg sync.WaitGroup
++&#9;for _, tb := range tabs {
++&#9;&#9;wg.Add(1)
++&#9;&#9;go func() {
++&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;var once sync.Once
++&#9;&#9;&#9;signal := func() { once.Do(func() { written &lt;- struct{}{} }) }
++&#9;&#9;&#9;defer signal() // a failing tab must not leave the test waiting
++&#9;&#9;&#9;tb.err = sc.Run(context.Background(), request(ident(&quot;alice&quot;), tb.tenant, access.ActionSessionCreate),
++&#9;&#9;&#9;&#9;func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;&#9;&#9;if _, err := s.Exec(ctx, insertNote, tb.title); err != nil {
++&#9;&#9;&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;&#9;signal()
++&#9;&#9;&#9;&#9;&#9;select {
++&#9;&#9;&#9;&#9;&#9;case &lt;-release:
++&#9;&#9;&#9;&#9;&#9;case &lt;-time.After(10 * time.Second):
++&#9;&#9;&#9;&#9;&#9;&#9;return errors.New(&quot;the other tab never wrote&quot;)
++&#9;&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;&#9;var err error
++&#9;&#9;&#9;&#9;&#9;tb.seen, err = titlesIn(ctx, s)
++&#9;&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;&#9;})
++&#9;&#9;}()
++&#9;}
++&#9;for range tabs {
++&#9;&#9;&lt;-written
++&#9;}
++&#9;close(release)
++&#9;wg.Wait()
++
++&#9;for _, tb := range tabs {
++&#9;&#9;if tb.err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;tab of %s: %v&quot;, tb.tenant, tb.err)
++&#9;&#9;}
++&#9;&#9;if !slices.Equal(tb.seen, []string{tb.title}) {
++&#9;&#9;&#9;t.Errorf(&quot;tab of %s saw %q, want only its own note&quot;, tb.tenant, tb.seen)
++&#9;&#9;}
++&#9;}
++&#9;var stored int
++&#9;if err := e.admin.QueryRow(`SELECT count(*) FROM notes n WHERE n.tenant_id = $1::uuid AND n.title = &#x27;personal note&#x27;
++&#9;&#9;OR n.tenant_id = $2::uuid AND n.title = &#x27;group note&#x27;`, personal.String(), group.String()).Scan(&amp;stored); err != nil || stored != 2 {
++&#9;&#9;t.Fatalf(&quot;each note must be committed in its own tenant: %d, %v&quot;, stored, err)
++&#9;}
++}
++
++func TestReusedConnectionRevealsNothingInAnotherTenant(t *testing.T) {
++&#9;e := newEnv(t, 1) // one connection: every request and the raw queries reuse it
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;ta, tb := e.group(t, alice), e.group(t, bob)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;addNotes(t, sc, ident(&quot;alice&quot;), ta, &quot;alice secret&quot;)
++&#9;addNotes(t, sc, ident(&quot;bob&quot;), tb, &quot;bob note&quot;)
++
++&#9;// The connection that just served tenant A keeps no tenant.
++&#9;var visible int
++&#9;if err := e.app.QueryRow(`SELECT count(*) FROM notes`).Scan(&amp;visible); err != nil || visible != 0 {
++&#9;&#9;t.Fatalf(&quot;a raw query on the reused connection saw %d notes, err=%v&quot;, visible, err)
++&#9;}
++&#9;var leftover sql.NullString
++&#9;if err := e.app.QueryRow(`SELECT current_setting(&#x27;gateway.tenant_id&#x27;, true)`).Scan(&amp;leftover); err != nil || leftover.String != &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;tenant setting survived the request: %q, %v&quot;, leftover.String, err)
++&#9;}
++
++&#9;// A statement that carries the placeholder but forgets its filter still
++&#9;// returns only the tenant of the scope: PostgreSQL enforces the boundary.
++&#9;err := sc.Run(context.Background(), request(ident(&quot;bob&quot;), tb, access.ActionSessionList), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;rows, err := s.Query(ctx, `SELECT title FROM notes WHERE $1::uuid IS NOT NULL`)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;defer rows.Close()
++&#9;&#9;var got []string
++&#9;&#9;for rows.Next() {
++&#9;&#9;&#9;var title string
++&#9;&#9;&#9;if err := rows.Scan(&amp;title); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;got = append(got, title)
++&#9;&#9;}
++&#9;&#9;if !slices.Equal(got, []string{&quot;bob note&quot;}) {
++&#9;&#9;&#9;t.Errorf(&quot;unfiltered statement returned %q&quot;, got)
++&#9;&#9;}
++&#9;&#9;return rows.Err()
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func TestScopeIsUnusableOnceTheRequestEnds(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;tid := e.group(t, alice)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;addNotes(t, sc, ident(&quot;alice&quot;), tid, &quot;kept&quot;)
++
++&#9;var kept *tenantscope.Scope
++&#9;var rows *sql.Rows
++&#9;err := sc.Run(context.Background(), request(ident(&quot;alice&quot;), tid, access.ActionSessionList), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;kept = s
++&#9;&#9;var err error
++&#9;&#9;rows, err = s.Query(ctx, listAll)
++&#9;&#9;return err
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;if rows.Next() {
++&#9;&#9;t.Error(&quot;a cursor opened in the request still yields rows after it&quot;)
++&#9;}
++&#9;ctx := context.Background()
++&#9;if _, err := kept.Query(ctx, listAll); !errors.Is(err, tenantscope.ErrScopeClosed) {
++&#9;&#9;t.Errorf(&quot;Query on a closed scope: %v&quot;, err)
++&#9;}
++&#9;if _, err := kept.Exec(ctx, insertNote, &quot;late&quot;); !errors.Is(err, tenantscope.ErrScopeClosed) {
++&#9;&#9;t.Errorf(&quot;Exec on a closed scope: %v&quot;, err)
++&#9;}
++&#9;if _, err := kept.EncodeCursor(&quot;x&quot;); !errors.Is(err, tenantscope.ErrScopeClosed) {
++&#9;&#9;t.Errorf(&quot;EncodeCursor on a closed scope: %v&quot;, err)
++&#9;}
++}
++
++func TestStatementsAlwaysCarryTheScopeTenant(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;ta, tb := e.group(t, alice), e.group(t, bob)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;addNotes(t, sc, ident(&quot;bob&quot;), tb, &quot;bob note&quot;)
++
++&#9;var bobNote string
++&#9;if err := e.admin.QueryRow(`SELECT id::text FROM notes WHERE tenant_id = $1::uuid`, tb.String()).Scan(&amp;bobNote); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;err := sc.Run(context.Background(), request(ident(&quot;alice&quot;), ta, access.ActionSessionCreate), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;if _, err := s.Query(ctx, `SELECT 1`); !errors.Is(err, tenantscope.ErrNoTenantFilter) {
++&#9;&#9;&#9;t.Errorf(&quot;a statement without $1 must be refused, got %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;var one int
++&#9;&#9;if err := s.QueryRow(ctx, []any{&amp;one}, `SELECT 1`); !errors.Is(err, tenantscope.ErrNoTenantFilter) {
++&#9;&#9;&#9;t.Errorf(&quot;QueryRow without $1 must be refused, got %v&quot;, err)
++&#9;&#9;}
++
++&#9;&#9;// A resource of another tenant cannot be referenced: the composite
++&#9;&#9;// reference (tenant_id, note_id) has no such pair.
++&#9;&#9;_, err := s.Exec(ctx, `INSERT INTO note_items (tenant_id, note_id, body) VALUES ($1::uuid, $2::uuid, &#x27;x&#x27;)`, bobNote)
++&#9;&#9;var pg *pgconn.PgError
++&#9;&#9;if !errors.As(err, &amp;pg) || pg.Code != &quot;23503&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;cross-tenant reference: want foreign key violation, got %v&quot;, err)
++&#9;&#9;}
++&#9;&#9;return errors.New(&quot;rollback after the expected violation&quot;)
++&#9;})
++&#9;if err == nil {
++&#9;&#9;t.Fatal(&quot;the request must report the error it returned&quot;)
++&#9;}
++}
++
++func TestRequestCommitsOnSuccessAndRollsBackOnError(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;tid := e.group(t, alice)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;boom := errors.New(&quot;boom&quot;)
++
++&#9;err := sc.Run(context.Background(), request(ident(&quot;alice&quot;), tid, access.ActionSessionCreate), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;if _, err := s.Exec(ctx, insertNote, &quot;rolled back&quot;); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;return boom
++&#9;})
++&#9;if !errors.Is(err, boom) {
++&#9;&#9;t.Fatalf(&quot;Run must return the callback error, got %v&quot;, err)
++&#9;}
++&#9;addNotes(t, sc, ident(&quot;alice&quot;), tid, &quot;committed&quot;)
++
++&#9;var got []string
++&#9;err = sc.Run(context.Background(), request(ident(&quot;alice&quot;), tid, access.ActionSessionList), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;var err error
++&#9;&#9;got, err = titlesIn(ctx, s)
++&#9;&#9;return err
++&#9;})
++&#9;if err != nil || !slices.Equal(got, []string{&quot;committed&quot;}) {
++&#9;&#9;t.Fatalf(&quot;got %q, %v&quot;, got, err)
++&#9;}
++}
++
++func TestCursorsPageOneTenantAndAreUselessInAnother(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;ta := e.group(t, alice)
++&#9;tb := e.group(t, bob)
++&#9;e.join(t, ta, bob, access.RoleMember)
++&#9;e.join(t, tb, alice, access.RoleMember) // alice also belongs to B
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;// Interleaved inserts: the two tenants share the same time range.
++&#9;addNotes(t, sc, ident(&quot;alice&quot;), ta, &quot;a1&quot;)
++&#9;addNotes(t, sc, ident(&quot;bob&quot;), tb, &quot;b1&quot;)
++&#9;addNotes(t, sc, ident(&quot;alice&quot;), ta, &quot;a2&quot;, &quot;a3&quot;)
++&#9;addNotes(t, sc, ident(&quot;bob&quot;), tb, &quot;b2&quot;, &quot;b3&quot;)
++&#9;addNotes(t, sc, ident(&quot;alice&quot;), ta, &quot;a4&quot;, &quot;a5&quot;)
++
++&#9;var all []string
++&#9;var cursorA string
++&#9;err := sc.Run(context.Background(), request(ident(&quot;alice&quot;), ta, access.ActionSessionList), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;token := &quot;&quot;
++&#9;&#9;for {
++&#9;&#9;&#9;titles, next, err := page(ctx, s, token, 2)
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;all = append(all, titles...)
++&#9;&#9;&#9;if cursorA == &quot;&quot; {
++&#9;&#9;&#9;&#9;cursorA = next
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if next == &quot;&quot; {
++&#9;&#9;&#9;&#9;return nil
++&#9;&#9;&#9;}
++&#9;&#9;&#9;token = next
++&#9;&#9;}
++&#9;})
++&#9;if err != nil || !slices.Equal(all, []string{&quot;a1&quot;, &quot;a2&quot;, &quot;a3&quot;, &quot;a4&quot;, &quot;a5&quot;}) {
++&#9;&#9;t.Fatalf(&quot;paging tenant A: got %q, %v&quot;, all, err)
++&#9;}
++
++&#9;tests := map[string]struct {
++&#9;&#9;id     httpapi.Identity
++&#9;&#9;tenant tenant.ID
++&#9;&#9;token  string
++&#9;}{
++&#9;&#9;&quot;same account, other tenant&quot;:         {ident(&quot;alice&quot;), tb, cursorA},
++&#9;&#9;&quot;other account, same tenant&quot;:         {ident(&quot;bob&quot;), ta, cursorA},
++&#9;&#9;&quot;tampered token&quot;:                     {ident(&quot;alice&quot;), ta, cursorA[:len(cursorA)-2] + &quot;AA&quot;},
++&#9;&#9;&quot;not a token&quot;:                        {ident(&quot;alice&quot;), ta, &quot;!!&quot;},
++&#9;&#9;&quot;empty position is not a first page&quot;: {ident(&quot;alice&quot;), ta, &quot;AAAA&quot;},
++&#9;}
++&#9;for name, tc := range tests {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;err := sc.Run(context.Background(), request(tc.id, tc.tenant, access.ActionSessionList), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;&#9;_, err := s.DecodeCursor(tc.token)
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;})
++&#9;&#9;&#9;if !errors.Is(err, tenantscope.ErrInvalidCursor) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;want ErrInvalidCursor, got %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestCacheIsKeyedByTenantAndAccountAndNeedsAnOpenScope(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;ta, tb := e.group(t, alice), e.group(t, alice)
++&#9;e.join(t, ta, bob, access.RoleMember)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;cache, err := tenantscope.NewCache[[]string](8)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;ctx := context.Background()
++&#9;with := func(id httpapi.Identity, tid tenant.ID, fn func(*tenantscope.Scope)) {
++&#9;&#9;t.Helper()
++&#9;&#9;if err := sc.Run(ctx, request(id, tid, access.ActionSessionList), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;&#9;fn(s)
++&#9;&#9;&#9;return nil
++&#9;&#9;}); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++
++&#9;var kept *tenantscope.Scope
++&#9;with(ident(&quot;alice&quot;), ta, func(s *tenantscope.Scope) { kept = s; cache.Set(s, &quot;list&quot;, []string{&quot;A for alice&quot;}) })
++
++&#9;with(ident(&quot;alice&quot;), tb, func(s *tenantscope.Scope) {
++&#9;&#9;if v, ok := cache.Get(s, &quot;list&quot;); ok {
++&#9;&#9;&#9;t.Errorf(&quot;tenant B read tenant A&#x27;s entry %q&quot;, v)
++&#9;&#9;}
++&#9;&#9;cache.Set(s, &quot;list&quot;, []string{&quot;B for alice&quot;})
++&#9;})
++&#9;with(ident(&quot;bob&quot;), ta, func(s *tenantscope.Scope) {
++&#9;&#9;if v, ok := cache.Get(s, &quot;list&quot;); ok {
++&#9;&#9;&#9;t.Errorf(&quot;bob read alice&#x27;s entry %q&quot;, v)
++&#9;&#9;}
++&#9;})
++&#9;with(ident(&quot;alice&quot;), ta, func(s *tenantscope.Scope) {
++&#9;&#9;if v, ok := cache.Get(s, &quot;list&quot;); !ok || !slices.Equal(v, []string{&quot;A for alice&quot;}) {
++&#9;&#9;&#9;t.Errorf(&quot;alice lost her own entry: %q, %v&quot;, v, ok)
++&#9;&#9;}
++&#9;&#9;cache.Invalidate(s)
++&#9;&#9;if _, ok := cache.Get(s, &quot;list&quot;); ok {
++&#9;&#9;&#9;t.Error(&quot;Invalidate left an entry of the tenant&quot;)
++&#9;&#9;}
++&#9;})
++&#9;with(ident(&quot;alice&quot;), tb, func(s *tenantscope.Scope) {
++&#9;&#9;if _, ok := cache.Get(s, &quot;list&quot;); !ok {
++&#9;&#9;&#9;t.Error(&quot;invalidating tenant A dropped tenant B&#x27;s entry&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;if _, ok := cache.Get(kept, &quot;list&quot;); ok {
++&#9;&#9;t.Error(&quot;a scope kept after its request still reads the cache&quot;)
++&#9;}
++&#9;cache.Set(kept, &quot;late&quot;, []string{&quot;x&quot;})
++&#9;with(ident(&quot;alice&quot;), ta, func(s *tenantscope.Scope) {
++&#9;&#9;if _, ok := cache.Get(s, &quot;late&quot;); ok {
++&#9;&#9;&#9;t.Error(&quot;a closed scope stored an entry&quot;)
++&#9;&#9;}
++&#9;})
++}
++
++func TestCacheIsBounded(t *testing.T) {
++&#9;e := newEnv(t, 1)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;tid := e.group(t, alice)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;cache, err := tenantscope.NewCache[int](2)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := tenantscope.NewCache[int](0); err == nil {
++&#9;&#9;t.Error(&quot;a cache without capacity must be refused&quot;)
++&#9;}
++
++&#9;err = sc.Run(context.Background(), request(ident(&quot;alice&quot;), tid, access.ActionSessionList), func(_ context.Context, s *tenantscope.Scope) error {
++&#9;&#9;cache.Set(s, &quot;1&quot;, 1)
++&#9;&#9;cache.Set(s, &quot;2&quot;, 2)
++&#9;&#9;cache.Set(s, &quot;3&quot;, 3)
++&#9;&#9;if _, ok := cache.Get(s, &quot;1&quot;); ok {
++&#9;&#9;&#9;t.Error(&quot;the oldest entry should have been evicted&quot;)
++&#9;&#9;}
++&#9;&#9;for _, k := range []string{&quot;2&quot;, &quot;3&quot;} {
++&#9;&#9;&#9;if _, ok := cache.Get(s, k); !ok {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;entry %s evicted too early&quot;, k)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;return nil
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func TestMembershipIsReadFromPostgreSQLOnEveryRequest(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;tid := e.group(t, alice)
++&#9;e.join(t, tid, bob, access.RoleMember)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;ctx := context.Background()
++&#9;create := request(ident(&quot;bob&quot;), tid, access.ActionSessionCreate)
++
++&#9;if err := sc.Run(ctx, create, noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;member refused: %v&quot;, err)
++&#9;}
++&#9;if _, err := e.admin.Exec(`UPDATE memberships SET role = &#x27;reader&#x27; WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tid.String(), bob.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;wantRefusal(t, sc.Run(ctx, create, noop), access.ReasonRoleNotPermitted)
++
++&#9;if _, err := e.admin.Exec(`DELETE FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
++&#9;&#9;tid.String(), bob.String()); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;bob&quot;), tid, access.ActionTenantView), noop), access.ReasonNotMember)
++}
++
++func TestAccessDecisionIsReusedAndFailsClosed(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;erin, carol, dave := e.user(t, &quot;erin&quot;), e.user(t, &quot;carol&quot;), e.user(t, &quot;dave&quot;)
++&#9;personalA := e.personal(t, alice)
++&#9;g1, g2 := e.group(t, alice), e.group(t, bob)
++&#9;e.join(t, g1, erin, access.RoleAdmin)
++&#9;e.join(t, g1, carol, access.RoleReader)
++&#9;e.join(t, g1, dave, access.RoleMember)
++&#9;sc := newScoper(t, e, provision.PolicyBoth, neverArchived)
++&#9;ctx := context.Background()
++&#9;missing, _ := tenant.Parse(&quot;11111111-1111-4111-8111-111111111111&quot;)
++
++&#9;tests := []struct {
++&#9;&#9;name string
++&#9;&#9;req  tenantscope.Request
++&#9;&#9;want access.Reason // &quot;&quot; means allowed
++&#9;}{
++&#9;&#9;{&quot;owner reads own personal tenant&quot;, request(ident(&quot;alice&quot;), personalA, access.ActionSessionList), &quot;&quot;},
++&#9;&#9;{&quot;another account in a personal tenant&quot;, request(ident(&quot;bob&quot;), personalA, access.ActionTenantView), access.ReasonNotMember},
++&#9;&#9;{&quot;admin of group 1 in group 2&quot;, request(ident(&quot;erin&quot;), g2, access.ActionTenantView), access.ReasonNotMember},
++&#9;&#9;{&quot;admin of group 1 in a personal tenant&quot;, request(ident(&quot;erin&quot;), personalA, access.ActionTenantView), access.ReasonNotMember},
++&#9;&#9;{&quot;admin acts as admin in its own group&quot;, request(ident(&quot;erin&quot;), g1, access.ActionTenantRename), &quot;&quot;},
++&#9;&#9;{&quot;reader cannot create&quot;, request(ident(&quot;carol&quot;), g1, access.ActionSessionCreate), access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;member can create&quot;, request(ident(&quot;dave&quot;), g1, access.ActionSessionCreate), &quot;&quot;},
++&#9;&#9;{&quot;unknown account&quot;, request(ident(&quot;mallory&quot;), g1, access.ActionTenantView), access.ReasonNotMember},
++&#9;&#9;{&quot;tenant that does not exist&quot;, request(ident(&quot;alice&quot;), missing, access.ActionTenantView), access.ReasonNotMember},
++&#9;&#9;{&quot;blank issuer&quot;, request(httpapi.Identity{Subject: &quot;alice&quot;}, g1, access.ActionTenantView), access.ReasonInvalidActor},
++&#9;&#9;{&quot;zero tenant&quot;, request(ident(&quot;alice&quot;), tenant.ID{}, access.ActionTenantView), access.ReasonTenantMismatch},
++&#9;&#9;{&quot;unknown action&quot;, request(ident(&quot;alice&quot;), g1, &quot;tenant.destroy&quot;), access.ReasonUnknownAction},
++&#9;}
++&#9;for _, tc := range tests {
++&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;called := false
++&#9;&#9;&#9;err := sc.Run(ctx, tc.req, func(context.Context, *tenantscope.Scope) error { called = true; return nil })
++&#9;&#9;&#9;if tc.want == &quot;&quot; {
++&#9;&#9;&#9;&#9;if err != nil || !called {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;want allowed, got %v (called=%v)&quot;, err, called)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;wantRefusal(t, err, tc.want)
++&#9;&#9;&#9;if called {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;the request ran although it was refused&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;t.Run(&quot;kagent unavailable is a service failure, never a fallback&quot;, func(t *testing.T) {
++&#9;&#9;req := request(ident(&quot;dave&quot;), g1, access.ActionSessionCreate)
++&#9;&#9;req.Kagent = access.Kagent{} // zero value: unavailable
++&#9;&#9;err := sc.Run(ctx, req, func(context.Context, *tenantscope.Scope) error {
++&#9;&#9;&#9;t.Fatal(&quot;ran without kagent&quot;)
++&#9;&#9;&#9;return nil
++&#9;&#9;})
++&#9;&#9;if !errors.Is(err, httpapi.ErrUnavailable) {
++&#9;&#9;&#9;t.Fatalf(&quot;want unavailable, got %v&quot;, err)
++&#9;&#9;}
++&#9;})
++}
++
++func TestPolicySelectsWhichTenantKindsAreReachable(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;personal, group := e.personal(t, alice), e.group(t, alice)
++&#9;ctx := context.Background()
++
++&#9;tests := []struct {
++&#9;&#9;policy                      provision.Policy
++&#9;&#9;personalAllowed, grpAllowed bool
++&#9;}{
++&#9;&#9;{provision.PolicyPersonal, true, false},
++&#9;&#9;{provision.PolicyGroups, false, true},
++&#9;&#9;{provision.PolicyBoth, true, true},
++&#9;}
++&#9;for _, tc := range tests {
++&#9;&#9;t.Run(string(tc.policy), func(t *testing.T) {
++&#9;&#9;&#9;sc := newScoper(t, e, tc.policy, neverArchived)
++&#9;&#9;&#9;for _, c := range []struct {
++&#9;&#9;&#9;&#9;name    string
++&#9;&#9;&#9;&#9;tid     tenant.ID
++&#9;&#9;&#9;&#9;allowed bool
++&#9;&#9;&#9;}{{&quot;personal&quot;, personal, tc.personalAllowed}, {&quot;group&quot;, group, tc.grpAllowed}} {
++&#9;&#9;&#9;&#9;err := sc.Run(ctx, request(ident(&quot;alice&quot;), c.tid, access.ActionTenantView), noop)
++&#9;&#9;&#9;&#9;if c.allowed &amp;&amp; err != nil {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;%s tenant refused: %v&quot;, c.name, err)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if !c.allowed {
++&#9;&#9;&#9;&#9;&#9;wantRefusal(t, err, tenantscope.ReasonPolicyExcluded)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;var kept int
++&#9;if err := e.admin.QueryRow(`SELECT count(*) FROM tenants`).Scan(&amp;kept); err != nil || kept != 2 {
++&#9;&#9;t.Fatalf(&quot;a policy must never delete data: %d tenants, %v&quot;, kept, err)
++&#9;}
++}
++
++func TestArchiveCheckIsMandatoryAndFailsClosed(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice := e.user(t, &quot;alice&quot;)
++&#9;e.user(t, &quot;bob&quot;) // an account with no membership anywhere
++&#9;personal, group := e.personal(t, alice), e.group(t, alice)
++&#9;ctx := context.Background()
++
++&#9;var calls []tenant.ID
++&#9;archived := map[tenant.ID]bool{}
++&#9;var failure error
++&#9;check := func(ctx context.Context, q tenantscope.Querier, tid tenant.ID) (bool, error) {
++&#9;&#9;calls = append(calls, tid)
++&#9;&#9;var one int
++&#9;&#9;if err := q.QueryRowContext(ctx, `SELECT 1`).Scan(&amp;one); err != nil { // the transaction is usable
++&#9;&#9;&#9;return false, err
++&#9;&#9;}
++&#9;&#9;return archived[tid], failure
++&#9;}
++&#9;sc := newScoper(t, e, provision.PolicyBoth, check)
++
++&#9;if err := sc.Run(ctx, request(ident(&quot;alice&quot;), group, access.ActionTenantRename), noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;active group: %v&quot;, err)
++&#9;}
++
++&#9;archived[group] = true
++&#9;if err := sc.Run(ctx, request(ident(&quot;alice&quot;), group, access.ActionTenantView), noop); err != nil {
++&#9;&#9;t.Fatalf(&quot;an archived group stays viewable: %v&quot;, err)
++&#9;}
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;alice&quot;), group, access.ActionSessionCreate), noop), access.ReasonTenantArchived)
++
++&#9;failure = errors.New(&quot;archive source down&quot;)
++&#9;called := false
++&#9;err := sc.Run(ctx, request(ident(&quot;alice&quot;), group, access.ActionTenantView), func(context.Context, *tenantscope.Scope) error {
++&#9;&#9;called = true
++&#9;&#9;return nil
++&#9;})
++&#9;if !errors.Is(err, httpapi.ErrUnavailable) || called {
++&#9;&#9;t.Fatalf(&quot;a failing archive check must refuse with unavailable, got %v (called=%v)&quot;, err, called)
++&#9;}
++&#9;if !errors.Is(err, failure) {
++&#9;&#9;t.Error(&quot;the cause must stay reachable for the operator&quot;)
++&#9;}
++&#9;if msg := err.Error(); msg != httpapi.ErrUnavailable.Error() {
++&#9;&#9;t.Errorf(&quot;the error text must not carry the cause, got %q&quot;, msg)
++&#9;}
++
++&#9;calls = nil
++&#9;if err := sc.Run(ctx, request(ident(&quot;alice&quot;), personal, access.ActionTenantView), noop); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;wantRefusal(t, sc.Run(ctx, request(ident(&quot;bob&quot;), group, access.ActionTenantView), noop), access.ReasonNotMember)
++&#9;if len(calls) != 0 {
++&#9;&#9;t.Errorf(&quot;the archive source must not be asked for personal tenants or non members, asked for %v&quot;, calls)
++&#9;}
++}
++
++func TestAuthorizeAnswersTheHTTPAuthorizerContract(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;alice, bob := e.user(t, &quot;alice&quot;), e.user(t, &quot;bob&quot;)
++&#9;ta, tb := e.group(t, alice), e.group(t, bob)
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;ctx := context.Background()
++
++&#9;if err := sc.Authorize(ctx, ident(&quot;alice&quot;), ta); err != nil {
++&#9;&#9;t.Fatalf(&quot;member refused: %v&quot;, err)
++&#9;}
++&#9;if err := sc.Authorize(ctx, ident(&quot;alice&quot;), tb); !errors.Is(err, httpapi.ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;non member: want forbidden, got %v&quot;, err)
++&#9;}
++&#9;e.app.Close() // the database is gone: no answer is not an allowance
++&#9;if err := sc.Authorize(ctx, ident(&quot;alice&quot;), ta); !errors.Is(err, httpapi.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;database down: want unavailable, got %v&quot;, err)
++&#9;}
++}</pre></details></section>
+</main>
