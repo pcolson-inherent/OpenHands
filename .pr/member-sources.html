@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Membership sources</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Membership sources</b><a href="#f0">api/openapi.json · +39 −1</a><a href="#f1">gateway/groupsync_test.go · +23 −2</a><a href="#f2">gateway/managed.go · +3 −2</a><a href="#f3">memberships/README.md · +82 −4</a><a href="#f4">memberships/doc.go · +9 −0</a><a href="#f5">memberships/errors.go · +6 −0</a><a href="#f6">memberships/handler.go · +45 −2</a><a href="#f7">memberships/handler_test.go · +1 −1</a><a href="#f8">memberships/harness_test.go · +49 −0</a><a href="#f9">memberships/journal.go · +7 −1</a><a href="#f10">memberships/journal_audit_test.go · +47 −0</a><a href="#f11">memberships/list.go · +204 −0</a><a href="#f12">memberships/list_test.go · +534 −0</a><a href="#f13">memberships/postgres.go · +18 −0</a><a href="#f14">memberships/service.go · +44 −24</a><a href="#f15">memberships/sync.go · +190 −0</a><a href="#f16">memberships/sync_test.go · +394 −0</a></nav><main><h1>Who can change a role?</h1><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/list.go#L108">group list</a> reads effective roles and their sources together. Owners and admins can see which grants remain after a manual removal.</p><svg viewBox="0 0 760 170" role="img" aria-label="Removing a manual member role preserves a synchronized reader role until expiry."><g fill="#28567a"><rect width="210" height="55" x="5" y="12"/><rect width="210" height="55" x="5" y="96"/><rect width="210" height="55" x="270" y="54"/><rect width="210" height="55" x="540" y="54" fill="#14694c"/></g><path d="M215 39 L270 81 L215 123 M480 81 H540" stroke="currentColor" fill="none" stroke-width="2"/><g text-anchor="middle" fill="white" font-size="16"><text x="110" y="45">Manual member</text><text x="110" y="130">OIDC reader</text><text x="375" y="87">Remove manual role</text><text x="645" y="87">Reader until expiry</text></g></svg><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/sync.go#L136">write guard</a> rejects transfer to an active synchronized account. The same account can become eligible again after grant expiry if its manual role qualifies.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +39 −1</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
-index caba7a5..a9e680b 100644
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Membership sources</b><a href="#f0">api/openapi.json · +40 −1</a><a href="#f1">gateway/groupsync_test.go · +23 −2</a><a href="#f2">gateway/managed.go · +3 −2</a><a href="#f3">memberships/README.md · +87 −4</a><a href="#f4">memberships/doc.go · +9 −0</a><a href="#f5">memberships/errors.go · +6 −0</a><a href="#f6">memberships/handler.go · +45 −2</a><a href="#f7">memberships/handler_test.go · +1 −1</a><a href="#f8">memberships/harness_test.go · +49 −0</a><a href="#f9">memberships/journal.go · +7 −1</a><a href="#f10">memberships/journal_audit_test.go · +47 −0</a><a href="#f11">memberships/list.go · +204 −0</a><a href="#f12">memberships/list_test.go · +534 −0</a><a href="#f13">memberships/postgres.go · +18 −0</a><a href="#f14">memberships/service.go · +44 −24</a><a href="#f15">memberships/sync.go · +174 −0</a><a href="#f16">memberships/sync_test.go · +429 −0</a></nav><main><h1>Who can change a role?</h1><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/list.go#L108">group list</a> reads effective roles and their sources together. Owners and admins can see which grants remain after a manual removal.</p><svg viewBox="0 0 760 170" role="img" aria-label="Removing a manual member role preserves a synchronized reader role until expiry."><g fill="#28567a"><rect width="210" height="55" x="5" y="12"/><rect width="210" height="55" x="5" y="96"/><rect width="210" height="55" x="270" y="54"/><rect width="210" height="55" x="540" y="54" fill="#14694c"/></g><path d="M215 39 L270 81 L215 123 M480 81 H540" stroke="currentColor" fill="none" stroke-width="2"/><g text-anchor="middle" fill="white" font-size="16"><text x="110" y="45">Manual member</text><text x="110" y="130">OIDC reader</text><text x="375" y="87">Remove manual role</text><text x="645" y="87">Reader until expiry</text></g></svg><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/sync.go#L136">write guard</a> rejects transfer to an active synchronized account. The same account can become eligible again after grant expiry if its manual role qualifies.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +40 −1</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+index caba7a5..5fb5960 100644
 --- a/gateway/api/openapi.json
 +++ b/gateway/api/openapi.json
 @@ -53,6 +53,22 @@
@@ -26,7 +26,7 @@ index caba7a5..a9e680b 100644
        &quot;post&quot;: {
          &quot;operationId&quot;: &quot;addGroupMember&quot;,
          &quot;security&quot;: [{&quot;webSession&quot;: []}],
-@@ -283,7 +299,29 @@
+@@ -283,7 +299,30 @@
        },
        &quot;Member&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;user_id&quot;, &quot;role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;role&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;]}}, &quot;additionalProperties&quot;: false},
        &quot;OwnershipChange&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;owner_user_id&quot;, &quot;former_owner_role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;owner_user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;former_owner_role&quot;: {&quot;const&quot;: &quot;admin&quot;}}, &quot;additionalProperties&quot;: false},
@@ -34,6 +34,7 @@ index caba7a5..a9e680b 100644
 +      &quot;MembershipProblem&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;title&quot;, &quot;status&quot;, &quot;code&quot;], &quot;properties&quot;: {&quot;title&quot;: {&quot;type&quot;: &quot;string&quot;}, &quot;status&quot;: {&quot;type&quot;: &quot;integer&quot;}, &quot;code&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;invalid_user&quot;, &quot;invalid_role&quot;, &quot;invalid_body&quot;, &quot;payload_too_large&quot;, &quot;unsupported_media_type&quot;, &quot;forbidden&quot;, &quot;not_found&quot;, &quot;owner_must_transfer&quot;, &quot;synced_membership&quot;, &quot;conflict&quot;, &quot;unavailable&quot;, &quot;origin_not_allowed&quot;, &quot;invalid_csrf_token&quot;]}, &quot;request_id&quot;: {&quot;type&quot;: &quot;string&quot;}}},
 +      &quot;GroupMembers&quot;: {
 +        &quot;type&quot;: &quot;object&quot;,
++        &quot;additionalProperties&quot;: false,
 +        &quot;required&quot;: [&quot;tenant_id&quot;, &quot;members&quot;],
 +        &quot;properties&quot;: {
 +          &quot;tenant_id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
@@ -57,7 +58,7 @@ index caba7a5..a9e680b 100644
        &quot;AuditPage&quot;: {
          &quot;type&quot;: &quot;object&quot;,
          &quot;required&quot;: [&quot;tenant_id&quot;, &quot;retention_days&quot;, &quot;events&quot;],</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/cmd/gateway/groupsync_test.go#L9">gateway/cmd/gateway/groupsync_test.go:9</a><details><summary>Source changes · +23 −2</summary><pre>diff --git a/gateway/cmd/gateway/groupsync_test.go b/gateway/cmd/gateway/groupsync_test.go
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/cmd/gateway/groupsync_test.go#L9">gateway/cmd/gateway/groupsync_test.go:9</a><details><summary>Source changes · +23 −2</summary><pre>diff --git a/gateway/cmd/gateway/groupsync_test.go b/gateway/cmd/gateway/groupsync_test.go
 index 59fe7aa..d46be35 100644
 --- a/gateway/cmd/gateway/groupsync_test.go
 +++ b/gateway/cmd/gateway/groupsync_test.go
@@ -119,7 +120,7 @@ index 59fe7aa..d46be35 100644
  &#9;if db.count(t, &quot;SELECT count(*) FROM synced_memberships&quot;) != 0 || db.count(t, &quot;SELECT count(*) FROM memberships WHERE tenant_id=$1 AND role=&#x27;reader&#x27;&quot;, team) != 1 {
  &#9;&#9;t.Fatal(&quot;renewal must revoke only synced grants&quot;)
  &#9;}</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/cmd/gateway/managed.go#L82">gateway/cmd/gateway/managed.go:82</a><details><summary>Source changes · +3 −2</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/cmd/gateway/managed.go#L82">gateway/cmd/gateway/managed.go:82</a><details><summary>Source changes · +3 −2</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
 index db8247f..6adc06a 100644
 --- a/gateway/cmd/gateway/managed.go
 +++ b/gateway/cmd/gateway/managed.go
@@ -135,8 +136,8 @@ index db8247f..6adc06a 100644
  &#9;})
  &#9;if err != nil {
  &#9;&#9;return nil, fmt.Errorf(&quot;membership handler: %w&quot;, err)</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/README.md#L1">gateway/internal/memberships/README.md:1</a><details><summary>Source changes · +82 −4</summary><pre>diff --git a/gateway/internal/memberships/README.md b/gateway/internal/memberships/README.md
-index 3d568d7..ce039f9 100644
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/README.md#L1">gateway/internal/memberships/README.md:1</a><details><summary>Source changes · +87 −4</summary><pre>diff --git a/gateway/internal/memberships/README.md b/gateway/internal/memberships/README.md
+index 3d568d7..2798e5d 100644
 --- a/gateway/internal/memberships/README.md
 +++ b/gateway/internal/memberships/README.md
 @@ -103,6 +103,7 @@ enregistre le handler sur chaque motif de `Patterns()` et l&#x27;enveloppe du
@@ -147,7 +148,7 @@ index 3d568d7..ce039f9 100644
  | `POST /v1/tenants/{tenant_id}/members` `{&quot;user_id&quot;,&quot;role&quot;}` | 201 |
  | `PATCH /v1/tenants/{tenant_id}/members/{user_id}` `{&quot;role&quot;}` | 200 |
  | `DELETE /v1/tenants/{tenant_id}/members/{user_id}` | 204 |
-@@ -113,9 +114,80 @@ Ordre : authentification (401, 503), syntaxe du chemin (400), corps (400, 413,
+@@ -113,9 +114,82 @@ Ordre : authentification (401, 503), syntaxe du chemin (400), corps (400, 413,
  415), puis le service : 403 pour tout refus de `Decide` (même corps pour un
  tenant absent et un tenant dont l&#x27;appelant n&#x27;est pas membre, la raison reste
  dans les journaux), 404 compte à ajouter inconnu (pour un gestionnaire
@@ -196,6 +197,8 @@ index 3d568d7..ce039f9 100644
 +  refus de protection (`ErrSyncedMembership`) n&#x27;est pas un refus d&#x27;accès : comme
 +  `ErrLastOwner` ou un conflit, il n&#x27;est pas tracé.
 +
++La lecture du rôle synchronisé et celle du rôle effectif partagent le même horodatage PostgreSQL. Une expiration entre deux allers-retours ne provoque donc pas de désaccord artificiel.
++
 +## Liste des membres
 +
 +`Service.List(ctx, actor, tenant)` et `GET /v1/tenants/{tenant_id}/members`.
@@ -229,7 +232,17 @@ index 3d568d7..ce039f9 100644
  ## Journal d&#x27;audit (#27), activation explicite
 
  En mode `groups` ou `both`, la gateway exige la migration `0027_audit` et active
-@@ -207,6 +279,11 @@ MEMBERSHIPS_PG_REQUIRED=1 go test -race -count=1 ./internal/memberships/
+@@ -157,6 +231,9 @@ memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
+   pas tracés : un tenant inexistant (pas de journal où écrire), la politique
+   `personal` (fermée avant toute lecture), un compte à ajouter introuvable, un
+   conflit ou une panne : ce ne sont pas des refus d&#x27;accès.
++- Le conflit HTTP 409 `synced_membership` survient après autorisation de
++  l’opération par `Decide`. Comme les autres conflits sans modification,
++  il ne produit aucune entrée. Les refus 403 de la liste sont tracés.
+ - `Config.Journal` non nul : le constructeur appelle `Journal.Ready` et échoue si
+   `audit_events` est absente ou si le rôle de la gateway n&#x27;a pas `INSERT`
+   (`INSERT` et `SELECT` suffisent, voir `audit/README.md`). Le montage ne démarre
+@@ -207,6 +284,11 @@ MEMBERSHIPS_PG_REQUIRED=1 go test -race -count=1 ./internal/memberships/
    opération d&#x27;adhésion en cours (déterministe).
  - `policy_test.go` : `personal` fermé sans accès base, `groups` et `both`,
    tenant personnel préservé, tenant personnel hérité inaccessible.
@@ -241,7 +254,7 @@ index 3d568d7..ce039f9 100644
  - `session_test.go` : résolution `(issuer, subject)` exacte, échecs fermés.
  - `postgres_test.go` : constructeur, parcours complet par l&#x27;identité de session
    sur un vrai groupe, politique `personal`, groupe archivé, `Patterns()`.
-@@ -226,11 +303,12 @@ indirectes. Seuls les tests importent le driver, `groups/pgstore` et
+@@ -226,11 +308,12 @@ indirectes. Seuls les tests importent le driver, `groups/pgstore` et
 
  ## Limites
 
@@ -257,7 +270,7 @@ index 3d568d7..ce039f9 100644
  - Journal : pas de limitation de débit des refus (un compte peut remplir le
    journal d&#x27;un tenant dont il connaît l&#x27;identifiant, voir `audit/README.md`) ;
    un refus dont le tenant n&#x27;existe pas n&#x27;est pas tracé ; la rétrogradation de</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/doc.go#L1">gateway/internal/memberships/doc.go:1</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/internal/memberships/doc.go b/gateway/internal/memberships/doc.go
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/doc.go#L1">gateway/internal/memberships/doc.go:1</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/internal/memberships/doc.go b/gateway/internal/memberships/doc.go
 index 30cc039..7ccb8f1 100644
 --- a/gateway/internal/memberships/doc.go
 +++ b/gateway/internal/memberships/doc.go
@@ -277,7 +290,7 @@ index 30cc039..7ccb8f1 100644
  // These routes are local to the managed gateway and never call kagent.
  // Journal (optional, issue #27): WithJournal or Config.Journal traces each
  // allowed mutation through its own transaction (no change without its trace)</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/errors.go#L50">gateway/internal/memberships/errors.go:50</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/gateway/internal/memberships/errors.go b/gateway/internal/memberships/errors.go
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/errors.go#L50">gateway/internal/memberships/errors.go:50</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/gateway/internal/memberships/errors.go b/gateway/internal/memberships/errors.go
 index 077285f..b88894f 100644
 --- a/gateway/internal/memberships/errors.go
 +++ b/gateway/internal/memberships/errors.go
@@ -294,7 +307,7 @@ index 077285f..b88894f 100644
  &#9;// ErrConflict reports a change that lost a race against another writer or
  &#9;// broke a database invariant. Nothing was written.
  &#9;ErrConflict = errors.New(&quot;memberships: conflict&quot;)</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/handler.go#L52">gateway/internal/memberships/handler.go:52</a><details><summary>Source changes · +45 −2</summary><pre>diff --git a/gateway/internal/memberships/handler.go b/gateway/internal/memberships/handler.go
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/handler.go#L52">gateway/internal/memberships/handler.go:52</a><details><summary>Source changes · +45 −2</summary><pre>diff --git a/gateway/internal/memberships/handler.go b/gateway/internal/memberships/handler.go
 index 71e11f0..bf59860 100644
 --- a/gateway/internal/memberships/handler.go
 +++ b/gateway/internal/memberships/handler.go
@@ -387,7 +400,7 @@ index 71e11f0..bf59860 100644
  &#9;&quot;conflict&quot;:               &quot;The membership changed concurrently or would break a group invariant&quot;,
  &#9;&quot;unavailable&quot;:            &quot;Service unavailable&quot;,
  }</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/handler_test.go#L18">gateway/internal/memberships/handler_test.go:18</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/internal/memberships/handler_test.go b/gateway/internal/memberships/handler_test.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/handler_test.go#L18">gateway/internal/memberships/handler_test.go:18</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/internal/memberships/handler_test.go b/gateway/internal/memberships/handler_test.go
 index 8f8fc05..d6c799b 100644
 --- a/gateway/internal/memberships/handler_test.go
 +++ b/gateway/internal/memberships/handler_test.go
@@ -400,7 +413,7 @@ index 8f8fc05..d6c799b 100644
  &#9;&#9;{&quot;unknown route&quot;, &quot;GET&quot;, &quot;/v1/tenants/&quot; + g.String() + &quot;/nothing&quot;, &quot;&quot;, nil, 404, &quot;not_found&quot;},
  &#9;}
  &#9;for _, c := range cases {</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/harness_test.go#L56">gateway/internal/memberships/harness_test.go:56</a><details><summary>Source changes · +49 −0</summary><pre>diff --git a/gateway/internal/memberships/harness_test.go b/gateway/internal/memberships/harness_test.go
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/harness_test.go#L56">gateway/internal/memberships/harness_test.go:56</a><details><summary>Source changes · +49 −0</summary><pre>diff --git a/gateway/internal/memberships/harness_test.go b/gateway/internal/memberships/harness_test.go
 index 88961d2..78e71ff 100644
 --- a/gateway/internal/memberships/harness_test.go
 +++ b/gateway/internal/memberships/harness_test.go
@@ -471,7 +484,7 @@ index 88961d2..78e71ff 100644
 +&#9;}
 +&#9;return access.Role(r)
 +}</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/journal.go#L76">gateway/internal/memberships/journal.go:76</a><details><summary>Source changes · +7 −1</summary><pre>diff --git a/gateway/internal/memberships/journal.go b/gateway/internal/memberships/journal.go
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/journal.go#L76">gateway/internal/memberships/journal.go:76</a><details><summary>Source changes · +7 −1</summary><pre>diff --git a/gateway/internal/memberships/journal.go b/gateway/internal/memberships/journal.go
 index 1927ee4..26be417 100644
 --- a/gateway/internal/memberships/journal.go
 +++ b/gateway/internal/memberships/journal.go
@@ -490,7 +503,7 @@ index 1927ee4..26be417 100644
  &#9;}
  &#9;switch o.action {
  &#9;case access.ActionMembershipAdd, access.ActionMembershipChangeRole:</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/journal_audit_test.go#L29">gateway/internal/memberships/journal_audit_test.go:29</a><details><summary>Source changes · +47 −0</summary><pre>diff --git a/gateway/internal/memberships/journal_audit_test.go b/gateway/internal/memberships/journal_audit_test.go
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/journal_audit_test.go#L29">gateway/internal/memberships/journal_audit_test.go:29</a><details><summary>Source changes · +47 −0</summary><pre>diff --git a/gateway/internal/memberships/journal_audit_test.go b/gateway/internal/memberships/journal_audit_test.go
 index 8573e95..3575787 100644
 --- a/gateway/internal/memberships/journal_audit_test.go
 +++ b/gateway/internal/memberships/journal_audit_test.go
@@ -545,7 +558,7 @@ index 8573e95..3575787 100644
 +&#9;&#9;t.Fatalf(&quot;list refusal event = %+v&quot;, e)
 +&#9;}
 +}</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/list.go#L44">gateway/internal/memberships/list.go:44</a><details><summary>Source changes · +204 −0</summary><pre>diff --git a/gateway/internal/memberships/list.go b/gateway/internal/memberships/list.go
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/list.go#L44">gateway/internal/memberships/list.go:44</a><details><summary>Source changes · +204 −0</summary><pre>diff --git a/gateway/internal/memberships/list.go b/gateway/internal/memberships/list.go
 new file mode 100644
 index 0000000..033e19d
 --- /dev/null
@@ -755,7 +768,7 @@ index 0000000..033e19d
 +&#9;}
 +&#9;return out, nil
 +}</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/list_test.go#L19">gateway/internal/memberships/list_test.go:19</a><details><summary>Source changes · +534 −0</summary><pre>diff --git a/gateway/internal/memberships/list_test.go b/gateway/internal/memberships/list_test.go
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/list_test.go#L19">gateway/internal/memberships/list_test.go:19</a><details><summary>Source changes · +534 −0</summary><pre>diff --git a/gateway/internal/memberships/list_test.go b/gateway/internal/memberships/list_test.go
 new file mode 100644
 index 0000000..98d9b5f
 --- /dev/null
@@ -1295,7 +1308,7 @@ index 0000000..98d9b5f
 +&#9;&#9;t.Fatalf(&quot;a member cannot list: %d %s&quot;, res.status, res.body)
 +&#9;}
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/postgres.go#L64">gateway/internal/memberships/postgres.go:64</a><details><summary>Source changes · +18 −0</summary><pre>diff --git a/gateway/internal/memberships/postgres.go b/gateway/internal/memberships/postgres.go
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/postgres.go#L64">gateway/internal/memberships/postgres.go:64</a><details><summary>Source changes · +18 −0</summary><pre>diff --git a/gateway/internal/memberships/postgres.go b/gateway/internal/memberships/postgres.go
 index 3716da8..95bb952 100644
 --- a/gateway/internal/memberships/postgres.go
 +++ b/gateway/internal/memberships/postgres.go
@@ -1331,7 +1344,7 @@ index 3716da8..95bb952 100644
  &#9;svc, err := NewService(cfg.DB, PostgresArchiveGuard(), cfg.Policy, opts...)
  &#9;if err != nil {
  &#9;&#9;return nil, err</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/service.go#L71">gateway/internal/memberships/service.go:71</a><details><summary>Source changes · +44 −24</summary><pre>diff --git a/gateway/internal/memberships/service.go b/gateway/internal/memberships/service.go
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/service.go#L71">gateway/internal/memberships/service.go:71</a><details><summary>Source changes · +44 −24</summary><pre>diff --git a/gateway/internal/memberships/service.go b/gateway/internal/memberships/service.go
 index c3de34e..05bda5a 100644
 --- a/gateway/internal/memberships/service.go
 +++ b/gateway/internal/memberships/service.go
@@ -1488,12 +1501,12 @@ index c3de34e..05bda5a 100644
  &#9;&#9;if errors.Is(err, known) {
  &#9;&#9;&#9;return err
  &#9;&#9;}</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/sync.go#L44">gateway/internal/memberships/sync.go:44</a><details><summary>Source changes · +190 −0</summary><pre>diff --git a/gateway/internal/memberships/sync.go b/gateway/internal/memberships/sync.go
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/sync.go#L44">gateway/internal/memberships/sync.go:44</a><details><summary>Source changes · +174 −0</summary><pre>diff --git a/gateway/internal/memberships/sync.go b/gateway/internal/memberships/sync.go
 new file mode 100644
-index 0000000..56ffb9d
+index 0000000..293020f
 --- /dev/null
 +++ b/gateway/internal/memberships/sync.go
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,174 @@
 +package memberships
 +
 +import (
@@ -1587,43 +1600,27 @@ index 0000000..56ffb9d
 +&#9;&#9;return st, nil
 +&#9;}
 +
-+&#9;if st.synced, err = activeSyncedRole(ctx, tx, t, u); err != nil {
++&#9;// Use a single statement_timestamp() for the grant and the view.
++&#9;// The tenant lock (or the list snapshot) already protects the manual row.
++&#9;var synced, effective sql.NullString
++&#9;err = tx.QueryRowContext(ctx, `
++SELECT (SELECT role FROM synced_memberships
++         WHERE tenant_id = $1::uuid AND user_id = $2::uuid
++           AND role IN (&#x27;admin&#x27;,&#x27;member&#x27;,&#x27;reader&#x27;) AND expires_at &gt; statement_timestamp()),
++       (SELECT role FROM effective_memberships
++         WHERE tenant_id = $1::uuid AND user_id = $2::uuid)`,
++&#9;&#9;t.String(), u.String()).Scan(&amp;synced, &amp;effective)
++&#9;if err != nil {
 +&#9;&#9;return standing{}, err
 +&#9;}
-+&#9;var eff sql.NullString
-+&#9;err = tx.QueryRowContext(ctx,
-+&#9;&#9;`SELECT role FROM effective_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
-+&#9;&#9;t.String(), u.String()).Scan(&amp;eff)
-+&#9;switch {
-+&#9;case errors.Is(err, sql.ErrNoRows):
-+&#9;case err != nil:
-+&#9;&#9;return standing{}, err
-+&#9;default:
-+&#9;&#9;st.effective = access.Role(eff.String)
-+&#9;}
++&#9;st.synced = access.Role(synced.String)
++&#9;st.effective = access.Role(effective.String)
 +&#9;// The view must agree with the rows it is built from. A disagreement (a
 +&#9;// changed view, a stray role) fails closed rather than deciding on it.
 +&#9;if want := stronger(st.manual, st.synced); st.effective != want {
 +&#9;&#9;return standing{}, errors.New(&quot;memberships: effective_memberships disagrees with the membership rows&quot;)
 +&#9;}
 +&#9;return st, nil
-+}
-+
-+// activeSyncedRole returns the active synchronized role of u in t, or &quot;&quot;.
-+func activeSyncedRole(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID) (access.Role, error) {
-+&#9;var role string
-+&#9;err := tx.QueryRowContext(ctx,
-+&#9;&#9;`SELECT role FROM synced_memberships
-+&#9;&#9;  WHERE tenant_id = $1::uuid AND user_id = $2::uuid
-+&#9;&#9;    AND role IN (&#x27;admin&#x27;, &#x27;member&#x27;, &#x27;reader&#x27;) AND expires_at &gt; statement_timestamp()`,
-+&#9;&#9;t.String(), u.String()).Scan(&amp;role)
-+&#9;switch {
-+&#9;case errors.Is(err, sql.ErrNoRows):
-+&#9;&#9;return &quot;&quot;, nil
-+&#9;case err != nil:
-+&#9;&#9;return &quot;&quot;, err
-+&#9;}
-+&#9;return access.Role(role), nil
 +}
 +
 +// guardSynced runs after access.Decide allowed the operation and before it
@@ -1684,12 +1681,12 @@ index 0000000..56ffb9d
 +&#9;}
 +&#9;return nil
 +}</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c4f0f11539f614ffcdc05909eaeec7eabd353188/gateway/internal/memberships/sync_test.go#L19">gateway/internal/memberships/sync_test.go:19</a><details><summary>Source changes · +394 −0</summary><pre>diff --git a/gateway/internal/memberships/sync_test.go b/gateway/internal/memberships/sync_test.go
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/cb366fa8a047d8a2f139938894f3842af2051ec6/gateway/internal/memberships/sync_test.go#L19">gateway/internal/memberships/sync_test.go:19</a><details><summary>Source changes · +429 −0</summary><pre>diff --git a/gateway/internal/memberships/sync_test.go b/gateway/internal/memberships/sync_test.go
 new file mode 100644
-index 0000000..3de9696
+index 0000000..fd3edc4
 --- /dev/null
 +++ b/gateway/internal/memberships/sync_test.go
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,429 @@
 +package memberships
 +
 +import (
@@ -2082,6 +2079,41 @@ index 0000000..3de9696
 +&#9;cand, _ := f.user()
 +&#9;if _, err := svc.Add(context.Background(), owner, g, cand, access.RoleReader); reasonOf(t, err) != ReasonGroupsDisabled {
 +&#9;&#9;t.Fatalf(&quot;the personal policy stays closed: %v&quot;, err)
++&#9;}
++}
++
++// Both reads must evaluate expiry at one instant, including when a grant
++// expires between two round trips. Capture the database clock used by
++// each side of the decision without timing sleeps or racing the server.
++func TestStandingUsesOneExpiryInstant(t *testing.T) {
++&#9;svc, f := newSyncService(t)
++&#9;owner, _ := f.user()
++&#9;u, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, u, access.RoleReader)
++&#9;f.synced(g, u, access.RoleAdmin, live)
++&#9;tx, err := f.db.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;_, err = tx.Exec(`
++CREATE TEMP VIEW synced_memberships AS
++SELECT tenant_id, user_id, role, expires_at FROM public.synced_memberships
++WHERE set_config(&#x27;test.synced_at&#x27;,statement_timestamp()::text,true) IS NOT NULL;
++CREATE TEMP VIEW effective_memberships AS
++SELECT tenant_id, user_id, role FROM public.effective_memberships
++WHERE set_config(&#x27;test.effective_at&#x27;,statement_timestamp()::text,true) IS NOT NULL;`)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;st, err := svc.loadStanding(context.Background(), tx, g, u, true)
++&#9;if err != nil || st.effective != access.RoleAdmin {
++&#9;&#9;t.Fatalf(&quot;standing %v: %v&quot;, st, err)
++&#9;}
++&#9;var same bool
++&#9;if err := tx.QueryRow(`SELECT current_setting(&#x27;test.synced_at&#x27;) = current_setting(&#x27;test.effective_at&#x27;)`).Scan(&amp;same); err != nil || !same {
++&#9;&#9;t.Fatalf(&quot;grant and effective role used different expiry instants: %v&quot;, err)
 +&#9;}
 +}</pre></details></section>
 </main>
