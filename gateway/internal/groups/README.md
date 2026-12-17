@@ -80,7 +80,7 @@ upstream error text:
 | `400` | `invalid_tenant` | path is not a canonical lowercase UUID (nil UUID rejected) |
 | `400` | `invalid_name` | invalid group name |
 | `400` | `invalid_request` | wrong content type, malformed/oversized/unknown-field JSON |
-| `401` | `unauthenticated` | no verified identity, or authenticator returned `ErrUnauthenticated` |
+| `401` | `unauthenticated` | no verified identity, or authenticator returned `ErrUnauthenticated`; carries `WWW-Authenticate: Session realm="canvas"` |
 | `403` | `forbidden` | creation policy denied, or member without the required role (admin cannot archive) |
 | `404` | `not_found` | unknown group, non-member, personal tenant, unknown route |
 | `405` | `method_not_allowed` | wrong method, with `Allow` header |
