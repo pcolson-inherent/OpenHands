@@ -67,8 +67,8 @@ business route answers 503.
 ## OIDC login
 
 The handlers in [internal/oidc](internal/oidc/doc.go) implement Authorization
-Code with PKCE. The executable keeps login disabled until a session creator
-is available (#6). Configure the exact Keycloak realm issuer, client ID and
+Code with PKCE. The executable keeps login disabled until managed startup
+supplies the database, secret key and browser origin. Configure the exact Keycloak realm issuer, client ID and
 public HTTPS callback URL. The default login transaction store supports one
 replica only. Use a shared atomic transaction store before scaling out.
 
@@ -96,3 +96,29 @@ Go 1.26 or later is required. The OIDC package uses go-oidc and oauth2.
 every response documented in `openapi.json` is produced, that nothing
 undocumented is returned, and that the `Problem.code` enum matches the codes
 emitted (401, 403, 503 and 400 included).
+
+## Revocable web sessions
+
+Migration 0003 adds shared sessions and single-use OIDC transactions.
+Migration 0002 is reserved for group metadata. Configure both stores with
+positive capacity limits and the same secret key material across replicas.
+Schedule transaction cleanup with PurgeExpired and run the session manager
+with the server context. Changing the key invalidates pending logins.
+
+The browser receives an opaque Secure, HttpOnly, SameSite=Lax cookie.
+The default lifetimes are eight hours absolute and thirty minutes idle.
+Rotation happens after fifteen minutes with ten seconds of overlap.
+During overlap, any holder of the previous cookie can recover the same
+successor on either replica. This does not extend the deadline.
+A later replay revokes the session. Mutations require an allowed origin
+and a session-bound CSRF token. WebSocket handshakes require Origin.
+Local logout cancels local streams immediately. Other replicas recheck
+on a five-second sweep by default. Profile fields including email and
+groups remain readable in PostgreSQL. Restrict database access and purge
+expired records. Provider logout and token refresh remain separate work.
+
+Run the suite from gateway with Docker to require both durable stores.
+
+```sh
+SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
+```

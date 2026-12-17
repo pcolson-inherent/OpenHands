@@ -78,7 +78,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "__Host-gateway-session",
-        "description": "Server-side session established by the OIDC login flow. The cookie name is provisional until the session lot fixes it. Identity headers sent by the browser are ignored."
+        "description": "Server-side session established by the OIDC login flow. The opaque cookie is Secure, HttpOnly and SameSite=Lax. Identity headers sent by the browser are ignored."
       }
     },
     "parameters": {
