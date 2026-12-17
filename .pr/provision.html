@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Personal spaces</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Personal spaces</b><a href="#f0">gateway/README.md · +15 −4</a><a href="#f1">gateway/go.mod · +9 −0</a><a href="#f2">gateway/go.sum · +26 −0</a><a href="#f3">provision/confidentiality_test.go · +70 −0</a><a href="#f4">provision/doc.go · +58 −0</a><a href="#f5">provision/identity.go · +100 −0</a><a href="#f6">pgstore/postgres_test.go · +176 −0</a><a href="#f7">pgstore/store.go · +221 −0</a><a href="#f8">pgstore/store_test.go · +415 −0</a><a href="#f9">provision/policy.go · +34 −0</a><a href="#f10">provision/provisioner.go · +165 −0</a><a href="#f11">provision/provisioner_test.go · +394 −0</a><a href="#f12">provisiontest/contract.go · +171 −0</a><a href="#f13">provisiontest/memory.go · +150 −0</a><a href="#f14">provisiontest/memory_test.go · +12 −0</a><a href="#f15">provision/session.go · +62 −0</a><a href="#f16">provision/session_test.go · +164 −0</a><a href="#f17">provision/store.go · +79 −0</a></nav><main><small>OPENHANDS / GATEWAY · ISSUE 7</small>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Personal spaces</b><a href="#f0">gateway/README.md · +15 −4</a><a href="#f1">gateway/go.mod · +9 −0</a><a href="#f2">gateway/go.sum · +26 −0</a><a href="#f3">provision/confidentiality_test.go · +70 −0</a><a href="#f4">provision/doc.go · +58 −0</a><a href="#f5">provision/identity.go · +100 −0</a><a href="#f6">pgstore/postgres_test.go · +176 −0</a><a href="#f7">pgstore/store.go · +221 −0</a><a href="#f8">pgstore/store_test.go · +436 −0</a><a href="#f9">provision/policy.go · +34 −0</a><a href="#f10">provision/provisioner.go · +165 −0</a><a href="#f11">provision/provisioner_test.go · +394 −0</a><a href="#f12">provisiontest/contract.go · +171 −0</a><a href="#f13">provisiontest/memory.go · +150 −0</a><a href="#f14">provisiontest/memory_test.go · +12 −0</a><a href="#f15">provision/session.go · +62 −0</a><a href="#f16">provision/session_test.go · +164 −0</a><a href="#f17">provision/store.go · +79 −0</a></nav><main><small>OPENHANDS / GATEWAY · ISSUE 7</small>
 <h1>Two logins, one private space</h1>
 <p>When two verified logins race, the issuer and subject pair decides the account. Email changes and matching addresses on another provider cannot redirect the user to someone else's tenant.</p>
 <svg viewBox="0 0 720 200" role="img" aria-label="Two verified logins converge on the same account. The policy determines whether to create a private tenant.">
@@ -13,7 +13,7 @@
 <h2>At the transaction boundary</h2>
 <p>The losing insert deletes its unreferenced user row and reads the winner's account. A partial unique index selects the private tenant creator, who adds the owner membership in the same transaction. Failure rolls back both steps. Only serialization failures and deadlocks qualify for bounded retries.</p>
 <aside>The session creator runs after commit. If session creation fails, the next login reuses the account. Policy changes preserve stored spaces. Check current membership on every tenant request.</aside>
-<h2>Reproduce with Docker</h2><p>From gateway run <code>PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...</code>. The PostgreSQL contract, concurrent logins, email changes, rollback and exclusion of other members passed against migration 0001. Browser login remains disabled in the executable.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +15 −4</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+<h2>Reproduce with Docker</h2><p>From gateway run <code>PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...</code>. The PostgreSQL contract, concurrent logins, email changes, rollback and exclusion of other members passed against migration 0001. Browser login remains disabled in the executable.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +15 −4</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
 index be63693..018c6c1 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
@@ -42,7 +42,7 @@ index be63693..018c6c1 100644
 +test gets a fresh database in a disposable container.
 
  ## Contract</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/go.mod#L1">gateway/go.mod:1</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/go.mod b/gateway/go.mod
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/go.mod#L1">gateway/go.mod:1</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/go.mod b/gateway/go.mod
 index a7985e5..8c4682f 100644
 --- a/gateway/go.mod
 +++ b/gateway/go.mod
@@ -61,7 +61,7 @@ index a7985e5..8c4682f 100644
 +&#9;golang.org/x/sync v0.22.0 // indirect
 +&#9;golang.org/x/text v0.41.0 // indirect
 +)</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/go.sum#L1">gateway/go.sum:1</a><details><summary>Source changes · +26 −0</summary><pre>diff --git a/gateway/go.sum b/gateway/go.sum
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/go.sum#L1">gateway/go.sum:1</a><details><summary>Source changes · +26 −0</summary><pre>diff --git a/gateway/go.sum b/gateway/go.sum
 index 762924c..8335679 100644
 --- a/gateway/go.sum
 +++ b/gateway/go.sum
@@ -98,7 +98,7 @@ index 762924c..8335679 100644
 +gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
 +gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
 +gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/confidentiality_test.go#L18">gateway/internal/provision/confidentiality_test.go:18</a><details><summary>Source changes · +70 −0</summary><pre>diff --git a/gateway/internal/provision/confidentiality_test.go b/gateway/internal/provision/confidentiality_test.go
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/confidentiality_test.go#L18">gateway/internal/provision/confidentiality_test.go:18</a><details><summary>Source changes · +70 −0</summary><pre>diff --git a/gateway/internal/provision/confidentiality_test.go b/gateway/internal/provision/confidentiality_test.go
 new file mode 100644
 index 0000000..955d2c3
 --- /dev/null
@@ -174,7 +174,7 @@ index 0000000..955d2c3
 +&#9;_, err = provision.ParsePolicy(&quot;sub-alice&quot;)
 +&#9;assertNoSecret(t, &quot;policy error&quot;, err.Error())
 +}</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/doc.go#L1">gateway/internal/provision/doc.go:1</a><details><summary>Source changes · +58 −0</summary><pre>diff --git a/gateway/internal/provision/doc.go b/gateway/internal/provision/doc.go
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/doc.go#L1">gateway/internal/provision/doc.go:1</a><details><summary>Source changes · +58 −0</summary><pre>diff --git a/gateway/internal/provision/doc.go b/gateway/internal/provision/doc.go
 new file mode 100644
 index 0000000..15f3f4d
 --- /dev/null
@@ -238,7 +238,7 @@ index 0000000..15f3f4d
 +// store cause stays reachable with errors.Unwrap for the operator. Tenant and
 +// account ids are random UUIDv4, never derived from claims.
 +package provision</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/identity.go#L33">gateway/internal/provision/identity.go:33</a><details><summary>Source changes · +100 −0</summary><pre>diff --git a/gateway/internal/provision/identity.go b/gateway/internal/provision/identity.go
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/identity.go#L33">gateway/internal/provision/identity.go:33</a><details><summary>Source changes · +100 −0</summary><pre>diff --git a/gateway/internal/provision/identity.go b/gateway/internal/provision/identity.go
 new file mode 100644
 index 0000000..bb19fc2
 --- /dev/null
@@ -344,7 +344,7 @@ index 0000000..bb19fc2
 +&#9;sort.Strings(out)
 +&#9;return out
 +}</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/pgstore/postgres_test.go#L37">gateway/internal/provision/pgstore/postgres_test.go:37</a><details><summary>Source changes · +176 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/postgres_test.go b/gateway/internal/provision/pgstore/postgres_test.go
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/pgstore/postgres_test.go#L37">gateway/internal/provision/pgstore/postgres_test.go:37</a><details><summary>Source changes · +176 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/postgres_test.go b/gateway/internal/provision/pgstore/postgres_test.go
 new file mode 100644
 index 0000000..e0b8ba1
 --- /dev/null
@@ -526,9 +526,9 @@ index 0000000..e0b8ba1
 +&#9;}
 +&#9;return n
 +}</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/pgstore/store.go#L59">gateway/internal/provision/pgstore/store.go:59</a><details><summary>Source changes · +221 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/store.go b/gateway/internal/provision/pgstore/store.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/pgstore/store.go#L59">gateway/internal/provision/pgstore/store.go:59</a><details><summary>Source changes · +221 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/store.go b/gateway/internal/provision/pgstore/store.go
 new file mode 100644
-index 0000000..d4f17e6
+index 0000000..94bbeab
 --- /dev/null
 +++ b/gateway/internal/provision/pgstore/store.go
 @@ -0,0 +1,221 @@
@@ -603,8 +603,8 @@ index 0000000..d4f17e6
 +&#9;if err != nil {
 +&#9;&#9;return retryable(err)
 +&#9;}
++&#9;defer tx.Rollback() // Also release the connection if the callback panics.
 +&#9;if err := fn(&amp;pgTx{tx: tx}); err != nil {
-+&#9;&#9;_ = tx.Rollback()
 +&#9;&#9;return retryable(err)
 +&#9;}
 +&#9;if err := tx.Commit(); err != nil {
@@ -753,12 +753,12 @@ index 0000000..d4f17e6
 +&#9;}
 +&#9;return id.String(), nil
 +}</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/pgstore/store_test.go#L24">gateway/internal/provision/pgstore/store_test.go:24</a><details><summary>Source changes · +415 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/store_test.go b/gateway/internal/provision/pgstore/store_test.go
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/pgstore/store_test.go#L24">gateway/internal/provision/pgstore/store_test.go:24</a><details><summary>Source changes · +436 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/store_test.go b/gateway/internal/provision/pgstore/store_test.go
 new file mode 100644
-index 0000000..7dac0b8
+index 0000000..92f2dc1
 --- /dev/null
 +++ b/gateway/internal/provision/pgstore/store_test.go
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,436 @@
 +package pgstore_test
 +
 +import (
@@ -1173,8 +1173,29 @@ index 0000000..7dac0b8
 +&#9;&#9;}
 +&#9;&#9;rows.Close()
 +&#9;}
++}
++
++func TestPanicReleasesTheOnlyConnectionBeforeContextCancellation(t *testing.T) {
++&#9;db := openDB(t, 1)
++&#9;store, _ := pgstore.New(db)
++&#9;ctx, cancel := context.WithCancel(context.Background())
++&#9;defer cancel()
++&#9;boom := errors.New(&quot;callback panic&quot;)
++&#9;func() {
++&#9;&#9;defer func() {
++&#9;&#9;&#9;if recover() != boom {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;callback panic did not propagate&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;}()
++&#9;&#9;_ = store.InTx(ctx, func(provision.Tx) error { panic(boom) })
++&#9;}()
++&#9;probe, stop := context.WithTimeout(ctx, time.Second)
++&#9;defer stop()
++&#9;if err := db.PingContext(probe); err != nil {
++&#9;&#9;t.Fatalf(&quot;connection unavailable after panic: %v&quot;, err)
++&#9;}
 +}</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/policy.go#L21">gateway/internal/provision/policy.go:21</a><details><summary>Source changes · +34 −0</summary><pre>diff --git a/gateway/internal/provision/policy.go b/gateway/internal/provision/policy.go
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/policy.go#L21">gateway/internal/provision/policy.go:21</a><details><summary>Source changes · +34 −0</summary><pre>diff --git a/gateway/internal/provision/policy.go b/gateway/internal/provision/policy.go
 new file mode 100644
 index 0000000..103fc89
 --- /dev/null
@@ -1214,7 +1235,7 @@ index 0000000..103fc89
 +
 +func (p Policy) personal() bool { return p == PolicyPersonal || p == PolicyBoth }
 +func (p Policy) groups() bool   { return p == PolicyGroups || p == PolicyBoth }</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/provisioner.go#L24">gateway/internal/provision/provisioner.go:24</a><details><summary>Source changes · +165 −0</summary><pre>diff --git a/gateway/internal/provision/provisioner.go b/gateway/internal/provision/provisioner.go
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisioner.go#L24">gateway/internal/provision/provisioner.go:24</a><details><summary>Source changes · +165 −0</summary><pre>diff --git a/gateway/internal/provision/provisioner.go b/gateway/internal/provision/provisioner.go
 new file mode 100644
 index 0000000..88c6df7
 --- /dev/null
@@ -1385,7 +1406,7 @@ index 0000000..88c6df7
 +&#9;h := hex.EncodeToString(b[:])
 +&#9;return h[0:8] + &quot;-&quot; + h[8:12] + &quot;-&quot; + h[12:16] + &quot;-&quot; + h[16:20] + &quot;-&quot; + h[20:], nil
 +}</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/provisioner_test.go#L20">gateway/internal/provision/provisioner_test.go:20</a><details><summary>Source changes · +394 −0</summary><pre>diff --git a/gateway/internal/provision/provisioner_test.go b/gateway/internal/provision/provisioner_test.go
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisioner_test.go#L20">gateway/internal/provision/provisioner_test.go:20</a><details><summary>Source changes · +394 −0</summary><pre>diff --git a/gateway/internal/provision/provisioner_test.go b/gateway/internal/provision/provisioner_test.go
 new file mode 100644
 index 0000000..53255fb
 --- /dev/null
@@ -1785,7 +1806,7 @@ index 0000000..53255fb
 +&#9;&#9;t.Error(&quot;the store was called with a canceled context&quot;)
 +&#9;}
 +}</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/provisiontest/contract.go#L14">gateway/internal/provision/provisiontest/contract.go:14</a><details><summary>Source changes · +171 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/contract.go b/gateway/internal/provision/provisiontest/contract.go
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisiontest/contract.go#L14">gateway/internal/provision/provisiontest/contract.go:14</a><details><summary>Source changes · +171 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/contract.go b/gateway/internal/provision/provisiontest/contract.go
 new file mode 100644
 index 0000000..5056d60
 --- /dev/null
@@ -1962,7 +1983,7 @@ index 0000000..5056d60
 +&#9;&#9;}
 +&#9;})
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/provisiontest/memory.go#L27">gateway/internal/provision/provisiontest/memory.go:27</a><details><summary>Source changes · +150 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/memory.go b/gateway/internal/provision/provisiontest/memory.go
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisiontest/memory.go#L27">gateway/internal/provision/provisiontest/memory.go:27</a><details><summary>Source changes · +150 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/memory.go b/gateway/internal/provision/provisiontest/memory.go
 new file mode 100644
 index 0000000..7386bfb
 --- /dev/null
@@ -2118,7 +2139,7 @@ index 0000000..7386bfb
 +&#9;})
 +&#9;return id, err
 +}</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/provisiontest/memory_test.go#L10">gateway/internal/provision/provisiontest/memory_test.go:10</a><details><summary>Source changes · +12 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/memory_test.go b/gateway/internal/provision/provisiontest/memory_test.go
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisiontest/memory_test.go#L10">gateway/internal/provision/provisiontest/memory_test.go:10</a><details><summary>Source changes · +12 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/memory_test.go b/gateway/internal/provision/provisiontest/memory_test.go
 new file mode 100644
 index 0000000..d39821e
 --- /dev/null
@@ -2136,7 +2157,7 @@ index 0000000..d39821e
 +func TestMemoryPassesTheStoreContract(t *testing.T) {
 +&#9;provisiontest.RunStoreContract(t, func(*testing.T) provision.Store { return provisiontest.NewMemory() })
 +}</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/session.go#L17">gateway/internal/provision/session.go:17</a><details><summary>Source changes · +62 −0</summary><pre>diff --git a/gateway/internal/provision/session.go b/gateway/internal/provision/session.go
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/session.go#L17">gateway/internal/provision/session.go:17</a><details><summary>Source changes · +62 −0</summary><pre>diff --git a/gateway/internal/provision/session.go b/gateway/internal/provision/session.go
 new file mode 100644
 index 0000000..b6e0fc3
 --- /dev/null
@@ -2204,7 +2225,7 @@ index 0000000..b6e0fc3
 +&#9;}
 +&#9;return s.next.CreateSession(context.WithValue(ctx, resultKey{}, res), w, r, login)
 +}</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/session_test.go#L24">gateway/internal/provision/session_test.go:24</a><details><summary>Source changes · +164 −0</summary><pre>diff --git a/gateway/internal/provision/session_test.go b/gateway/internal/provision/session_test.go
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/session_test.go#L24">gateway/internal/provision/session_test.go:24</a><details><summary>Source changes · +164 −0</summary><pre>diff --git a/gateway/internal/provision/session_test.go b/gateway/internal/provision/session_test.go
 new file mode 100644
 index 0000000..3a505ee
 --- /dev/null
@@ -2374,7 +2395,7 @@ index 0000000..3a505ee
 +&#9;&#9;t.Error(&quot;a nil downstream creator was accepted&quot;)
 +&#9;}
 +}</pre></details></section>
-<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/c70861053b5cdb0062e5c0a97df878725fe3b233/gateway/internal/provision/store.go#L33">gateway/internal/provision/store.go:33</a><details><summary>Source changes · +79 −0</summary><pre>diff --git a/gateway/internal/provision/store.go b/gateway/internal/provision/store.go
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/store.go#L33">gateway/internal/provision/store.go:33</a><details><summary>Source changes · +79 −0</summary><pre>diff --git a/gateway/internal/provision/store.go b/gateway/internal/provision/store.go
 new file mode 100644
 index 0000000..fcf7413
 --- /dev/null
