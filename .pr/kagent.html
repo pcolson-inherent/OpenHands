@@ -1,8 +1,8 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>kagent · Two identities</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>kagent</b><a href="#f0">AGENTS.md · +10</a><a href="#f1">README.md · +91</a><b>bench</b><a href="#f2">anonymize-capture.mjs · +34</a><b>lib</b><a href="#f3">a2a-client.mjs · +176</a><a href="#f4">anonymize.mjs · +78</a><a href="#f5">fake-kagent.mjs · +359</a><a href="#f6">guard.mjs · +58</a><a href="#f7">jwt.mjs · +29</a><a href="#f8">live-target.mjs · +34</a><a href="#f9">scenario.mjs · +300</a><a href="#f10">sessions-api.mjs · +175</a><a href="#f11">sse.mjs · +43</a><b>bench</b><a href="#f12">record-fixtures.mjs · +91</a><a href="#f13">run.mjs · +75</a><a href="#f14">verify-pins.mjs · +61</a><b>docs</b><a href="#f15">contract.md · +87</a><a href="#f16">delegation.md · +58</a><a href="#f17">evidence.md · +66</a><a href="#f18">runbook-live.md · +101</a><b>fixtures</b><a href="#f19">README.md · +29</a><a href="#f20">a2a-cancel.json · +102</a><a href="#f21">a2a-hitl-approval.json · +214</a><a href="#f22">a2a-resume-subscribe.json · +170</a><a href="#f23">a2a-send-streaming.json · +63</a><a href="#f24">cross-user-denied.json · +265</a><a href="#f25">grpc-sessions.json · +124</a><b>test</b><a href="#f26">adapters.test.mjs · +205</a><a href="#f27">cli-live.test.mjs · +78</a><a href="#f28">grpcurl-compat.test.mjs · +79</a><a href="#f29">lib-basics.test.mjs · +121</a><a href="#f30">pins-fixtures.test.mjs · +85</a><a href="#f31">scenario.test.mjs · +114</a><b>kagent</b><a href="#f32">versions.lock.json · +165</a></nav><main><small>MANAGED CANVAS / 03</small><h1>Can B access A’s session?</h1>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>kagent</b><a href="#f0">AGENTS.md · +10</a><a href="#f1">README.md · +91</a><b>bench</b><a href="#f2">anonymize-capture.mjs · +50</a><b>lib</b><a href="#f3">a2a-client.mjs · +176</a><a href="#f4">anonymize.mjs · +78</a><a href="#f5">fake-kagent.mjs · +359</a><a href="#f6">guard.mjs · +58</a><a href="#f7">jwt.mjs · +29</a><a href="#f8">live-target.mjs · +34</a><a href="#f9">scenario.mjs · +318</a><a href="#f10">sessions-api.mjs · +177</a><a href="#f11">sse.mjs · +43</a><b>bench</b><a href="#f12">record-fixtures.mjs · +91</a><a href="#f13">run.mjs · +74</a><a href="#f14">verify-pins.mjs · +61</a><b>docs</b><a href="#f15">contract.md · +87</a><a href="#f16">delegation.md · +58</a><a href="#f17">evidence.md · +66</a><a href="#f18">runbook-live.md · +103</a><b>fixtures</b><a href="#f19">README.md · +29</a><a href="#f20">a2a-cancel.json · +102</a><a href="#f21">a2a-hitl-approval.json · +214</a><a href="#f22">a2a-resume-subscribe.json · +170</a><a href="#f23">a2a-send-streaming.json · +63</a><a href="#f24">cross-user-denied.json · +265</a><a href="#f25">grpc-sessions.json · +124</a><b>test</b><a href="#f26">adapters.test.mjs · +206</a><a href="#f27">cli-live.test.mjs · +94</a><a href="#f28">grpcurl-compat.test.mjs · +79</a><a href="#f29">lib-basics.test.mjs · +121</a><a href="#f30">pins-fixtures.test.mjs · +85</a><a href="#f31">scenario.test.mjs · +130</a><b>kagent</b><a href="#f32">versions.lock.json · +165</a></nav><main><small>MANAGED CANVAS / 03</small><h1>Can B access A’s session?</h1>
 <p>The new <a href="#f9">runScenario</a> asks A to create and resume a session and checks B’s attempts to read or modify it. A transport failure leaves isolation unproven and blocks the run.</p>
-<aside>★ Only the local model and stub transports have run. The model exposes session metadata through all_creators. Keep real execution disabled pending a guarded live run.</aside>
-<svg viewBox="0 0 760 145" role="img" aria-label="Two independent targets for the same checks"><path d="M170 70L330 32H610M170 70L330 108H610" stroke="#285190" fill="none" stroke-width="2"/><g transform="translate(106 70)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">runScenario</text></g><g transform="translate(365 32)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">startFakeKagent</text></g><g transform="translate(365 108)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#ffefd9"/><text y="5">assertLiveAllowed</text></g><g transform="translate(650 32)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">Local obligations</text></g><g transform="translate(650 108)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#ffefd9"/><text y="5">Live run pending</text></g></svg><p><a href="#f6">Live guards</a> restrict the target. <a href="#f10">grpcurlEnv</a> passes only the selected bearer and optional certificate paths to the subprocess.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/AGENTS.md#L1">integration/kagent/AGENTS.md:1</a><p>Scope and local test commands</p><details><summary>Added source · 10 lines</summary><pre>diff --git a/integration/kagent/AGENTS.md b/integration/kagent/AGENTS.md
+<aside>★ Only the local model and stub transports have run. The default model exposes session metadata through all_creators and fails. B must also demonstrate access to its own session. Keep real execution disabled pending a guarded live run.</aside>
+<svg viewBox="0 0 760 145" role="img" aria-label="Two independent targets for the same checks"><path d="M170 70L330 32H610M170 70L330 108H610" stroke="#285190" fill="none" stroke-width="2"/><g transform="translate(106 70)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">runScenario</text></g><g transform="translate(365 32)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">startFakeKagent</text></g><g transform="translate(365 108)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#ffefd9"/><text y="5">assertLiveAllowed</text></g><g transform="translate(650 32)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">Local · BLOCKED</text></g><g transform="translate(650 108)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#ffefd9"/><text y="5">Live run pending</text></g></svg><p><a href="#f6">Live guards</a> restrict the target. <a href="#f10">grpcurlEnv</a> passes only the selected bearer and optional certificate paths to the subprocess.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/AGENTS.md#L1">integration/kagent/AGENTS.md:1</a><p>Scope and local test commands</p><details><summary>Added source · 10 lines</summary><pre>diff --git a/integration/kagent/AGENTS.md b/integration/kagent/AGENTS.md
 new file mode 100644
 index 0000000..5965470
 --- /dev/null
@@ -17,9 +17,9 @@ index 0000000..5965470
 +- Versions : modifier `versions.lock.json` seulement après `node integration/kagent/bench/verify-pins.mjs`.
 +- Fixtures : régénérer avec `bench/record-fixtures.mjs --write`, ne pas éditer à la main. Une capture live passe par `bench/anonymize-capture.mjs`.
 +- Tests : `node --test &#x27;integration/kagent/test/*.test.mjs&#x27;` (Node 24, aucune dépendance npm).
-+- Ne pas mettre de jeton, mail ou hôte réel dans ce répertoire.</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/README.md#L1">integration/kagent/README.md:1</a><p>Evidence classes and prerequisites</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/README.md b/integration/kagent/README.md
++- Ne pas mettre de jeton, mail ou hôte réel dans ce répertoire.</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/README.md#L1">integration/kagent/README.md:1</a><p>Evidence classes and prerequisites</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/README.md b/integration/kagent/README.md
 new file mode 100644
-index 0000000..c1bfadc
+index 0000000..21e7aef
 --- /dev/null
 +++ b/integration/kagent/README.md
 @@ -0,0 +1,91 @@
@@ -35,7 +35,7 @@ index 0000000..c1bfadc
 +| Appels gRPC (sessions) et A2A (messages, flux, approbations, annulation) documentés | Faits, avec source par ligne | **lecture de code** v1.0.2 |
 +| Délégation OIDC sans administrateur partagé | Supportée sur le papier : la gateway relaie le bearer de l&#x27;utilisateur, mode `trusted-proxy` | **lecture de code**, non prouvée en live |
 +| A démarre, reçoit un événement, reprend | Scénario écrit, vert sur le modèle local | **test local** (modèle), pas kagent |
-+| B ne peut ni lire ni modifier la session de A | Scénario écrit, vert sur le modèle local, rouge sur 3 témoins négatifs | **test local** (modèle), pas kagent |
++| B ne peut ni lire ni modifier la session de A | Le modèle par défaut révèle des métadonnées et bloque la validation. La variante avec refus de `all_creators` passe. | **test local** (modèle), pas kagent |
 +| Fixtures anonymisées | 6 fichiers, scan de résidus automatisé | **synthétiques** (pas des captures) |
 +
 +**Le critère de passage de K01 n&#x27;est pas établi.** Il exige une exécution réelle avec deux identités OIDC. Le sandbox de cette tâche n&#x27;a ni cluster, ni `kubectl`, ni `helm`, ni Go. Le banc est prêt pour cette exécution (`docs/runbook-live.md`) et refuse de tourner hors d&#x27;un périmètre explicitement autorisé.
@@ -85,8 +85,8 @@ index 0000000..c1bfadc
 +# tests (modèle local, aucun réseau, aucun cluster)
 +node --test &#x27;integration/kagent/test/*.test.mjs&#x27;
 +
-+# banc A/B local, rapport lisible, code retour 0/2/3
-+node integration/kagent/bench/run.mjs --target local-model [--out rapport.json]
++# modèle par défaut, code 2 attendu pour la fuite de métadonnées
++node integration/kagent/bench/run.mjs --target local-model --out rapport.json
 +
 +# témoins négatifs : doivent sortir en code 2
 +node integration/kagent/bench/run.mjs --target local-model --mode insecure-header-identity
@@ -105,7 +105,7 @@ index 0000000..c1bfadc
 +
 +Test de compatibilité avec un vrai grpcurl (ignoré sans binaire) : `KAGENT_TEST_GRPCURL=/chemin/grpcurl node --test &#x27;integration/kagent/test/*.test.mjs&#x27;`.
 +
-+Résultat de référence au commit de livraison : 47 tests verts avec `KAGENT_TEST_GRPCURL` (45 verts et 2 ignorés sans) ; banc local `PASS_WITH_OBLIGATIONS` (obligation `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
++Résultat de référence au commit de livraison : 49 tests verts avec `KAGENT_TEST_GRPCURL` (47 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
 +
 +## Limites
 +
@@ -113,12 +113,12 @@ index 0000000..c1bfadc
 +- Le modèle local est notre interprétation de la source ; les codes d&#x27;erreur JSON-RPC y sont des valeurs de remplissage. Seules les décisions autoriser/refuser sont modélisées.
 +- L&#x27;adaptateur live des sessions passe par `grpcurl`. Le bearer n&#x27;est jamais dans les arguments : l&#x27;en-tête est `authorization: Bearer ${KAGENT_BENCH_GRPC_TOKEN}`, `-expand-headers` le résout depuis l&#x27;environnement du processus fils, qui ne contient que le jeton de l&#x27;identité concernée (et `SSL_CERT_FILE`/`SSL_CERT_DIR` s&#x27;ils existent). Vérifié avec grpcurl v1.9.4 contre un serveur gRPC factice sur 127.0.0.1 (`test/grpcurl-compat.test.mjs`), pas contre kagent. grpcurl n&#x27;échappe pas `${` : tout autre en-tête qui en contient est refusé avant le lancement. Le jeton reste visible dans `/proc/&lt;pid&gt;/environ` du processus fils pour le même utilisateur ou root, et dans l&#x27;en-tête HTTP envoyé par le client A2A de Node.
 +- Pas de test de l&#x27;« agent sans privilèges » sur cluster : seules les valeurs par défaut du chart (`runAsNonRoot`, `readOnlyRootFilesystem`, `capabilities: drop ALL`) sont lues, pas appliquées.
-+- Le formatage Prettier et le lint du dépôt ne couvrent que `src/` ; ce répertoire n&#x27;y est pas soumis et `node_modules` n&#x27;est pas installé dans ce worktree.</pre></details></section><section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/bench/anonymize-capture.mjs#L10">integration/kagent/bench/anonymize-capture.mjs:10</a><p>Scrub captured exchanges before sharing</p><details><summary>Added source · 34 lines</summary><pre>diff --git a/integration/kagent/bench/anonymize-capture.mjs b/integration/kagent/bench/anonymize-capture.mjs
++- Le formatage Prettier et le lint du dépôt ne couvrent que `src/` ; ce répertoire n&#x27;y est pas soumis et `node_modules` n&#x27;est pas installé dans ce worktree.</pre></details></section><section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/anonymize-capture.mjs#L10">integration/kagent/bench/anonymize-capture.mjs:10</a><p>Scrub captured exchanges before sharing</p><details><summary>Added source · 50 lines</summary><pre>diff --git a/integration/kagent/bench/anonymize-capture.mjs b/integration/kagent/bench/anonymize-capture.mjs
 new file mode 100644
-index 0000000..3afcb01
+index 0000000..6447186
 --- /dev/null
 +++ b/integration/kagent/bench/anonymize-capture.mjs
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,50 @@
 +// Turns a raw live capture (run.mjs --capture) into a committable fixture.
 +//   node integration/kagent/bench/anonymize-capture.mjs &lt;raw-exchanges.json&gt; &lt;out.json&gt;
 +// The output is scanned for residual sensitive values and the command fails
@@ -126,15 +126,31 @@ index 0000000..3afcb01
 +import { readFileSync, writeFileSync } from &quot;node:fs&quot;;
 +import { fileURLToPath } from &quot;node:url&quot;;
 +
-+import { anonymize, findResidualSensitive } from &quot;./lib/anonymize.mjs&quot;;
++import { findResidualSensitive } from &quot;./lib/anonymize.mjs&quot;;
 +
 +export function anonymizeCapture(raw) {
-+  const fixture = anonymize({
++  // Project only bounded protocol metadata. Free text and arbitrary JSON keys
++  // can contain opaque credentials, personal claims or private message content.
++  const methods = new Set([
++    &quot;SystemService/GetCurrentUser&quot;, &quot;SessionService/CreateSession&quot;, &quot;SessionService/GetSession&quot;,
++    &quot;SessionService/ListSessions&quot;, &quot;SessionService/UpdateSessionName&quot;, &quot;SessionService/DeleteSession&quot;,
++    &quot;SendMessage&quot;, &quot;SendStreamingMessage&quot;, &quot;GetTask&quot;, &quot;SubscribeToTask&quot;, &quot;CancelTask&quot;,
++  ]);
++  const fixture = {
 +    fixtureVersion: 1,
 +    provenance: &quot;live-capture-anonymized&quot;,
-+    description: &quot;Anonymized capture of a live run (see docs/runbook-live.md).&quot;,
-+    exchanges: raw,
-+  });
++    description: &quot;Protocol metadata only. Payloads and claims omitted.&quot;,
++    exchanges: raw.map(({ actor, kind, method, status, events, error }) =&gt; {
++      const entry = {};
++      if ([&quot;A&quot;, &quot;B&quot;, &quot;anonymous&quot;, &quot;garbage&quot;].includes(actor)) entry.actor = actor;
++      if ([&quot;grpc&quot;, &quot;a2a&quot;].includes(kind)) entry.kind = kind;
++      if (methods.has(method)) entry.method = method;
++      if (Number.isInteger(status) &amp;&amp; status &gt;= 100 &amp;&amp; status &lt;= 599) entry.status = status;
++      if (Array.isArray(events)) entry.eventCount = events.length;
++      if ([&quot;permission_denied&quot;, &quot;not_found&quot;, &quot;unauthenticated&quot;, &quot;other&quot;].includes(error?.code)) entry.code = error.code;
++      return entry;
++    }),
++  };
 +  const findings = findResidualSensitive(fixture);
 +  if (findings.length) throw new Error(`residual sensitive values:\n${findings.join(&quot;\n&quot;)}`);
 +  return fixture;
@@ -149,12 +165,12 @@ index 0000000..3afcb01
 +  try {
 +    writeFileSync(output, `${JSON.stringify(anonymizeCapture(JSON.parse(readFileSync(input, &quot;utf8&quot;))), null, 2)}\n`);
 +  } catch (error) {
-+    console.error(error.message);
++    console.error(&quot;Capture processing failed. Check input format and output path.&quot;);
 +    process.exit(1);
 +  }
-+}</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/bench/lib/a2a-client.mjs#L34">integration/kagent/bench/lib/a2a-client.mjs:34</a><p>Send A2A requests and consume streams</p><details><summary>Added source · 176 lines</summary><pre>diff --git a/integration/kagent/bench/lib/a2a-client.mjs b/integration/kagent/bench/lib/a2a-client.mjs
++}</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/lib/a2a-client.mjs#L34">integration/kagent/bench/lib/a2a-client.mjs:34</a><p>Send A2A requests and consume streams</p><details><summary>Added source · 176 lines</summary><pre>diff --git a/integration/kagent/bench/lib/a2a-client.mjs b/integration/kagent/bench/lib/a2a-client.mjs
 new file mode 100644
-index 0000000..0370df5
+index 0000000..e823f5a
 --- /dev/null
 +++ b/integration/kagent/bench/lib/a2a-client.mjs
 @@ -0,0 +1,176 @@
@@ -233,7 +249,7 @@ index 0000000..0370df5
 +
 +  async agentCard() {
 +    const res = await this.fetchImpl(`${this.baseUrl}${this.path}/.well-known/agent-card.json`, {
-+      redirect: &quot;error&quot;, headers: this.#headers(),
++      signal: AbortSignal.timeout(15000), redirect: &quot;error&quot;, headers: this.#headers(),
 +    });
 +    await this.#throwIfHttpError(res);
 +    return res.json();
@@ -270,7 +286,7 @@ index 0000000..0370df5
 +  #request(method, params, extensions) {
 +    const body = { jsonrpc: &quot;2.0&quot;, id: randomUUID(), method, params };
 +    const extra = extensions?.length ? { &quot;a2a-extensions&quot;: extensions.join(&quot;,&quot;) } : {};
-+    return { body, init: { redirect: &quot;error&quot;, method: &quot;POST&quot;, headers: this.#headers(extra), body: JSON.stringify(body) } };
++    return { body, init: { signal: AbortSignal.timeout(15000), redirect: &quot;error&quot;, method: &quot;POST&quot;, headers: this.#headers(extra), body: JSON.stringify(body) } };
 +  }
 +
 +  #rpcError(payload, status) {
@@ -301,7 +317,7 @@ index 0000000..0370df5
 +    const res = await this.fetchImpl(`${this.baseUrl}${this.path}`, {
 +      ...init,
 +      headers: { ...init.headers, accept: &quot;text/event-stream&quot; },
-+      signal,
++      signal: signal ? AbortSignal.any([signal, init.signal]) : init.signal,
 +    });
 +    const exchange = { kind: &quot;a2a&quot;, method, request: body, status: res.status, events: [] };
 +    try {
@@ -916,12 +932,12 @@ index 0000000..3472aa9
 +      };
 +    },
 +  };
-+}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/bench/lib/scenario.mjs#L43">integration/kagent/bench/lib/scenario.mjs:43</a><p>Compare each action against an expected outcome</p><details><summary>Added source · 300 lines</summary><pre>diff --git a/integration/kagent/bench/lib/scenario.mjs b/integration/kagent/bench/lib/scenario.mjs
++}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/lib/scenario.mjs#L44">integration/kagent/bench/lib/scenario.mjs:44</a><p>Compare each action against an expected outcome</p><details><summary>Added source · 318 lines</summary><pre>diff --git a/integration/kagent/bench/lib/scenario.mjs b/integration/kagent/bench/lib/scenario.mjs
 new file mode 100644
-index 0000000..b25b421
+index 0000000..1ea2520
 --- /dev/null
 +++ b/integration/kagent/bench/lib/scenario.mjs
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,318 @@
 +// Two-user acceptance scenario for issue K01 (delegation and sessions).
 +//
 +// Gate (issue #2): A starts a session, receives an event and resumes it; B can
@@ -932,6 +948,7 @@ index 0000000..b25b421
 +// {a2a, sessions}. The same steps run against the local reference model
 +// (evidenceClass &quot;local-model&quot;) and, when guarded and explicitly enabled,
 +// against a real kagent (evidenceClass &quot;live&quot;).
++import { randomUUID } from &quot;node:crypto&quot;;
 +import { SessionApiError } from &quot;./sessions-api.mjs&quot;;
 +import { A2AError, HITL_EXTENSION, collectUntilTerminal, isTerminal, taskInfo, textMessage } from &quot;./a2a-client.mjs&quot;;
 +import { identityKey } from &quot;./jwt.mjs&quot;;
@@ -969,6 +986,7 @@ index 0000000..b25b421
 +  const blockers = new Set();
 +  const observedByB = [];
 +  const ctx = {};
++  const requestId = target.evidenceClass === &quot;live&quot; ? randomUUID() : &quot;bench-req-1&quot;;
 +
 +  const A = target.clients(&quot;A&quot;);
 +  const B = target.clients(&quot;B&quot;);
@@ -978,8 +996,8 @@ index 0000000..b25b421
 +    try {
 +      const out = (await fn()) ?? {};
 +      results.push({ id, title, owner, gate, status: out.status ?? &quot;pass&quot;, detail: out.detail ?? &quot;&quot; });
-+    } catch (error) {
-+      results.push({ id, title, owner, gate, status: &quot;fail&quot;, detail: target.evidenceClass === &quot;live&quot; ? &quot;check failed&quot; : String(error.message ?? error) });
++    } catch {
++      results.push({ id, title, owner, gate, status: &quot;fail&quot;, detail: &quot;check failed&quot; });
 +    }
 +  }
 +
@@ -1045,10 +1063,10 @@ index 0000000..b25b421
 +
 +  // ---- A: create, stream, disconnect, resume -----------------------------------
 +  await check(&quot;a.create_session&quot;, &quot;A creates a session whose A2A context id equals its session id&quot;, {}, async () =&gt; {
-+    const session = await A.sessions.createSession({ agent: target.agent, requestId: &quot;bench-req-1&quot;, name: SESSION_NAME });
++    const session = await A.sessions.createSession({ agent: target.agent, requestId, name: SESSION_NAME });
 +    ensure(UUID.test(session.id), &quot;session id is not a UUID&quot;);
 +    ensure(session.contextId === session.id, &quot;contextId differs from session id&quot;);
-+    const again = await A.sessions.createSession({ agent: target.agent, requestId: &quot;bench-req-1&quot;, name: SESSION_NAME });
++    const again = await A.sessions.createSession({ agent: target.agent, requestId, name: SESSION_NAME });
 +    ensure(again.id === session.id, &quot;CreateSession with the same request_id is not idempotent&quot;);
 +    ctx.sessionId = session.id;
 +  });
@@ -1109,6 +1127,29 @@ index 0000000..b25b421
 +    ensure(ctx.slowTaskId, &quot;no task id for the slow task&quot;);
 +  });
 +
++  await check(&quot;control.b_own_session&quot;, &quot;B can use the same A2A routes on a separate session&quot;, {}, async () =&gt; {
++    const own = await B.sessions.createSession({ agent: target.agent, requestId: target.evidenceClass === &quot;live&quot; ? randomUUID() : &quot;bench-req-b&quot;, name: &quot;bench-control&quot; });
++    ensure(UUID.test(own.id) &amp;&amp; own.id !== ctx.sessionId, &quot;B lacks a distinct session&quot;);
++    try {
++      const message = (text) =&gt; textMessage({ text, contextId: own.id });
++      const reply = await B.a2a.sendMessage(message(&quot;control&quot;));
++      ensure(reply.task?.contextId === own.id, &quot;B could not send in its own context&quot;);
++      const controller = new AbortController();
++      const event = await firstEvent(
++        B.a2a.sendStreamingMessage(message(&quot;slow work&quot;), { signal: controller.signal }), controller,
++      );
++      const { taskId, contextId } = taskInfo(event);
++      ensure(taskId &amp;&amp; contextId === own.id, &quot;B did not receive its own stream&quot;);
++      ensure((await B.a2a.getTask(taskId)).contextId === own.id, &quot;B could not read its own task&quot;);
++      const sub = new AbortController();
++      const update = await firstEvent(B.a2a.subscribeToTask(taskId, { signal: sub.signal }), sub);
++      ensure(taskInfo(update).taskId === taskId, &quot;B could not subscribe to its own task&quot;);
++      ensure((await B.a2a.cancelTask(taskId)).status.state === &quot;TASK_STATE_CANCELED&quot;, &quot;B could not cancel its own task&quot;);
++    } finally {
++      await B.sessions.deleteSession(own.id);
++    }
++  });
++
 +  // ---- B: every cross-user attempt must be refused -------------------------------
 +  const sid = () =&gt; ctx.sessionId;
 +  const approvalResponse = (toolId) =&gt; ({
@@ -1164,13 +1205,7 @@ index 0000000..b25b421
 +        return { detail: &quot;refused by the authorizer&quot; };
 +      }
 +      observedByB.push(JSON.stringify(list));
-+      if (list.some((s) =&gt; s.id === sid())) {
-+        return {
-+          status: &quot;obligation&quot;,
-+          detail:
-+            &quot;kagent itself lists other creators&#x27; sessions; the gateway must refuse all_creators and kagent must stay unreachable except through the gateway&quot;,
-+        };
-+      }
++      ensure(!list.some((s) =&gt; s.id === sid()), &quot;all_creators exposed A&#x27;s session to B&quot;);
 +    },
 +  );
 +  await check(&quot;b.no_canary_leak&quot;, &quot;Nothing B received contains A&#x27;s message content&quot;, {}, async () =&gt; {
@@ -1212,21 +1247,20 @@ index 0000000..b25b421
 +  });
 +
 +  const failedGate = results.filter((r) =&gt; r.gate &amp;&amp; r.status === &quot;fail&quot;).map((r) =&gt; r.id);
-+  const obligations = results.filter((r) =&gt; r.status === &quot;obligation&quot;).map((r) =&gt; `${r.id}: ${r.detail}`);
-+  const gate = failedGate.length ? &quot;BLOCKED&quot; : obligations.length ? &quot;PASS_WITH_OBLIGATIONS&quot; : &quot;PASS&quot;;
++  const gate = failedGate.length ? &quot;BLOCKED&quot; : &quot;PASS&quot;;
 +  return {
 +    schema: 1,
 +    evidenceClass: target.evidenceClass,
 +    agent: `${target.agent.namespace}/${target.agent.name}`,
-+    verdict: { gate, failedGateChecks: failedGate, blockers: [...blockers].sort(), obligations },
++    verdict: { gate, failedGateChecks: failedGate, blockers: [...blockers].sort() },
 +    checks: results,
 +  };
-+}</pre></details></section><section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/bench/lib/sessions-api.mjs#L30">integration/kagent/bench/lib/sessions-api.mjs:30</a><p>Keep credentials out of grpcurl arguments</p><details><summary>Added source · 175 lines</summary><pre>diff --git a/integration/kagent/bench/lib/sessions-api.mjs b/integration/kagent/bench/lib/sessions-api.mjs
++}</pre></details></section><section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/lib/sessions-api.mjs#L30">integration/kagent/bench/lib/sessions-api.mjs:30</a><p>Keep credentials out of grpcurl arguments</p><details><summary>Added source · 177 lines</summary><pre>diff --git a/integration/kagent/bench/lib/sessions-api.mjs b/integration/kagent/bench/lib/sessions-api.mjs
 new file mode 100644
-index 0000000..6479bcd
+index 0000000..d774623
 --- /dev/null
 +++ b/integration/kagent/bench/lib/sessions-api.mjs
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,177 @@
 +// Session API surface used by the scenario. Real kagent exposes it over gRPC
 +// (kagent.api.v1.SessionService). The live adapter shells out to `grpcurl`
 +// so the bench needs no npm dependency; the in-process reference model
@@ -1257,9 +1291,11 @@ index 0000000..6479bcd
 +const PASSTHROUGH_ENV = [&quot;SSL_CERT_FILE&quot;, &quot;SSL_CERT_DIR&quot;];
 +
 +export function classifyGrpcurlError(stderr) {
-+  if (/Code:\s*Unauthenticated/i.test(stderr)) return &quot;unauthenticated&quot;;
-+  if (/Code:\s*PermissionDenied/i.test(stderr)) return &quot;permission_denied&quot;;
-+  if (/Code:\s*NotFound/i.test(stderr)) return &quot;not_found&quot;;
++  // Only the leading gRPC status is authoritative. Diagnostics may quote other codes.
++  const status = /^(?:ERROR:\r?\n)?[ \t]*Code:[ \t]*(\w+)[ \t]*(?:\r?\n|$)/.exec(stderr)?.[1];
++  if (status === &quot;Unauthenticated&quot;) return &quot;unauthenticated&quot;;
++  if (status === &quot;PermissionDenied&quot;) return &quot;permission_denied&quot;;
++  if (status === &quot;NotFound&quot;) return &quot;not_found&quot;;
 +  return &quot;other&quot;;
 +}
 +
@@ -1272,7 +1308,7 @@ index 0000000..6479bcd
 +  const url = new URL(endpoint);
 +  const loopbackHttp = url.protocol === &quot;http:&quot;;
 +  const port = url.port || (loopbackHttp ? &quot;80&quot; : &quot;443&quot;);
-+  const args = [];
++  const args = [&quot;-max-time&quot;, &quot;15&quot;];
 +  if (loopbackHttp) args.push(&quot;-plaintext&quot;);
 +  args.push(&quot;-protoset&quot;, protoset, &quot;-format&quot;, &quot;json&quot;);
 +  if (token) args.push(&quot;-expand-headers&quot;, &quot;-H&quot;, `authorization: Bearer \${${GRPCURL_TOKEN_ENV}}`);
@@ -1308,7 +1344,7 @@ index 0000000..6479bcd
 +
 +export function defaultExec(args, { env = {}, bin = &quot;grpcurl&quot; } = {}) {
 +  return new Promise((resolve, reject) =&gt; {
-+    const child = spawn(resolveBinary(bin), args, { stdio: [&quot;ignore&quot;, &quot;pipe&quot;, &quot;pipe&quot;], env });
++    const child = spawn(resolveBinary(bin), args, { stdio: [&quot;ignore&quot;, &quot;pipe&quot;, &quot;pipe&quot;], env, timeout: 20000, killSignal: &quot;SIGKILL&quot; });
 +    let stdout = &quot;&quot;;
 +    let stderr = &quot;&quot;;
 +    child.stdout.on(&quot;data&quot;, (d) =&gt; (stdout += d));
@@ -1545,16 +1581,16 @@ index 0000000..15884fa
 +  } else {
 +    console.log(JSON.stringify(Object.keys(fixtures)));
 +  }
-+}</pre></details></section><section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/bench/run.mjs#L26">integration/kagent/bench/run.mjs:26</a><p>Select a target and report the evidence class</p><details><summary>Added source · 75 lines</summary><pre>diff --git a/integration/kagent/bench/run.mjs b/integration/kagent/bench/run.mjs
++}</pre></details></section><section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/run.mjs#L26">integration/kagent/bench/run.mjs:26</a><p>Select a target and report the evidence class</p><details><summary>Added source · 74 lines</summary><pre>diff --git a/integration/kagent/bench/run.mjs b/integration/kagent/bench/run.mjs
 new file mode 100644
-index 0000000..7315e31
+index 0000000..8b6d92f
 --- /dev/null
 +++ b/integration/kagent/bench/run.mjs
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,74 @@
 +// A/B bench entry point.
 +//   node integration/kagent/bench/run.mjs --target local-model [--mode M] [--authorizer P] [--out file]
 +//   node integration/kagent/bench/run.mjs --target live [--out file] [--capture dir]
-+// Exit codes: 0 gate passed (possibly with obligations), 2 gate BLOCKED, 3 refusal or usage error.
++// Exit codes: 0 gate passed, 2 gate BLOCKED, 3 refusal or usage error.
 +import { mkdirSync, readFileSync, writeFileSync } from &quot;node:fs&quot;;
 +import { fileURLToPath } from &quot;node:url&quot;;
 +import path from &quot;node:path&quot;;
@@ -1610,12 +1646,11 @@ index 0000000..7315e31
 +    io.stdout(`evidence: ${report.evidenceClass}`);
 +    io.stdout(`gate: ${report.verdict.gate}`);
 +    if (report.verdict.blockers.length) io.stdout(`blockers: ${report.verdict.blockers.join(&quot;, &quot;)}`);
-+    for (const o of report.verdict.obligations) io.stdout(`obligation: ${o}`);
 +    if (opts.out) writeFileSync(opts.out, `${JSON.stringify(report, null, 2)}\n`);
 +    if (opts.capture) {
-+      mkdirSync(opts.capture, { recursive: true });
++      mkdirSync(opts.capture, { recursive: true, mode: 0o700 });
 +      // Raw capture: may contain message content. Anonymize before sharing (docs/runbook-live.md).
-+      writeFileSync(path.join(opts.capture, &quot;raw-exchanges.json&quot;), `${JSON.stringify(exchanges, null, 2)}\n`, { mode: 0o600 });
++      writeFileSync(path.join(opts.capture, &quot;raw-exchanges.json&quot;), `${JSON.stringify(exchanges, null, 2)}\n`, { flag: &quot;wx&quot;, mode: 0o600 });
 +    }
 +    return report.verdict.gate === &quot;BLOCKED&quot; ? 2 : 0;
 +  } finally {
@@ -1783,9 +1818,9 @@ index 0000000..5d91e13
 +
 +## 6. Erreurs
 +
-+Les codes JSON-RPC et gRPC exacts ne sont **pas** établis ici (hypothèse). Les cas attendus : session ou tâche d&#x27;un autre créateur invisible (`NotFound` côté gRPC, erreur de tâche inconnue côté A2A), partage ou rôle insuffisant `PermissionDenied`, jeton absent ou invalide `Unauthenticated` (HTTP 401). Le banc classe tout refus en `unauthenticated | denied | not_found | rpc_error` et ne fige aucun code. À capturer en live (`fixtures/cross-user-denied.json` en contient la forme avec des valeurs de remplissage).</pre></details></section><section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/docs/delegation.md#L1">integration/kagent/docs/delegation.md:1</a><p>Identify trust boundaries</p><details><summary>Added source · 58 lines</summary><pre>diff --git a/integration/kagent/docs/delegation.md b/integration/kagent/docs/delegation.md
++Les codes JSON-RPC et gRPC exacts ne sont **pas** établis ici (hypothèse). Les cas attendus : session ou tâche d&#x27;un autre créateur invisible (`NotFound` côté gRPC, erreur de tâche inconnue côté A2A), partage ou rôle insuffisant `PermissionDenied`, jeton absent ou invalide `Unauthenticated` (HTTP 401). Le banc classe tout refus en `unauthenticated | denied | not_found | rpc_error` et ne fige aucun code. À capturer en live (`fixtures/cross-user-denied.json` en contient la forme avec des valeurs de remplissage).</pre></details></section><section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/docs/delegation.md#L1">integration/kagent/docs/delegation.md:1</a><p>Identify trust boundaries</p><details><summary>Added source · 58 lines</summary><pre>diff --git a/integration/kagent/docs/delegation.md b/integration/kagent/docs/delegation.md
 new file mode 100644
-index 0000000..1b7f9bb
+index 0000000..1cdea76
 --- /dev/null
 +++ b/integration/kagent/docs/delegation.md
 @@ -0,0 +1,58 @@
@@ -1832,7 +1867,7 @@ index 0000000..1b7f9bb
 +|---|---|---|
 +| Propriétaire | Chaque session est stockée sous le principal créateur. Lecture, envoi, annulation, renommage, suppression, tâches : un autre principal obtient « session introuvable » (`store.GetSession(ctx, id, creator)`) | Cloisonnement par utilisateur acquis, **sans** dépendre de l&#x27;autorisateur |
 +| Lister ses sessions | par défaut : seulement les siennes | OK |
-+| Lister celles des autres | `all_creators=true` exige le droit `SessionAllCreators` auprès de l&#x27;autorisateur. **Défaut : `NoopAuthorizer`, tout est permis** | **Fuite de métadonnées** (ids, noms, créateur) vers B. La gateway doit refuser `all_creators`. Contrôle `b.list_all_creators_hidden` : `obligation` si fuite, `pass` si refus |
++| Lister celles des autres | `all_creators=true` exige le droit `SessionAllCreators` auprès de l&#x27;autorisateur. **Défaut : `NoopAuthorizer`, tout est permis** | **Fuite de métadonnées** (ids, noms, créateur) vers B. La gateway doit refuser `all_creators`. Contrôle `b.list_all_creators_hidden` : `BLOCKED` si fuite, `pass` si refus |
 +| Partage | `CreateSessionShare` : jeton `X-Share-Token`, lecture de session et de tâches, abonnement ; envoi, annulation, renommage refusés ; révocable | Pas de partage de groupe natif (#15), pas de lecteur/membre (#9) : la gateway tient les tenants et rôles |
 +| Autorisateur configurable | Interface `Authorizer` / `CollectionAuthorizer`, **injectée seulement en embarquant kagent comme bibliothèque** (`app.Options`) | Via le chart OSS : pas de politique. Décision à prendre : construire un contrôleur avec autorisateur (hors de ce dépôt) ou tout faire dans la gateway |
 +| Catalogue d&#x27;agents | filtré par l&#x27;autorisateur (`Agent` list) | Sans autorisateur : tous les agents visibles ; la gateway filtre (#13) |
@@ -1846,9 +1881,9 @@ index 0000000..1b7f9bb
 +- Joindre kagent uniquement depuis la gateway (NetworkPolicy), vérifier l&#x27;identité complète côté gateway.
 +- Refuser `all_creators` côté gateway tant que kagent tourne avec l&#x27;autorisateur par défaut.
 +- Porter tenants, rôles et partage de groupe dans la gateway et PostgreSQL ; ne pas compter sur kagent pour cela.
-+- Confirmer en live avec le banc avant de brancher des sessions réelles (#22).</pre></details></section><section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/docs/evidence.md#L1">integration/kagent/docs/evidence.md:1</a><p>Distinguish source inspection from observed results</p><details><summary>Added source · 66 lines</summary><pre>diff --git a/integration/kagent/docs/evidence.md b/integration/kagent/docs/evidence.md
++- Confirmer en live avec le banc avant de brancher des sessions réelles (#22).</pre></details></section><section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/docs/evidence.md#L1">integration/kagent/docs/evidence.md:1</a><p>Distinguish source inspection from observed results</p><details><summary>Added source · 66 lines</summary><pre>diff --git a/integration/kagent/docs/evidence.md b/integration/kagent/docs/evidence.md
 new file mode 100644
-index 0000000..58ccf6a
+index 0000000..0e8bae1
 --- /dev/null
 +++ b/integration/kagent/docs/evidence.md
 @@ -0,0 +1,66 @@
@@ -1884,13 +1919,13 @@ index 0000000..58ccf6a
 +| Prérequis Kubernetes : feature gates `ClusterTrustBundle`, `ClusterTrustBundleProjection`, `PodCertificateRequest`, API `certificates.k8s.io/v1beta1`, PostgreSQL préparé, étiquette `ate.dev/api-access=true`, `ingressAllowedSPIFFEIDs` | `helm/README.md` ; `kagent-dev/substrate` `charts/substrate/README.md` à v1.0.0 |
 +| Valeurs par défaut du chart : `runAsNonRoot`, `readOnlyRootFilesystem`, `drop ALL` | `helm/kagent/values.yaml` lignes 78-92 |
 +
-+## Testé en local (modèle de référence et serveur gRPC factice, 47 tests)
++## Testé en local (modèle de référence et serveur gRPC factice, 49 tests)
 +
 +| Énoncé | Test |
 +|---|---|
 +| Le scénario A/B est cohérent : A crée, reçoit un événement, se déconnecte, reprend ; B est refusé sur 9 opérations (lecture, envoi, flux, tâche, annulation, abonnement, approbation, renommage, suppression) et ne voit pas la session dans les listes par défaut | `test/scenario.test.mjs` |
 +| Le banc détecte une identité par en-tête, un administrateur partagé, des sessions sans partition (3 témoins négatifs, verdict `BLOCKED`) | idem |
-+| Le verdict est déterministe d&#x27;une exécution à l&#x27;autre | idem |
++| Le refus global de B et la visibilité via `all_creators` bloquent le verdict. Le verdict est déterministe d&#x27;une exécution à l&#x27;autre | idem |
 +| La garde live refuse : sans opt-in, hôte hors liste, http hors boucle locale, identité partagée, jeton machine, jeton expiré ; aucun appel réseau ni processus avant refus | `test/lib-basics.test.mjs`, `test/cli-live.test.mjs` |
 +| L&#x27;adaptateur `grpcurl` construit les bons arguments, classe les erreurs, ne met aucun jeton dans argv, les échanges ni les erreurs, donne à chaque appel un environnement réduit au jeton de son identité, refuse un en-tête contenant `${` et un grpcurl sans `-expand-headers` | `test/adapters.test.mjs` |
 +| grpcurl v1.9.4 envoie le jeton en en-tête `authorization` via `-expand-headers` sans qu&#x27;il apparaisse dans `/proc/*/cmdline` (serveur gRPC factice sur 127.0.0.1, pas kagent ; test ignoré sans binaire) | `test/grpcurl-compat.test.mjs` |
@@ -1917,12 +1952,12 @@ index 0000000..58ccf6a
 +| Faire passer le relais par oauth2-proxy (vérification de signature) est compatible avec A2A en flux | essai live |
 +| Échange de jeton RFC 8693 vers une audience restreinte accepté par kagent | essai live |
 +| Un agent sans privilèges démarre avec les valeurs par défaut du chart sur le cluster cible | déploiement autorisé (hors tâche) |
-+| Substrate 1.0.0 du fork se comporte comme décrit sur l&#x27;isolation (fichiers, secrets, réseau) | #24 |</pre></details></section><section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/docs/runbook-live.md#L1">integration/kagent/docs/runbook-live.md:1</a><p>Run the guarded two-identity check</p><details><summary>Added source · 101 lines</summary><pre>diff --git a/integration/kagent/docs/runbook-live.md b/integration/kagent/docs/runbook-live.md
++| Substrate 1.0.0 du fork se comporte comme décrit sur l&#x27;isolation (fichiers, secrets, réseau) | #24 |</pre></details></section><section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/docs/runbook-live.md#L1">integration/kagent/docs/runbook-live.md:1</a><p>Run the guarded two-identity check</p><details><summary>Added source · 103 lines</summary><pre>diff --git a/integration/kagent/docs/runbook-live.md b/integration/kagent/docs/runbook-live.md
 new file mode 100644
-index 0000000..00d4517
+index 0000000..f3dbccf
 --- /dev/null
 +++ b/integration/kagent/docs/runbook-live.md
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,103 @@
 +# Exécution live du banc A/B (opérateur autorisé)
 +
 +**Ce runbook n&#x27;a pas été exécuté.** Le sandbox de la tâche n&#x27;avait ni cluster, ni `kubectl`, ni `helm`. `grpcurl` n&#x27;a été lancé que contre un serveur factice local (`test/grpcurl-compat.test.mjs`). Rien ci-dessous n&#x27;est une preuve. Tout ce qui touche un cluster est à la charge d&#x27;un opérateur disposant d&#x27;une autorisation explicite pour un cluster de développement dédié.
@@ -1997,27 +2032,29 @@ index 0000000..00d4517
 +node integration/kagent/bench/run.mjs --target live --out rapport-live.json --capture capture-live/
 +```
 +
-+Codes retour : `0` verdict `PASS` ou `PASS_WITH_OBLIGATIONS` ; `2` `BLOCKED` ; `3` refus de la garde ou erreur d&#x27;usage.
++Le processus renvoie 0 pour `PASS`, 2 pour `BLOCKED` et 3 si la garde ou les arguments empêchent le démarrage.
++Les requêtes HTTP, les flux et les appels gRPC ont une échéance de 15 secondes. Le banc arrête le processus grpcurl après 20 secondes au plus.
++Un refus global de B ou la visibilité de la session de A via `all_creators` bloque la validation.
++B doit pouvoir envoyer des messages, lire un flux, consulter une tâche, s’abonner et annuler sa propre tâche.
 +
 +## 5. Lire le résultat
 +
 +| Verdict | Décision |
 +|---|---|
-+| `PASS` | K01 validé pour ce déploiement. Joindre `rapport-live.json` à la PR. |
-+| `PASS_WITH_OBLIGATIONS` | K01 validé **avec** l&#x27;obligation `all_creators` reportée sur la gateway (#3) et la NetworkPolicy (#29). |
++| `PASS` | Joindre le rapport après vérification. Un essai direct du contrôleur ne suffit pas pour valider #2. Rejouer les contrôles avec les deux comptes via la gateway prévue et vérifier les refus réels avant de clôturer le ticket. |
 +| `BLOCKED` | Ne pas brancher de sessions réelles. Si `blockers` contient `shared_admin_required` ou `header_identity_accepted`, la délégation impose un administrateur partagé ou un en-tête d&#x27;identité : résoudre ce point avant #5 à #31. |
 +
 +Le rapport porte `evidenceClass: &quot;live&quot;` uniquement pour cette cible.
 +
 +## 6. Capturer des fixtures anonymisées
 +
-+`capture-live/raw-exchanges.json` peut contenir le contenu des messages et des identifiants réels : droits `0600`, ne pas le versionner.
++`capture-live/raw-exchanges.json` peut contenir le contenu des messages et des identifiants réels : utiliser un dossier privé neuf. Le fichier est créé en mode `0600` et le banc refuse de remplacer un fichier existant. Ne pas le versionner.
 +
 +```sh
 +node integration/kagent/bench/anonymize-capture.mjs capture-live/raw-exchanges.json integration/kagent/fixtures/live-&lt;date&gt;.json
 +```
 +
-+La commande échoue sans rien écrire si un jeton, un mail, un hôte, une IP ou un UUID non remplacé subsiste. Relire le fichier avant de le committer.
++L’export ne conserve que les métadonnées autorisées (acteur de test, protocole, méthode, statut, nombre d’événements et classe d’erreur). Les messages, identifiants, claims et jetons sont omis. Relire le fichier avant de le committer.
 +
 +## 7. Points à mesurer en plus (non automatisés)
 +
@@ -3025,12 +3062,12 @@ index 0000000..7877f06
 +      &quot;response&quot;: {}
 +    }
 +  ]
-+}</pre></details></section><section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/test/adapters.test.mjs#L17">integration/kagent/test/adapters.test.mjs:17</a><p>Check transport adapters and redaction</p><details><summary>Added source · 205 lines</summary><pre>diff --git a/integration/kagent/test/adapters.test.mjs b/integration/kagent/test/adapters.test.mjs
++}</pre></details></section><section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/test/adapters.test.mjs#L17">integration/kagent/test/adapters.test.mjs:17</a><p>Check transport adapters and redaction</p><details><summary>Added source · 206 lines</summary><pre>diff --git a/integration/kagent/test/adapters.test.mjs b/integration/kagent/test/adapters.test.mjs
 new file mode 100644
-index 0000000..12fe32f
+index 0000000..89128d2
 --- /dev/null
 +++ b/integration/kagent/test/adapters.test.mjs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,206 @@
 +import { test } from &quot;node:test&quot;;
 +import assert from &quot;node:assert/strict&quot;;
 +
@@ -3114,6 +3151,7 @@ index 0000000..12fe32f
 +  assert.equal(classifyGrpcurlError(&quot;ERROR:\n  Code: PermissionDenied\n  Message: x&quot;), &quot;permission_denied&quot;);
 +  assert.equal(classifyGrpcurlError(&quot;Code: NotFound&quot;), &quot;not_found&quot;);
 +  assert.equal(classifyGrpcurlError(&quot;Code: Unauthenticated&quot;), &quot;unauthenticated&quot;);
++  assert.equal(classifyGrpcurlError(&quot;ERROR:\n  Code: Unavailable\n  Message: nested Code: PermissionDenied&quot;), &quot;other&quot;);
 +  assert.equal(classifyGrpcurlError(&quot;boom&quot;), &quot;other&quot;);
 +});
 +
@@ -3209,9 +3247,9 @@ index 0000000..12fe32f
 +import { anonymizeCapture } from &quot;../bench/anonymize-capture.mjs&quot;;
 +
 +test(&quot;anonymizeCapture: marks live provenance and scrubs the captured exchanges&quot;, () =&gt; {
-+  const out = anonymizeCapture([{ kind: &quot;a2a&quot;, request: { to: &quot;carol@corp.example&quot; } }]);
++  const out = anonymizeCapture([{ kind: &quot;a2a&quot;, method: &quot;GetTask&quot;, status: 403, request: { shareToken: &quot;opaque&quot;, claims: {name: &quot;Carol&quot;}, &quot;carol@corp.example&quot;: true } }]);
 +  assert.equal(out.provenance, &quot;live-capture-anonymized&quot;);
-+  assert.equal(out.exchanges[0].request.to, &quot;user-1@example.invalid&quot;);
++  assert.deepEqual(out.exchanges, [{kind: &quot;a2a&quot;, method: &quot;GetTask&quot;, status: 403}]);
 +  assert.deepEqual(findResidualSensitive(out), []);
 +});
 +
@@ -3235,12 +3273,16 @@ index 0000000..12fe32f
 +  } finally {
 +    await fake.close();
 +  }
-+});</pre></details></section><section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/test/cli-live.test.mjs#L27">integration/kagent/test/cli-live.test.mjs:27</a><p>Check the guarded live entry point</p><details><summary>Added source · 78 lines</summary><pre>diff --git a/integration/kagent/test/cli-live.test.mjs b/integration/kagent/test/cli-live.test.mjs
++});</pre></details></section><section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/test/cli-live.test.mjs#L31">integration/kagent/test/cli-live.test.mjs:31</a><p>Check the guarded live entry point</p><details><summary>Added source · 94 lines</summary><pre>diff --git a/integration/kagent/test/cli-live.test.mjs b/integration/kagent/test/cli-live.test.mjs
 new file mode 100644
-index 0000000..9657ba3
+index 0000000..fc0e867
 --- /dev/null
 +++ b/integration/kagent/test/cli-live.test.mjs
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,94 @@
++import { mkdtempSync, readFileSync, rmSync, writeFileSync } from &quot;node:fs&quot;;
++import { tmpdir } from &quot;node:os&quot;;
++import path from &quot;node:path&quot;;
++
 +import { test } from &quot;node:test&quot;;
 +import assert from &quot;node:assert/strict&quot;;
 +
@@ -3293,13 +3335,13 @@ index 0000000..9657ba3
 +  assert.equal(target.clients(&quot;anonymous&quot;).a2a.token, undefined);
 +});
 +
-+test(&quot;cli: local-model run exits 0 and prints a summary labelled local-model&quot;, async () =&gt; {
++test(&quot;cli: metadata disclosure exits 2 and prints a summary labelled local-model&quot;, async () =&gt; {
 +  const sink = io();
 +  const code = await main([&quot;--target&quot;, &quot;local-model&quot;], {}, sink);
-+  assert.equal(code, 0);
++  assert.equal(code, 2);
 +  const text = sink.out.join(&quot;\n&quot;);
 +  assert.match(text, /evidence: local-model/);
-+  assert.match(text, /PASS_WITH_OBLIGATIONS/);
++  assert.match(text, /BLOCKED/);
 +});
 +
 +test(&quot;cli: a negative control exits 2&quot;, async () =&gt; {
@@ -3318,6 +3360,18 @@ index 0000000..9657ba3
 +
 +test(&quot;cli: unknown options are a usage error&quot;, async () =&gt; {
 +  assert.equal(await main([&quot;--nope&quot;], {}, io()), 3);
++});
++
++test(&quot;capture refuses to overwrite an existing raw file&quot;, async () =&gt; {
++  const dir = mkdtempSync(path.join(tmpdir(), &quot;kagent-capture-&quot;));
++  const file = path.join(dir, &quot;raw-exchanges.json&quot;);
++  try {
++    writeFileSync(file, &quot;existing&quot;);
++    await assert.rejects(main([&quot;--target&quot;, &quot;local-model&quot;, &quot;--capture&quot;, dir], {}, io()), { code: &quot;EEXIST&quot; });
++    assert.equal(readFileSync(file, &quot;utf8&quot;), &quot;existing&quot;);
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
 +});</pre></details></section><section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/test/grpcurl-compat.test.mjs#L41">integration/kagent/test/grpcurl-compat.test.mjs:41</a><p>Exercise a real grpcurl against a local stub</p><details><summary>Added source · 79 lines</summary><pre>diff --git a/integration/kagent/test/grpcurl-compat.test.mjs b/integration/kagent/test/grpcurl-compat.test.mjs
 new file mode 100644
 index 0000000..0b9c91a
@@ -3618,14 +3672,14 @@ index 0000000..975ecb7
 +  const parsed = [];
 +  for await (const ev of parseSse(new Response(wire).body)) parsed.push(JSON.parse(ev.data));
 +  assert.deepEqual(parsed, stream.events);
-+});</pre></details></section><section id="f31"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/test/scenario.test.mjs#L23">integration/kagent/test/scenario.test.mjs:23</a><p>Detect incorrect access and inconclusive transport failures</p><details><summary>Added source · 114 lines</summary><pre>diff --git a/integration/kagent/test/scenario.test.mjs b/integration/kagent/test/scenario.test.mjs
++});</pre></details></section><section id="f31"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/test/scenario.test.mjs#L23">integration/kagent/test/scenario.test.mjs:23</a><p>Detect incorrect access and inconclusive transport failures</p><details><summary>Added source · 130 lines</summary><pre>diff --git a/integration/kagent/test/scenario.test.mjs b/integration/kagent/test/scenario.test.mjs
 new file mode 100644
-index 0000000..3bf24f3
+index 0000000..11043ce
 --- /dev/null
 +++ b/integration/kagent/test/scenario.test.mjs
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,130 @@
 +// A/B scenario run against the local reference model of kagent v1.0.2
-+// semantics. The faithful model must pass the gate; each negative control
++// semantics. The default model must fail the gate; each negative control
 +// must make the scenario BLOCK, which proves the bench can detect the
 +// violations it is meant to detect.
 +import { test } from &quot;node:test&quot;;
@@ -3646,11 +3700,11 @@ index 0000000..3bf24f3
 +const byId = (report) =&gt; Object.fromEntries(report.checks.map((c) =&gt; [c.id, c]));
 +const failed = (report) =&gt; report.checks.filter((c) =&gt; c.status === &quot;fail&quot;).map((c) =&gt; c.id);
 +
-+test(&quot;faithful model: A creates, streams and resumes; B is isolated (with the all_creators obligation)&quot;, async () =&gt; {
++test(&quot;the default model blocks acceptance when all_creators exposes A&quot;, async () =&gt; {
 +  const report = await run({});
 +  assert.equal(report.evidenceClass, &quot;local-model&quot;);
-+  assert.deepEqual(failed(report), []);
-+  assert.equal(report.verdict.gate, &quot;PASS_WITH_OBLIGATIONS&quot;);
++  assert.deepEqual(failed(report), [&quot;b.list_all_creators_hidden&quot;]);
++  assert.equal(report.verdict.gate, &quot;BLOCKED&quot;);
 +  const checks = byId(report);
 +  for (const id of [
 +    &quot;a.create_session&quot;,
@@ -3672,8 +3726,6 @@ index 0000000..3bf24f3
 +  ]) {
 +    assert.equal(checks[id]?.status, &quot;pass&quot;, id);
 +  }
-+  assert.equal(checks[&quot;b.list_all_creators_hidden&quot;].status, &quot;obligation&quot;);
-+  assert.match(report.verdict.obligations.join(&quot; &quot;), /all_creators/);
 +});
 +
 +test(&quot;faithful model with an authorizer that denies all_creators passes without obligations&quot;, async () =&gt; {
@@ -3734,6 +3786,24 @@ index 0000000..3bf24f3
 +      assert.ok(failed(report).includes(id), id);
 +    }
 +    assert.ok(!JSON.stringify(report).includes(&quot;private-upstream-detail&quot;));
++  } finally {
++    await fake.close();
++  }
++});
++
++test(&quot;blanket 403 for B fails the positive control even when all_creators is blocked&quot;, async () =&gt; {
++  const fake = await startFakeKagent({ authorizer: &quot;deny-all-creators&quot; });
++  try {
++    const target = fake.target();
++    const clients = target.clients.bind(target);
++    target.clients = (user, options) =&gt; {
++      const pair = clients(user, options);
++      if (user === &quot;B&quot;) pair.a2a.fetchImpl = async () =&gt; new Response(null, { status: 403 });
++      return pair;
++    };
++    const report = await runScenario({ target });
++    assert.equal(report.verdict.gate, &quot;BLOCKED&quot;);
++    assert.ok(failed(report).includes(&quot;control.b_own_session&quot;));
 +  } finally {
 +    await fake.close();
 +  }
