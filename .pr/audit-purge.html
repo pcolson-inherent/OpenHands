@@ -1,0 +1,1465 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Audit retention</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Audit retention</b><a href="#f0">gateway/README.md · +85 −4</a><a href="#f1">audit-purge/main.go · +220 −0</a><a href="#f2">audit-purge/main_test.go · +239 −0</a><a href="#f3">audit-purge/postgres_test.go · +340 −0</a><a href="#f4">pgstore/doc.go · +4 −1</a><a href="#f5">pgstore/errors.go · +3 −0</a><a href="#f6">pgstore/purge_floor_test.go · +372 −0</a><a href="#f7">pgstore/store.go · +5 −0</a><a href="#f8">sql/0028_audit_purge_minimum_retention.down.sql · +43 −0</a><a href="#f9">sql/0028_audit_purge_minimum_retention.up.sql · +62 −0</a></nav><main><h1>Audit retention</h1><p>The reader hides expired events. A separate platform role can now delete them with a <a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/cmd/audit-purge/main.go#L89">one-shot command</a>. Run it with the same retention setting as the reader.</p><svg viewBox="0 0 760 145" role="img" aria-label="Only events older than the configured horizon can be removed. PostgreSQL protects at least 720 hours."><rect x="10" y="46" width="270" height="45" fill="#994634"/><rect x="280" y="46" width="260" height="45" fill="#25659a"/><rect x="540" y="46" width="210" height="45" fill="#196656"/><g fill="white" text-anchor="middle" font-size="16"><text x="145" y="74">Eligible for deletion</text><text x="410" y="74">Retained by policy</text><text x="645" y="74">Last 720 hours</text></g><g fill="currentColor"><text x="210" y="30">Configured cutoff</text><text x="505" y="119">SQL floor</text><text x="710" y="119">Now</text></g></svg><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/migrations/sql/0028_audit_purge_minimum_retention.up.sql#L34">SQL guard</a> applies even to direct calls. Clock skew over one minute prevents the command from proceeding. Rolling back 0028 removes this guard and cannot recover deleted data.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +85 −4</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index ec22ee9..8bf51de 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -157,7 +157,8 @@ GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -rac
+
+ Apply migration `0027_audit` before starting managed mode with policy
+ `groups` or `both`. Grant the gateway role SELECT and INSERT on audit_events.
+-Keep purge privileges on a separate platform role. Allowed changes and
++Apply `0028_audit_purge_minimum_retention` after it (see Periodic audit
++purge below). Keep purge privileges on a separate platform role. Allowed changes and
+ their audit entries commit together. Access denials are logged after rollback.
+ If the journal is unavailable, the gateway rejects changes and still denies
+ unauthorized requests. Personal-only deployments do not require this migration.
+@@ -189,7 +190,87 @@ group synchronization enabled it reads `effective_memberships`. Archived
+ groups, personal spaces and unrelated accounts receive the same 403.
+
+ Set `GATEWAY_AUDIT_RETENTION_DAYS` to an integer from 30 to 3650. The default
+-is 365. The API hides older events immediately. Physical deletion requires a
+-separate platform job with the same retention period. No deletion job runs
+-inside the gateway. Rate-limit this endpoint at the ingress because denied
++is 365. The API hides older events immediately. Physical deletion is done by
++the separate `audit-purge` job described below, with the same retention
++period. No deletion job runs inside the gateway. Rate-limit this endpoint at the ingress because denied
+ reads also generate journal entries.
++
++### Periodic audit purge
++
++Deleting expired events is a platform job, not a gateway task: until it runs,
++expired events are hidden by the API but stay in the table. **Schedule it
++before production.** Without it the journal grows without bound.
++
++Prerequisites:
++
++1. Apply migration `0028_audit_purge_minimum_retention` after `0027_audit`.
++   It makes `audit_purge_before()` refuse, in SQL, any cutoff younger than 30
++   days (720 hours, counted from the database clock), the future, `infinity`
++   and NULL, for every caller. It replaces the function body only: owner,
++   `SECURITY DEFINER`, search path and grants are unchanged and nothing is
++   granted by the migration. Roll it back with
++   `0028_audit_purge_minimum_retention.down.sql`, which restores the 0027 body.
++2. Create a login role for the job and give it `EXECUTE` on the function and
++   nothing else. The gateway keeps `INSERT` and `SELECT`:
++
++   ```sql
++   GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO gateway_audit_purge;
++   GRANT INSERT, SELECT ON audit_events TO gateway_app;
++   ```
++
++`go build ./cmd/audit-purge` produces a binary that purges once and exits. It
++reads two variables:
++
++| Variable | Meaning |
++|---|---|
++| `GATEWAY_AUDIT_PURGE_DATABASE_URL` | Required. Connection string of the purge role. A secret of its own, never the value of `GATEWAY_DATABASE_URL` (the command refuses an identical value). |
++| `GATEWAY_AUDIT_RETENTION_DAYS` | The gateway&#x27;s variable: 30 to 3650 whole days, 365 when unset. Give the job the same value as the gateway. |
++
++It logs `audit purge done deleted=N ...` on stderr and exits 0. Exit 1 reports an unsuccessful or unconfirmed run. A connection loss after
++commit can leave the outcome unknown. Exit 2 reports invalid configuration. Logs never
++contain the connection string. A run is idempotent: run it again after a
++failure.
++
++The cutoff is the retention counted back from the earlier of the host clock and
++the database clock, so it is never ahead of the clock the 30 day floor is
++checked against. A host whose clock differs from the database by more than one
++minute purges nothing and fails: keep both on NTP.
++
++Example schedule, daily at 03:17 UTC, as a Kubernetes CronJob (an example to
++adapt, nothing in this repository deploys it; the image and secret names are
++yours):
++
++```yaml
++apiVersion: batch/v1
++kind: CronJob
++metadata:
++  name: gateway-audit-purge
++spec:
++  schedule: &quot;17 3 * * *&quot;
++  timeZone: Etc/UTC
++  concurrencyPolicy: Forbid
++  successfulJobsHistoryLimit: 3
++  failedJobsHistoryLimit: 3
++  jobTemplate:
++    spec:
++      backoffLimit: 2
++      activeDeadlineSeconds: 900
++      template:
++        spec:
++          restartPolicy: Never
++          containers:
++            - name: audit-purge
++              image: registry.example/gateway-audit-purge:1.0.0   # built from ./cmd/audit-purge
++              env:
++                - name: GATEWAY_AUDIT_RETENTION_DAYS
++                  value: &quot;365&quot;                                     # same as the gateway
++                - name: GATEWAY_AUDIT_PURGE_DATABASE_URL
++                  valueFrom:
++                    secretKeyRef:
++                      name: gateway-audit-purge-db                 # not the gateway&#x27;s secret
++                      key: url
++```
++
++A systemd timer or any scheduler that runs the binary with those two variables
++works the same way. Alert on a failed run: a job that keeps failing leaves
++expired events in the table.</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/cmd/audit-purge/main.go#L61">gateway/cmd/audit-purge/main.go:61</a><details><summary>Source changes · +220 −0</summary><pre>diff --git a/gateway/cmd/audit-purge/main.go b/gateway/cmd/audit-purge/main.go
+new file mode 100644
+index 0000000..b7139d0
+--- /dev/null
++++ b/gateway/cmd/audit-purge/main.go
+@@ -0,0 +1,220 @@
++// Command audit-purge deletes the audit events past the retention period.
++//
++// It is the periodic platform job that the gateway itself never runs: the API
++// hides expired events at once, this command removes them. Schedule it from
++// the platform (a Kubernetes CronJob, a systemd timer, ...), see
++// gateway/README.md. One run purges once and exits.
++//
++// Configuration comes from the environment only:
++//
++//&#9;GATEWAY_AUDIT_PURGE_DATABASE_URL  connection string of the purge role, a
++//&#9;                                  secret of its own: the role holds EXECUTE
++//&#9;                                  on audit_purge_before() and nothing else.
++//&#9;                                  It must not be the gateway&#x27;s login.
++//&#9;GATEWAY_AUDIT_RETENTION_DAYS      the variable of the gateway: 30 to 3650
++//&#9;                                  whole days, 365 when unset.
++//
++// Exit codes: 0 purged, 1 the purge did not happen (database, clock or refusal),
++// 2 invalid configuration. Migration 0028 makes the database refuse a cutoff
++// younger than 30 days even if this command is bypassed.
++//
++// The cutoff is computed from the earlier of this host&#x27;s clock and the clock
++// of the database, so it can never be ahead of the clock the database checks
++// its 30 day floor against. A host more than a minute away from the database
++// clock purges nothing and fails.
++package main
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;io&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/signal&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;syscall&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/jackc/pgx/v5&quot;
++&#9;&quot;github.com/jackc/pgx/v5/stdlib&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
++)
++
++const (
++&#9;envPurgeDSN = &quot;GATEWAY_AUDIT_PURGE_DATABASE_URL&quot;
++
++&#9;exitOK      = 0
++&#9;exitFailure = 1
++&#9;exitConfig  = 2
++
++&#9;// maxClockSkew is how far this host and the database may disagree.
++&#9;maxClockSkew = time.Minute
++&#9;// runTimeout bounds the whole run, connection included.
++&#9;runTimeout = 10 * time.Minute
++)
++
++func main() {
++&#9;ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
++&#9;defer stop()
++&#9;os.Exit(run(ctx, os.Getenv, os.Stderr, deps{now: time.Now, open: openPostgres}))
++}
++
++// store is what a run needs from the database.
++type store interface {
++&#9;audit.Purger
++&#9;// DatabaseTime is the clock of the database.
++&#9;DatabaseTime(ctx context.Context) (time.Time, error)
++&#9;Close() error
++}
++
++// deps are the seams of a run; main fills them with the real clock and
++// PostgreSQL.
++type deps struct {
++&#9;now  func() time.Time
++&#9;open func(ctx context.Context, dsn string) (store, error)
++}
++
++type settings struct {
++&#9;dsn       string
++&#9;retention audit.Retention
++}
++
++// run purges once and returns the exit code. Everything is reported on stderr
++// and nothing it prints contains the connection string.
++func run(ctx context.Context, getenv func(string) string, stderr io.Writer, d deps) int {
++&#9;logger := slog.New(slog.NewTextHandler(stderr, nil))
++
++&#9;cfg, err := loadSettings(getenv)
++&#9;if err != nil {
++&#9;&#9;logger.Error(&quot;invalid configuration&quot;, &quot;error&quot;, err)
++&#9;&#9;return exitConfig
++&#9;}
++&#9;// Driver diagnostics can contain credentials. Log only static guidance.
++
++&#9;ctx, cancel := context.WithTimeout(ctx, runTimeout)
++&#9;defer cancel()
++
++&#9;st, err := d.open(ctx, cfg.dsn)
++&#9;if err != nil {
++&#9;&#9;return fail(ctx, logger, &quot;cannot connect to the database&quot;, &quot;check database connectivity and the purge role&quot;)
++&#9;}
++&#9;defer func() { _ = st.Close() }()
++
++&#9;now, err := coherentNow(ctx, st, d.now)
++&#9;if err != nil {
++&#9;&#9;return fail(ctx, logger, &quot;cannot trust the clock&quot;, &quot;check database availability and clock synchronization&quot;)
++&#9;}
++
++&#9;deleted, err := audit.Purge(ctx, st, cfg.retention, now)
++&#9;switch {
++&#9;case err == nil:
++&#9;case ctx.Err() != nil:
++&#9;&#9;return fail(ctx, logger, &quot;audit purge failed&quot;, &quot;the run timed out or was cancelled&quot;)
++&#9;case errors.Is(err, audit.ErrInvalidRetention):
++&#9;&#9;return fail(ctx, logger, &quot;the database refused the purge cutoff: it is younger than the minimum retention&quot;,
++&#9;&#9;&#9;&quot;check GATEWAY_AUDIT_RETENTION_DAYS and the clock of this host&quot;)
++&#9;default:
++&#9;&#9;return fail(ctx, logger, &quot;audit purge failed&quot;, &quot;check migration 0028 and EXECUTE on audit_purge_before&quot;)
++&#9;}
++
++&#9;logger.Info(&quot;audit purge done&quot;,
++&#9;&#9;&quot;deleted&quot;, deleted,
++&#9;&#9;&quot;retention_days&quot;, int(cfg.retention.Period()/(24*time.Hour)),
++&#9;&#9;&quot;cutoff&quot;, cfg.retention.Horizon(now).UTC().Format(time.RFC3339))
++&#9;return exitOK
++}
++
++// fail reports a failed run. A cancelled context means the process was asked
++// to stop, which is not a fault of the database.
++func fail(ctx context.Context, logger *slog.Logger, msg, detail string) int {
++&#9;if errors.Is(ctx.Err(), context.Canceled) {
++&#9;&#9;logger.Error(&quot;audit purge interrupted before it finished: nothing is half deleted, run it again&quot;)
++&#9;&#9;return exitFailure
++&#9;}
++&#9;logger.Error(msg, &quot;detail&quot;, detail)
++&#9;return exitFailure
++}
++
++func loadSettings(getenv func(string) string) (settings, error) {
++&#9;var s settings
++&#9;s.dsn = strings.TrimSpace(getenv(envPurgeDSN))
++&#9;if s.dsn == &quot;&quot; {
++&#9;&#9;return s, fmt.Errorf(&quot;%s is required&quot;, envPurgeDSN)
++&#9;}
++&#9;// The purge role must not be the gateway&#x27;s: the gateway holds INSERT and
++&#9;// SELECT, this job holds EXECUTE on the purge and nothing else.
++&#9;if strings.TrimSpace(getenv(config.EnvDatabaseURL)) == s.dsn {
++&#9;&#9;return s, fmt.Errorf(&quot;%s must be a different login from %s&quot;, envPurgeDSN, config.EnvDatabaseURL)
++&#9;}
++&#9;if _, err := pgx.ParseConfig(s.dsn); err != nil {
++&#9;&#9;// The parser&#x27;s message can quote the string: say nothing about it.
++&#9;&#9;return s, fmt.Errorf(&quot;%s is not a valid PostgreSQL connection string&quot;, envPurgeDSN)
++&#9;}
++&#9;var err error
++&#9;if s.retention, err = audit.ParseRetentionDays(getenv(config.EnvAuditRetentionDays)); err != nil {
++&#9;&#9;return s, fmt.Errorf(&quot;%s: expected 30 to 3650 whole days&quot;, config.EnvAuditRetentionDays)
++&#9;}
++&#9;return s, nil
++}
++
++// coherentNow returns the instant the retention is counted from. It is the
++// earlier of this host&#x27;s clock and the database&#x27;s, after checking that they
++// agree within maxClockSkew: a cutoff ahead of the database clock is refused
++// by its floor, and a host far off would purge on a false date.
++func coherentNow(ctx context.Context, st store, now func() time.Time) (time.Time, error) {
++&#9;before := now()
++&#9;dbNow, err := st.DatabaseTime(ctx)
++&#9;if err != nil {
++&#9;&#9;return time.Time{}, fmt.Errorf(&quot;reading the database clock: %w&quot;, err)
++&#9;}
++&#9;after := now()
++&#9;if dbNow.Before(before.Add(-maxClockSkew)) || dbNow.After(after.Add(maxClockSkew)) {
++&#9;&#9;skew := dbNow.Sub(after).Round(time.Second)
++&#9;&#9;return time.Time{}, fmt.Errorf(&quot;the clock of this host and the clock of the database differ by %v, more than %v&quot;, skew, maxClockSkew)
++&#9;}
++&#9;if dbNow.Before(after) {
++&#9;&#9;return dbNow, nil
++&#9;}
++&#9;return after, nil
++}
++
++// postgresStore is the real store: the audit store plus the clock query.
++type postgresStore struct {
++&#9;*pgstore.Store
++&#9;db *sql.DB
++}
++
++func (p postgresStore) DatabaseTime(ctx context.Context) (time.Time, error) {
++&#9;var t time.Time
++&#9;err := p.db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&amp;t)
++&#9;return t, err
++}
++
++func (p postgresStore) Close() error { return p.db.Close() }
++
++func openPostgres(ctx context.Context, dsn string) (store, error) {
++&#9;cfg, err := pgx.ParseConfig(dsn)
++&#9;if err != nil {
++&#9;&#9;return nil, errors.New(&quot;invalid connection string&quot;)
++&#9;}
++&#9;if cfg.RuntimeParams[&quot;application_name&quot;] == &quot;&quot; {
++&#9;&#9;cfg.RuntimeParams[&quot;application_name&quot;] = &quot;audit-purge&quot;
++&#9;}
++&#9;db := stdlib.OpenDB(*cfg)
++&#9;db.SetMaxOpenConns(1)
++&#9;if err := db.PingContext(ctx); err != nil {
++&#9;&#9;_ = db.Close()
++&#9;&#9;return nil, err
++&#9;}
++&#9;s, err := pgstore.New(db)
++&#9;if err != nil {
++&#9;&#9;_ = db.Close()
++&#9;&#9;return nil, err
++&#9;}
++&#9;return postgresStore{Store: s, db: db}, nil
++}</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/cmd/audit-purge/main_test.go#L22">gateway/cmd/audit-purge/main_test.go:22</a><details><summary>Source changes · +239 −0</summary><pre>diff --git a/gateway/cmd/audit-purge/main_test.go b/gateway/cmd/audit-purge/main_test.go
+new file mode 100644
+index 0000000..be8e60a
+--- /dev/null
++++ b/gateway/cmd/audit-purge/main_test.go
+@@ -0,0 +1,239 @@
++package main
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++)
++
++const secretPassword = &quot;s3cr3t-p4ssw0rd&quot;
++
++var (
++&#9;fixedNow = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
++&#9;dsnFor   = &quot;postgres://purger:&quot; + secretPassword + &quot;@db.internal:5432/gateway&quot;
++)
++
++func env(kv ...string) func(string) string {
++&#9;m := map[string]string{}
++&#9;for i := 0; i &lt; len(kv); i += 2 {
++&#9;&#9;m[kv[i]] = kv[i+1]
++&#9;}
++&#9;return func(k string) string { return m[k] }
++}
++
++// fakeStore records what the command asked of the database.
++type fakeStore struct {
++&#9;dbTime     time.Time
++&#9;timeErr    error
++&#9;purgeErr   error
++&#9;deleted    int64
++&#9;cutoffs    []time.Time
++&#9;closed     bool
++&#9;purgeCalls int
++}
++
++func (f *fakeStore) DatabaseTime(context.Context) (time.Time, error) { return f.dbTime, f.timeErr }
++
++func (f *fakeStore) DeleteBefore(_ context.Context, cutoff time.Time) (int64, error) {
++&#9;f.purgeCalls++
++&#9;f.cutoffs = append(f.cutoffs, cutoff)
++&#9;return f.deleted, f.purgeErr
++}
++
++func (f *fakeStore) Close() error { f.closed = true; return nil }
++
++type harness struct {
++&#9;store      *fakeStore
++&#9;opened     int
++&#9;openErr    error
++&#9;openedWith string
++&#9;stderr     bytes.Buffer
++}
++
++func (h *harness) run(ctx context.Context, getenv func(string) string) int {
++&#9;return run(ctx, getenv, &amp;h.stderr, deps{
++&#9;&#9;now: func() time.Time { return fixedNow },
++&#9;&#9;open: func(_ context.Context, dsn string) (store, error) {
++&#9;&#9;&#9;h.opened++
++&#9;&#9;&#9;h.openedWith = dsn
++&#9;&#9;&#9;if h.openErr != nil {
++&#9;&#9;&#9;&#9;return nil, h.openErr
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return h.store, nil
++&#9;&#9;},
++&#9;})
++}
++
++func newHarness() *harness { return &amp;harness{store: &amp;fakeStore{dbTime: fixedNow}} }
++
++func TestConfigurationErrorsStopBeforeAnyConnection(t *testing.T) {
++&#9;cases := map[string]func(string) string{
++&#9;&#9;&quot;missing DSN&quot;:             env(),
++&#9;&#9;&quot;blank DSN&quot;:               env(envPurgeDSN, &quot;  &quot;),
++&#9;&#9;&quot;retention below 30&quot;:      env(envPurgeDSN, dsnFor, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, &quot;29&quot;),
++&#9;&#9;&quot;retention not a number&quot;:  env(envPurgeDSN, dsnFor, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, &quot;a year&quot;),
++&#9;&#9;&quot;retention above 3650&quot;:    env(envPurgeDSN, dsnFor, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, &quot;3651&quot;),
++&#9;&#9;&quot;the gateway&#x27;s own login&quot;: env(envPurgeDSN, dsnFor, &quot;GATEWAY_DATABASE_URL&quot;, dsnFor),
++&#9;&#9;&quot;unparsable DSN&quot;:          env(envPurgeDSN, &quot;postgres://purger:&quot;+secretPassword+&quot;@[bad&quot;),
++&#9;}
++&#9;for name, getenv := range cases {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;h := newHarness()
++
++&#9;&#9;&#9;code := h.run(context.Background(), getenv)
++
++&#9;&#9;&#9;if code != exitConfig {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;exit %d, want %d&quot;, code, exitConfig)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if h.opened != 0 {
++&#9;&#9;&#9;&#9;t.Error(&quot;the database was opened with an invalid configuration&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if strings.Contains(h.stderr.String(), secretPassword) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;the DSN leaked: %s&quot;, h.stderr.String())
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestPurgeUsesTheGatewayRetentionVariable(t *testing.T) {
++&#9;for name, tc := range map[string]struct {
++&#9;&#9;days string
++&#9;&#9;want time.Duration
++&#9;}{
++&#9;&#9;&quot;unset means the default of 365 days&quot;: {&quot;&quot;, 365 * 24 * time.Hour},
++&#9;&#9;&quot;the minimum of 30 days&quot;:              {&quot;30&quot;, 30 * 24 * time.Hour},
++&#9;&#9;&quot;a custom period&quot;:                     {&quot; 90 &quot;, 90 * 24 * time.Hour},
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;h := newHarness()
++&#9;&#9;&#9;h.store.deleted = 7
++
++&#9;&#9;&#9;code := h.run(context.Background(), env(envPurgeDSN, dsnFor, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, tc.days))
++
++&#9;&#9;&#9;if code != exitOK || h.opened != 1 || !h.store.closed {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;exit %d, opened %d, closed %v; stderr: %s&quot;, code, h.opened, h.store.closed, h.stderr.String())
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if h.openedWith != dsnFor {
++&#9;&#9;&#9;&#9;t.Error(&quot;the command did not connect with its own DSN&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if want := fixedNow.Add(-tc.want); len(h.store.cutoffs) != 1 || !h.store.cutoffs[0].Equal(want) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;cutoffs %v, want [%v]&quot;, h.store.cutoffs, want)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if out := h.stderr.String(); !strings.Contains(out, &quot;deleted=7&quot;) || strings.Contains(out, secretPassword) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;unexpected report: %s&quot;, out)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++// The cutoff must never be ahead of the clock the database applies its floor
++// with, and a clock too far off is no basis to delete anything.
++func TestPurgeChecksTheClockAgainstTheDatabase(t *testing.T) {
++&#9;retention := 30 * 24 * time.Hour
++&#9;for name, tc := range map[string]struct {
++&#9;&#9;dbOffset   time.Duration // database clock minus this host&#x27;s clock
++&#9;&#9;wantExit   int
++&#9;&#9;wantCutoff time.Time
++&#9;}{
++&#9;&#9;&quot;in step&quot;:                          {0, exitOK, fixedNow.Add(-retention)},
++&#9;&#9;&quot;database a little behind&quot;:         {-20 * time.Second, exitOK, fixedNow.Add(-20 * time.Second).Add(-retention)},
++&#9;&#9;&quot;database a little ahead&quot;:          {20 * time.Second, exitOK, fixedNow.Add(-retention)},
++&#9;&#9;&quot;database far behind this host&quot;:    {-2 * time.Minute, exitFailure, time.Time{}},
++&#9;&#9;&quot;database far ahead of this host&quot;:  {2 * time.Minute, exitFailure, time.Time{}},
++&#9;&#9;&quot;exactly at the tolerance, behind&quot;: {-maxClockSkew, exitOK, fixedNow.Add(-maxClockSkew).Add(-retention)},
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;h := newHarness()
++&#9;&#9;&#9;h.store.dbTime = fixedNow.Add(tc.dbOffset)
++
++&#9;&#9;&#9;code := h.run(context.Background(), env(envPurgeDSN, dsnFor, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, &quot;30&quot;))
++
++&#9;&#9;&#9;if code != tc.wantExit {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;exit %d, want %d; stderr: %s&quot;, code, tc.wantExit, h.stderr.String())
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if tc.wantExit != exitOK {
++&#9;&#9;&#9;&#9;if h.store.purgeCalls != 0 {
++&#9;&#9;&#9;&#9;&#9;t.Error(&quot;events were purged on a clock that disagrees with the database&quot;)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if !strings.Contains(h.stderr.String(), &quot;clock&quot;) {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;the failure does not mention the clock: %s&quot;, h.stderr.String())
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if len(h.store.cutoffs) != 1 || !h.store.cutoffs[0].Equal(tc.wantCutoff) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;cutoffs %v, want [%v]&quot;, h.store.cutoffs, tc.wantCutoff)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestFailuresAreReportedWithoutLeakingTheSecret(t *testing.T) {
++&#9;leak := fmt.Errorf(&quot;dial postgres://purger:%s@db.internal:5432/gateway: connection refused driver-canary&quot;, secretPassword)
++&#9;for name, tc := range map[string]struct {
++&#9;&#9;mutate  func(*harness)
++&#9;&#9;wantMsg string
++&#9;}{
++&#9;&#9;&quot;cannot connect&quot;: {func(h *harness) { h.openErr = leak }, &quot;connect&quot;},
++&#9;&#9;&quot;clock query fails&quot;: {func(h *harness) {
++&#9;&#9;&#9;h.store.timeErr = leak
++&#9;&#9;}, &quot;clock&quot;},
++&#9;&#9;&quot;database refuses the cutoff&quot;: {func(h *harness) {
++&#9;&#9;&#9;h.store.purgeErr = fmt.Errorf(&quot;pgstore: %w&quot;, audit.ErrInvalidRetention)
++&#9;&#9;}, &quot;refused&quot;},
++&#9;&#9;&quot;purge fails&quot;: {func(h *harness) {
++&#9;&#9;&#9;h.store.purgeErr = fmt.Errorf(&quot;%w: %w&quot;, audit.ErrUnavailable, leak)
++&#9;&#9;}, &quot;failed&quot;},
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;h := newHarness()
++&#9;&#9;&#9;tc.mutate(h)
++
++&#9;&#9;&#9;code := h.run(context.Background(), env(envPurgeDSN, dsnFor))
++
++&#9;&#9;&#9;out := h.stderr.String()
++&#9;&#9;&#9;if strings.Contains(out, &quot;driver-canary&quot;) {
++&#9;&#9;&#9;&#9;t.Error(&quot;raw driver diagnostic leaked&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if code != exitFailure {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;exit %d, want %d&quot;, code, exitFailure)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if strings.Contains(out, secretPassword) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;the password reached the output: %s&quot;, out)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if !strings.Contains(out, tc.wantMsg) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;output lacks %q: %s&quot;, tc.wantMsg, out)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if h.opened == 1 &amp;&amp; h.openErr == nil &amp;&amp; !h.store.closed {
++&#9;&#9;&#9;&#9;t.Error(&quot;the connection was not closed&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestACancelledRunStopsCleanly(t *testing.T) {
++&#9;h := newHarness()
++&#9;h.store.purgeErr = fmt.Errorf(&quot;%w: %w&quot;, audit.ErrUnavailable, context.Canceled)
++&#9;ctx, cancel := context.WithCancel(context.Background())
++&#9;cancel()
++
++&#9;code := h.run(ctx, env(envPurgeDSN, dsnFor))
++
++&#9;if code != exitFailure || !strings.Contains(h.stderr.String(), &quot;interrupted&quot;) {
++&#9;&#9;t.Fatalf(&quot;exit %d, stderr: %s&quot;, code, h.stderr.String())
++&#9;}
++}
++
++func TestNoErrorIsSwallowed(t *testing.T) {
++&#9;h := newHarness()
++&#9;h.store.purgeErr = errors.New(&quot;boom&quot;)
++
++&#9;if code := h.run(context.Background(), env(envPurgeDSN, dsnFor)); code != exitFailure {
++&#9;&#9;t.Fatalf(&quot;exit %d, want %d&quot;, code, exitFailure)
++&#9;}
++}</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/cmd/audit-purge/postgres_test.go#L41">gateway/cmd/audit-purge/postgres_test.go:41</a><details><summary>Source changes · +340 −0</summary><pre>diff --git a/gateway/cmd/audit-purge/postgres_test.go b/gateway/cmd/audit-purge/postgres_test.go
+new file mode 100644
+index 0000000..a014f6c
+--- /dev/null
++++ b/gateway/cmd/audit-purge/postgres_test.go
+@@ -0,0 +1,340 @@
++package main
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;path/filepath&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;_ &quot;github.com/jackc/pgx/v5/stdlib&quot; // database/sql driver &quot;pgx&quot;
++)
++
++// The PostgreSQL tests use a throwaway container started on first use, with a
++// random name and password, a port bound to 127.0.0.1 only, a tmpfs data
++// directory and no volume. Every test gets its own database and its own roles,
++// and the container is removed when the tests end.
++//
++//&#9;POSTGRES_IMAGE              image to run (default postgres:18-alpine)
++//&#9;AUDIT_PURGE_PG_REQUIRED=1   fail instead of skipping when Docker is missing
++
++const migrationsDir = &quot;../../migrations/sql&quot;
++
++var (
++&#9;pgOnce          sync.Once
++&#9;pgCleanup       func()
++&#9;pgHostDSN       string // DSN template: user, password, database
++&#9;pgSuperPassword string
++&#9;pgSkipWhy       string
++&#9;dbCount         atomic.Int64
++)
++
++func TestMain(m *testing.M) {
++&#9;code := m.Run()
++&#9;if pgCleanup != nil {
++&#9;&#9;pgCleanup()
++&#9;}
++&#9;os.Exit(code)
++}
++
++func randomHex(n int) string {
++&#9;b := make([]byte, n)
++&#9;if _, err := rand.Read(b); err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;return hex.EncodeToString(b)
++}
++
++func docker(args ...string) (string, error) {
++&#9;out, err := exec.Command(&quot;docker&quot;, args...).CombinedOutput()
++&#9;return strings.TrimSpace(string(out)), err
++}
++
++func startPostgres() (cleanup func(), template, password string, err error) {
++&#9;if _, err := exec.LookPath(&quot;docker&quot;); err != nil {
++&#9;&#9;return nil, &quot;&quot;, &quot;&quot;, fmt.Errorf(&quot;docker not found: %w&quot;, err)
++&#9;}
++&#9;image := os.Getenv(&quot;POSTGRES_IMAGE&quot;)
++&#9;if image == &quot;&quot; {
++&#9;&#9;image = &quot;postgres:18-alpine&quot;
++&#9;}
++&#9;name := &quot;audit-purge-pgtest-&quot; + randomHex(6)
++&#9;password = randomHex(16)
++&#9;if out, err := docker(&quot;run&quot;, &quot;-d&quot;, &quot;--rm&quot;, &quot;--name&quot;, name,
++&#9;&#9;&quot;-e&quot;, &quot;POSTGRES_PASSWORD=&quot;+password,
++&#9;&#9;&quot;-p&quot;, &quot;127.0.0.1::5432&quot;,
++&#9;&#9;&quot;--tmpfs&quot;, &quot;/var/lib/postgresql&quot;,
++&#9;&#9;image, &quot;-c&quot;, &quot;fsync=off&quot;, &quot;-c&quot;, &quot;max_connections=100&quot;); err != nil {
++&#9;&#9;return nil, &quot;&quot;, &quot;&quot;, fmt.Errorf(&quot;docker run %s: %v: %s&quot;, image, err, out)
++&#9;}
++&#9;cleanup = func() { _, _ = docker(&quot;rm&quot;, &quot;-f&quot;, name) }
++
++&#9;out, err := docker(&quot;port&quot;, name, &quot;5432/tcp&quot;)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, &quot;&quot;, &quot;&quot;, fmt.Errorf(&quot;docker port: %v: %s&quot;, err, out)
++&#9;}
++&#9;addr := strings.Fields(strings.Split(out, &quot;\n&quot;)[0])[0]
++&#9;if !strings.HasPrefix(addr, &quot;127.0.0.1:&quot;) {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, &quot;&quot;, &quot;&quot;, fmt.Errorf(&quot;container port is not bound to loopback: %s&quot;, addr)
++&#9;}
++&#9;template = fmt.Sprintf(&quot;postgres://%%s:%%s@%s/%%s?sslmode=disable&quot;, addr)
++
++&#9;db, err := sql.Open(&quot;pgx&quot;, fmt.Sprintf(template, &quot;postgres&quot;, password, &quot;postgres&quot;))
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, &quot;&quot;, &quot;&quot;, err
++&#9;}
++&#9;defer db.Close()
++&#9;deadline := time.Now().Add(90 * time.Second)
++&#9;for {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;&#9;err = db.PingContext(ctx)
++&#9;&#9;cancel()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;return cleanup, template, password, nil
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;cleanup()
++&#9;&#9;&#9;return nil, &quot;&quot;, &quot;&quot;, fmt.Errorf(&quot;postgres did not become ready: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;time.Sleep(300 * time.Millisecond)
++&#9;}
++}
++
++func requirePostgres(t *testing.T) {
++&#9;t.Helper()
++&#9;pgOnce.Do(func() {
++&#9;&#9;cleanup, template, password, err := startPostgres()
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;pgSkipWhy = err.Error()
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;pgCleanup, pgHostDSN, pgSuperPassword = cleanup, template, password
++&#9;})
++&#9;if pgSkipWhy != &quot;&quot; {
++&#9;&#9;if os.Getenv(&quot;AUDIT_PURGE_PG_REQUIRED&quot;) == &quot;1&quot; {
++&#9;&#9;&#9;t.Fatal(&quot;PostgreSQL is required: &quot; + pgSkipWhy)
++&#9;&#9;}
++&#9;&#9;t.Skip(&quot;no PostgreSQL available: &quot; + pgSkipWhy)
++&#9;}
++}
++
++func readMigration(t *testing.T, name string) string {
++&#9;t.Helper()
++&#9;b, err := os.ReadFile(filepath.Join(filepath.FromSlash(migrationsDir), name))
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;migration %s: %v&quot;, name, err)
++&#9;}
++&#9;return string(b)
++}
++
++func superuserDSN(database string) string {
++&#9;return fmt.Sprintf(pgHostDSN, &quot;postgres&quot;, pgSuperPassword, database)
++}
++
++// auditDatabase is a database with 0027 and 0028 applied and two roles: the
++// purge job&#x27;s and the gateway&#x27;s.
++type auditDatabase struct {
++&#9;Admin       *sql.DB
++&#9;PurgeDSN    string
++&#9;GatewayDSN  string
++&#9;purgeRole   string
++&#9;gatewayRole string
++}
++
++func newAuditDatabase(t *testing.T) auditDatabase {
++&#9;t.Helper()
++&#9;requirePostgres(t)
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++
++&#9;boot, err := sql.Open(&quot;pgx&quot;, superuserDSN(&quot;postgres&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer boot.Close()
++&#9;n := dbCount.Add(1)
++&#9;name := fmt.Sprintf(&quot;auditpurge_%d&quot;, n)
++&#9;if _, err := boot.ExecContext(ctx, &quot;CREATE DATABASE &quot;+name); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;admin, err := sql.Open(&quot;pgx&quot;, superuserDSN(name))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { admin.Close() })
++&#9;for _, m := range []string{&quot;0027_audit.up.sql&quot;, &quot;0028_audit_purge_minimum_retention.up.sql&quot;} {
++&#9;&#9;if _, err := admin.ExecContext(ctx, readMigration(t, m)); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;apply %s: %v&quot;, m, err)
++&#9;&#9;}
++&#9;}
++
++&#9;d := auditDatabase{Admin: admin, purgeRole: fmt.Sprintf(&quot;purge_job_%d&quot;, n), gatewayRole: fmt.Sprintf(&quot;gateway_app_%d&quot;, n)}
++&#9;for _, r := range []string{d.purgeRole, d.gatewayRole} {
++&#9;&#9;if _, err := admin.ExecContext(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD &#x27;pw-%s-%s&#x27;`, r, r, &quot;s3cr3t&quot;)); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;t.Cleanup(func() {
++&#9;&#9;&#9;if b, err := sql.Open(&quot;pgx&quot;, superuserDSN(&quot;postgres&quot;)); err == nil {
++&#9;&#9;&#9;&#9;_, _ = b.Exec(&quot;DROP ROLE IF EXISTS &quot; + r)
++&#9;&#9;&#9;&#9;b.Close()
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++&#9;mustExec(t, admin, fmt.Sprintf(`GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO %s`, d.purgeRole))
++&#9;mustExec(t, admin, fmt.Sprintf(`GRANT INSERT, SELECT ON audit_events TO %s`, d.gatewayRole))
++&#9;d.PurgeDSN = fmt.Sprintf(pgHostDSN, d.purgeRole, &quot;pw-&quot;+d.purgeRole+&quot;-s3cr3t&quot;, name)
++&#9;d.GatewayDSN = fmt.Sprintf(pgHostDSN, d.gatewayRole, &quot;pw-&quot;+d.gatewayRole+&quot;-s3cr3t&quot;, name)
++&#9;return d
++}
++
++func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
++&#9;t.Helper()
++&#9;if _, err := db.Exec(q, args...); err != nil {
++&#9;&#9;t.Fatalf(&quot;%v\n--\n%.200s&quot;, err, q)
++&#9;}
++}
++
++// seed inserts an event whose age is measured on the clock of the database.
++func (d auditDatabase) seed(t *testing.T, age string) {
++&#9;t.Helper()
++&#9;mustExec(t, d.Admin, `INSERT INTO audit_events (id, occurred_at, tenant_id, actor_id, correlation_id, operation, outcome, reason, resource_type)
++&#9;&#9;VALUES (gen_random_uuid(), clock_timestamp() - $1::interval, &#x27;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&#x27;, &#x27;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&#x27;,
++&#9;&#9;        &#x27;0123456789abcdef0123456789abcdef&#x27;, &#x27;session.read&#x27;, &#x27;deny&#x27;, &#x27;session_private&#x27;, &#x27;session&#x27;)`, age)
++}
++
++func (d auditDatabase) count(t *testing.T) int {
++&#9;t.Helper()
++&#9;var n int
++&#9;if err := d.Admin.QueryRow(`SELECT count(*) FROM audit_events`).Scan(&amp;n); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return n
++}
++
++// runReal runs the command against PostgreSQL with the given clock offset.
++func runReal(t *testing.T, dsn string, offset time.Duration, extra ...string) (int, string) {
++&#9;t.Helper()
++&#9;var stderr bytes.Buffer
++&#9;kv := append([]string{envPurgeDSN, dsn}, extra...)
++&#9;code := run(context.Background(), env(kv...), &amp;stderr, deps{
++&#9;&#9;now:  func() time.Time { return time.Now().Add(offset) },
++&#9;&#9;open: openPostgres,
++&#9;})
++&#9;return code, stderr.String()
++}
++
++func TestPurgeAgainstPostgresWithTheRestrictedRole(t *testing.T) {
++&#9;d := newAuditDatabase(t)
++&#9;d.seed(t, &quot;31 days&quot;)
++&#9;d.seed(t, &quot;30 days 1 minute&quot;)
++&#9;d.seed(t, &quot;29 days 23 hours&quot;)
++&#9;d.seed(t, &quot;1 hour&quot;)
++
++&#9;code, out := runReal(t, d.PurgeDSN, 0, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, &quot;30&quot;)
++
++&#9;if code != exitOK || !strings.Contains(out, &quot;deleted=2&quot;) {
++&#9;&#9;t.Fatalf(&quot;exit %d: %s&quot;, code, out)
++&#9;}
++&#9;if n := d.count(t); n != 2 {
++&#9;&#9;t.Fatalf(&quot;%d events left, want the two within 30 days&quot;, n)
++&#9;}
++&#9;if strings.Contains(out, &quot;s3cr3t&quot;) {
++&#9;&#9;t.Errorf(&quot;the password reached the output: %s&quot;, out)
++&#9;}
++}
++
++func TestPurgeKeepsEverythingYoungerThanALongerRetention(t *testing.T) {
++&#9;d := newAuditDatabase(t)
++&#9;d.seed(t, &quot;100 days&quot;)
++&#9;d.seed(t, &quot;89 days&quot;)
++
++&#9;code, out := runReal(t, d.PurgeDSN, 0, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, &quot;90&quot;)
++
++&#9;if code != exitOK || d.count(t) != 1 {
++&#9;&#9;t.Fatalf(&quot;exit %d, %d events: %s&quot;, code, d.count(t), out)
++&#9;}
++}
++
++// Clock coherence against the real database clock: a host slightly ahead is
++// not refused by the 30 day floor, a host slightly behind purges less, and a
++// host far off purges nothing.
++func TestPurgeClockCoherenceAgainstPostgres(t *testing.T) {
++&#9;t.Run(&quot;a host 30 seconds ahead is not refused by the database floor&quot;, func(t *testing.T) {
++&#9;&#9;d := newAuditDatabase(t)
++&#9;&#9;d.seed(t, &quot;30 days 10 seconds&quot;) // older than the database&#x27;s 30 days, younger than the host&#x27;s
++&#9;&#9;d.seed(t, &quot;1 hour&quot;)
++
++&#9;&#9;code, out := runReal(t, d.PurgeDSN, 30*time.Second, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, &quot;30&quot;)
++
++&#9;&#9;if code != exitOK {
++&#9;&#9;&#9;t.Fatalf(&quot;exit %d: %s&quot;, code, out)
++&#9;&#9;}
++&#9;&#9;if n := d.count(t); n != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;%d events left, want 1: the event older than 30 days on the database clock goes&quot;, n)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;a host 30 seconds behind purges less, never more&quot;, func(t *testing.T) {
++&#9;&#9;d := newAuditDatabase(t)
++&#9;&#9;d.seed(t, &quot;30 days 10 seconds&quot;)
++
++&#9;&#9;code, out := runReal(t, d.PurgeDSN, -30*time.Second, &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;, &quot;30&quot;)
++
++&#9;&#9;if code != exitOK || d.count(t) != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;exit %d, %d events: %s&quot;, code, d.count(t), out)
++&#9;&#9;}
++&#9;})
++
++&#9;for name, offset := range map[string]time.Duration{&quot;ahead&quot;: 2 * time.Minute, &quot;behind&quot;: -2 * time.Minute} {
++&#9;&#9;t.Run(&quot;a host two minutes &quot;+name+&quot; purges nothing&quot;, func(t *testing.T) {
++&#9;&#9;&#9;d := newAuditDatabase(t)
++&#9;&#9;&#9;d.seed(t, &quot;400 days&quot;)
++
++&#9;&#9;&#9;code, out := runReal(t, d.PurgeDSN, offset)
++
++&#9;&#9;&#9;if code != exitFailure || d.count(t) != 1 || !strings.Contains(out, &quot;clock&quot;) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;exit %d, %d events: %s&quot;, code, d.count(t), out)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestPurgeWithTheGatewayLoginFailsAndDeletesNothing(t *testing.T) {
++&#9;d := newAuditDatabase(t)
++&#9;d.seed(t, &quot;400 days&quot;)
++
++&#9;code, out := runReal(t, d.GatewayDSN, 0)
++
++&#9;if code != exitFailure {
++&#9;&#9;t.Fatalf(&quot;exit %d: %s&quot;, code, out)
++&#9;}
++&#9;if d.count(t) != 1 {
++&#9;&#9;t.Fatal(&quot;the gateway role deleted an event&quot;)
++&#9;}
++&#9;if strings.Contains(out, &quot;s3cr3t&quot;) {
++&#9;&#9;t.Errorf(&quot;the password reached the output: %s&quot;, out)
++&#9;}
++}
++
++func TestPurgeFailsCleanlyOnAnUnreachableOrWrongDatabase(t *testing.T) {
++&#9;d := newAuditDatabase(t)
++&#9;wrongPassword := strings.Replace(d.PurgeDSN, &quot;s3cr3t&quot;, &quot;wr0ng-p4ss&quot;, 1)
++
++&#9;code, out := runReal(t, wrongPassword, 0)
++
++&#9;if code != exitFailure || strings.Contains(out, &quot;wr0ng-p4ss&quot;) || strings.Contains(out, &quot;s3cr3t&quot;) {
++&#9;&#9;t.Fatalf(&quot;exit %d, output: %s&quot;, code, out)
++&#9;}
++}</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/internal/audit/pgstore/doc.go#L1">gateway/internal/audit/pgstore/doc.go:1</a><details><summary>Source changes · +4 −1</summary><pre>diff --git a/gateway/internal/audit/pgstore/doc.go b/gateway/internal/audit/pgstore/doc.go
+index b2d850a..ddc1a6c 100644
+--- a/gateway/internal/audit/pgstore/doc.go
++++ b/gateway/internal/audit/pgstore/doc.go
+@@ -57,7 +57,10 @@
+ //&#9;GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO gateway_platform;
+ //
+ // The retention period and its bounds are those of audit.Retention and
+-// audit.Purge. The store applies the cutoff it is given.
++// audit.Purge. The store applies the cutoff it is given. Migration 0028 makes
++// the function itself refuse a cutoff younger than 30 days (SQLSTATE 22023,
++// reported by DeleteBefore as audit.ErrInvalidRetention) whoever calls it; the
++// periodic job is cmd/audit-purge.
+ //
+ // # Errors
+ //</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/internal/audit/pgstore/errors.go#L17">gateway/internal/audit/pgstore/errors.go:17</a><details><summary>Source changes · +3 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/errors.go b/gateway/internal/audit/pgstore/errors.go
+index 6eb3d84..760e494 100644
+--- a/gateway/internal/audit/pgstore/errors.go
++++ b/gateway/internal/audit/pgstore/errors.go
+@@ -6,6 +6,9 @@ import &quot;errors&quot;
+ const (
+ &#9;sqlNotNullViolation = &quot;23502&quot;
+ &#9;sqlCheckViolation   = &quot;23514&quot;
++&#9;// sqlInvalidParameterValue is what audit_purge_before() raises for a
++&#9;// cutoff younger than the minimum retention (migration 0028).
++&#9;sqlInvalidParameterValue = &quot;22023&quot;
+ )
+
+ // sqlState returns the SQLSTATE of a driver error, or &quot;&quot;. It reads it through</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/internal/audit/pgstore/purge_floor_test.go#L34">gateway/internal/audit/pgstore/purge_floor_test.go:34</a><details><summary>Source changes · +372 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/purge_floor_test.go b/gateway/internal/audit/pgstore/purge_floor_test.go
+new file mode 100644
+index 0000000..8d5b497
+--- /dev/null
++++ b/gateway/internal/audit/pgstore/purge_floor_test.go
+@@ -0,0 +1,372 @@
++package pgstore_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/jackc/pgx/v5/pgconn&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/pgstore&quot;
++)
++
++const (
++&#9;up27   = &quot;0027_audit.up.sql&quot;
++&#9;down27 = &quot;0027_audit.down.sql&quot;
++&#9;up28   = &quot;0028_audit_purge_minimum_retention.up.sql&quot;
++&#9;down28 = &quot;0028_audit_purge_minimum_retention.down.sql&quot;
++
++&#9;// What the SQL function computes its floor from: a statement clock and a
++&#9;// fixed number of hours, so that a daylight saving change in the session
++&#9;// time zone cannot move the bound.
++&#9;atFloor = `statement_timestamp() - interval &#x27;720 hours&#x27;`
++)
++
++// invalidParameter is the SQLSTATE of a refused cutoff.
++const invalidParameter = &quot;22023&quot;
++
++func sqlState(err error) string {
++&#9;var pg *pgconn.PgError
++&#9;if errors.As(err, &amp;pg) {
++&#9;&#9;return pg.Code
++&#9;}
++&#9;return &quot;&quot;
++}
++
++// platformRoles creates the two roles of a deployment on database name: one for
++// the gateway (INSERT, SELECT) and one for the purge job (EXECUTE only).
++func platformRoles(t *testing.T, admin *sql.DB, name string) (app, platform string) {
++&#9;t.Helper()
++&#9;suffix := strings.ReplaceAll(name, &quot;auditstore_&quot;, &quot;&quot;)
++&#9;app, platform = &quot;floor_app_&quot;+suffix, &quot;floor_platform_&quot;+suffix
++&#9;for _, r := range []string{app, platform} {
++&#9;&#9;mustExec(t, admin, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD &#x27;pw-%s&#x27;`, r, r))
++&#9;&#9;t.Cleanup(func() {
++&#9;&#9;&#9;if a, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, pgPassword, &quot;postgres&quot;)); err == nil {
++&#9;&#9;&#9;&#9;_, _ = a.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS %s`, r))
++&#9;&#9;&#9;&#9;a.Close()
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++&#9;mustExec(t, admin, fmt.Sprintf(`GRANT INSERT, SELECT ON audit_events TO %s`, app))
++&#9;mustExec(t, admin, fmt.Sprintf(`GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO %s`, platform))
++&#9;return app, platform
++}
++
++// seedAges inserts one event per age, using the clock of the database, and
++// returns nothing: tests count rows.
++func seedAges(t *testing.T, admin *sql.DB, ages ...string) {
++&#9;t.Helper()
++&#9;for _, age := range ages {
++&#9;&#9;mustExec(t, admin, `INSERT INTO audit_events (id, occurred_at, tenant_id, actor_id, correlation_id, operation, outcome, reason, resource_type)
++&#9;&#9;&#9;VALUES (gen_random_uuid(), clock_timestamp() - $1::interval, $2, $3, $4, &#x27;session.read&#x27;, &#x27;deny&#x27;, &#x27;session_private&#x27;, &#x27;session&#x27;)`,
++&#9;&#9;&#9;age, tenantAID, aliceID, corrHex)
++&#9;}
++}
++
++// functionState is everything about audit_purge_before that a migration must
++// keep or restore: who owns it, how it runs and who may call it.
++type functionState struct {
++&#9;Owner, ACL, Config, Comment string
++&#9;SecurityDefiner             bool
++&#9;Definition                  string
++}
++
++func readFunction(t *testing.T, db *sql.DB) functionState {
++&#9;t.Helper()
++&#9;var s functionState
++&#9;err := db.QueryRow(`
++&#9;&#9;SELECT pg_get_userbyid(p.proowner), coalesce(p.proacl::text, &#x27;&#x27;), coalesce(p.proconfig::text, &#x27;&#x27;),
++&#9;&#9;       coalesce(obj_description(p.oid, &#x27;pg_proc&#x27;), &#x27;&#x27;), p.prosecdef, pg_get_functiondef(p.oid)
++&#9;&#9;FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
++&#9;&#9;WHERE n.nspname = &#x27;public&#x27; AND p.proname = &#x27;audit_purge_before&#x27;`).
++&#9;&#9;Scan(&amp;s.Owner, &amp;s.ACL, &amp;s.Config, &amp;s.Comment, &amp;s.SecurityDefiner, &amp;s.Definition)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return s
++}
++
++// The floor lives in SQL: a role that holds nothing but EXECUTE and calls the
++// function by hand meets the same limit as the command does.
++func TestPurgeFunctionRefusesCutoffsYoungerThanThirtyDays(t *testing.T) {
++&#9;name, admin := newDatabase(t, 4)
++&#9;mustExec(t, admin, readMigration(t, up27))
++&#9;mustExec(t, admin, readMigration(t, up28))
++&#9;_, platform := platformRoles(t, admin, name)
++&#9;db := rolePool(t, name, platform)
++&#9;seedAges(t, admin, &quot;40 days&quot;, &quot;29 days&quot;, &quot;1 hour&quot;)
++
++&#9;for label, cutoff := range map[string]string{
++&#9;&#9;&quot;one microsecond inside the bound&quot;: atFloor + ` + interval &#x27;1 microsecond&#x27;`,
++&#9;&#9;&quot;29 days&quot;:                          `statement_timestamp() - interval &#x27;29 days&#x27;`,
++&#9;&#9;&quot;now&quot;:                              `statement_timestamp()`,
++&#9;&#9;&quot;the future&quot;:                       `statement_timestamp() + interval &#x27;1 day&#x27;`,
++&#9;&#9;&quot;infinity&quot;:                         `&#x27;infinity&#x27;::timestamptz`,
++&#9;&#9;&quot;null&quot;:                             `NULL::timestamptz`,
++&#9;} {
++&#9;&#9;_, err := db.Exec(`SELECT audit_purge_before(` + cutoff + `)`)
++&#9;&#9;if sqlState(err) != invalidParameter {
++&#9;&#9;&#9;t.Errorf(&quot;%s: SQLSTATE %q (%v), want %s&quot;, label, sqlState(err), err, invalidParameter)
++&#9;&#9;}
++&#9;}
++&#9;if n := count(t, admin, &quot;audit_events&quot;); n != 3 {
++&#9;&#9;t.Fatalf(&quot;a refused purge deleted rows: %d left, want 3&quot;, n)
++&#9;}
++
++&#9;// The bound itself is allowed, and so is anything older, -infinity included.
++&#9;var deleted int64
++&#9;if err := db.QueryRow(`SELECT audit_purge_before(` + atFloor + `)`).Scan(&amp;deleted); err != nil || deleted != 1 {
++&#9;&#9;t.Fatalf(&quot;a cutoff exactly 30 days old: deleted %d, %v; want 1&quot;, deleted, err)
++&#9;}
++&#9;if err := db.QueryRow(`SELECT audit_purge_before(&#x27;-infinity&#x27;::timestamptz)`).Scan(&amp;deleted); err != nil || deleted != 0 {
++&#9;&#9;t.Fatalf(&quot;-infinity: deleted %d, %v; want 0&quot;, deleted, err)
++&#9;}
++&#9;if n := count(t, admin, &quot;audit_events&quot;); n != 2 {
++&#9;&#9;t.Fatalf(&quot;%d rows left, want the two younger than 30 days&quot;, n)
++&#9;}
++}
++
++func TestPurgeFloorIgnoresTheSessionTimeZone(t *testing.T) {
++&#9;name, admin := newDatabase(t, 4)
++&#9;mustExec(t, admin, readMigration(t, up27))
++&#9;mustExec(t, admin, readMigration(t, up28))
++&#9;_, platform := platformRoles(t, admin, name)
++&#9;db := rolePool(t, name, platform)
++
++&#9;for _, zone := range []string{&quot;UTC&quot;, &quot;Pacific/Auckland&quot;, &quot;America/New_York&quot;} {
++&#9;&#9;conn, err := db.Conn(context.Background())
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if _, err := conn.ExecContext(context.Background(), `SET TIME ZONE &#x27;`+zone+`&#x27;`); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;var n int64
++&#9;&#9;if err := conn.QueryRowContext(context.Background(), `SELECT audit_purge_before(`+atFloor+`)`).Scan(&amp;n); err != nil {
++&#9;&#9;&#9;t.Errorf(&quot;%s: the bound is refused: %v&quot;, zone, err)
++&#9;&#9;}
++&#9;&#9;_, err = conn.ExecContext(context.Background(), `SELECT audit_purge_before(`+atFloor+` + interval &#x27;1 microsecond&#x27;)`)
++&#9;&#9;if sqlState(err) != invalidParameter {
++&#9;&#9;&#9;t.Errorf(&quot;%s: one microsecond inside the bound: %v&quot;, zone, err)
++&#9;&#9;}
++&#9;&#9;conn.Close()
++&#9;}
++}
++
++// The checks are the function&#x27;s own: neither a flag set by the caller nor a
++// transaction that began long ago loosens them, and a refusal leaves the rows
++// and the purge flag as they were.
++func TestRefusedPurgeRollsBackAndLeavesNoFlag(t *testing.T) {
++&#9;name, admin := newDatabase(t, 4)
++&#9;mustExec(t, admin, readMigration(t, up27))
++&#9;mustExec(t, admin, readMigration(t, up28))
++&#9;_, platform := platformRoles(t, admin, name)
++&#9;db := rolePool(t, name, platform)
++&#9;seedAges(t, admin, &quot;40 days&quot;, &quot;1 hour&quot;)
++
++&#9;tx, err := db.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := tx.Exec(`SET LOCAL audit.purge = &#x27;on&#x27;`); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := tx.Exec(`SELECT audit_purge_before(statement_timestamp())`); sqlState(err) != invalidParameter {
++&#9;&#9;t.Fatalf(&quot;refusal: %v&quot;, err)
++&#9;}
++&#9;if err := tx.Rollback(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;if n := count(t, admin, &quot;audit_events&quot;); n != 2 {
++&#9;&#9;t.Fatalf(&quot;%d rows left, want 2&quot;, n)
++&#9;}
++&#9;var flag string
++&#9;if err := db.QueryRow(`SELECT coalesce(current_setting(&#x27;audit.purge&#x27;, true), &#x27;&#x27;)`).Scan(&amp;flag); err != nil || flag == &quot;on&quot; {
++&#9;&#9;t.Fatalf(&quot;the purge flag is %q after the rollback (%v)&quot;, flag, err)
++&#9;}
++
++&#9;// A purge that succeeds inside a transaction that is then rolled back
++&#9;// restores the rows too.
++&#9;tx, _ = db.Begin()
++&#9;var n int64
++&#9;if err := tx.QueryRow(`SELECT audit_purge_before(` + atFloor + `)`).Scan(&amp;n); err != nil || n != 1 {
++&#9;&#9;t.Fatalf(&quot;%d, %v&quot;, n, err)
++&#9;}
++&#9;_ = tx.Rollback()
++&#9;if got := count(t, admin, &quot;audit_events&quot;); got != 2 {
++&#9;&#9;t.Fatalf(&quot;a rolled back purge left %d rows, want 2&quot;, got)
++&#9;}
++}
++
++// 0028 only replaces the body: owner, SECURITY DEFINER, search path and the
++// grants of the platform role are untouched, and the gateway role still
++// cannot purge.
++func TestMigrationKeepsTheRestrictedRights(t *testing.T) {
++&#9;name, admin := newDatabase(t, 4)
++&#9;mustExec(t, admin, readMigration(t, up27))
++&#9;app, platform := platformRoles(t, admin, name)
++&#9;before := readFunction(t, admin)
++
++&#9;mustExec(t, admin, readMigration(t, up28))
++&#9;after := readFunction(t, admin)
++
++&#9;if before.Owner != after.Owner || before.ACL != after.ACL || before.Config != after.Config || before.SecurityDefiner != after.SecurityDefiner {
++&#9;&#9;t.Fatalf(&quot;rights changed.\nbefore: %+v\nafter:  %+v&quot;, before, after)
++&#9;}
++&#9;if !after.SecurityDefiner || !strings.Contains(after.Config, &quot;search_path=pg_catalog, pg_temp&quot;) {
++&#9;&#9;t.Fatalf(&quot;the function lost its definer rights or its search path: %+v&quot;, after)
++&#9;}
++&#9;// An ACL entry without a role name is PUBLIC.
++&#9;if strings.Contains(after.ACL, &quot;{=&quot;) || strings.Contains(after.ACL, &quot;,=&quot;) {
++&#9;&#9;t.Fatalf(&quot;PUBLIC can execute the function: %s&quot;, after.ACL)
++&#9;}
++&#9;if before.Definition == after.Definition {
++&#9;&#9;t.Fatal(&quot;the migration did not change the function&quot;)
++&#9;}
++&#9;appDB := rolePool(t, name, app)
++&#9;if _, err := appDB.Exec(`SELECT audit_purge_before(` + atFloor + `)`); sqlState(err) != &quot;42501&quot; {
++&#9;&#9;t.Fatalf(&quot;the gateway role: %v, want insufficient_privilege&quot;, err)
++&#9;}
++&#9;platformDB := rolePool(t, name, platform)
++&#9;if _, err := platformDB.Exec(`SELECT audit_purge_before(` + atFloor + `)`); err != nil {
++&#9;&#9;t.Fatalf(&quot;the platform role lost its grant: %v&quot;, err)
++&#9;}
++&#9;if _, err := platformDB.Exec(`DELETE FROM audit_events`); err == nil {
++&#9;&#9;t.Fatal(&quot;the platform role deletes outside the function&quot;)
++&#9;}
++}
++
++// 0027 alone keeps its behaviour: the floor comes only with 0028.
++func TestMigration0027AloneAcceptsAnyCutoff(t *testing.T) {
++&#9;name, admin := newDatabase(t, 4)
++&#9;mustExec(t, admin, readMigration(t, up27))
++&#9;_, platform := platformRoles(t, admin, name)
++&#9;seedAges(t, admin, &quot;1 hour&quot;)
++
++&#9;var n int64
++&#9;err := rolePool(t, name, platform).QueryRow(`SELECT audit_purge_before(statement_timestamp())`).Scan(&amp;n)
++
++&#9;if err != nil || n != 1 {
++&#9;&#9;t.Fatalf(&quot;0027 alone: deleted %d, %v; want 1&quot;, n, err)
++&#9;}
++}
++
++func TestMigration0028RequiresAndRollsBackToTheJournal(t *testing.T) {
++&#9;t.Run(&quot;refuses a database without 0027 and leaves nothing&quot;, func(t *testing.T) {
++&#9;&#9;db := emptyDB(t, 2)
++&#9;&#9;if _, err := db.Exec(readMigration(t, up28)); err == nil {
++&#9;&#9;&#9;t.Fatal(&quot;0028 applied without 0027&quot;)
++&#9;&#9;}
++&#9;&#9;if left := catalog(t, db); len(left) != 0 {
++&#9;&#9;&#9;t.Fatalf(&quot;a refused migration left objects: %v&quot;, left)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;down restores 0027 byte for byte, keeps rows and grants, and up reapplies&quot;, func(t *testing.T) {
++&#9;&#9;name, admin := newDatabase(t, 4)
++&#9;&#9;mustExec(t, admin, readMigration(t, &quot;0001_identity_tenancy.up.sql&quot;))
++&#9;&#9;mustExec(t, admin, readMigration(t, up27))
++&#9;&#9;_, platform := platformRoles(t, admin, name)
++&#9;&#9;seedAges(t, admin, &quot;1 hour&quot;)
++&#9;&#9;with27, catalog27 := readFunction(t, admin), catalog(t, admin)
++
++&#9;&#9;mustExec(t, admin, readMigration(t, up28))
++&#9;&#9;with28, catalog28 := readFunction(t, admin), catalog(t, admin)
++&#9;&#9;if !reflect.DeepEqual(catalog27, catalog28) {
++&#9;&#9;&#9;t.Fatalf(&quot;0028 added or dropped objects.\n0027: %v\n0028: %v&quot;, catalog27, catalog28)
++&#9;&#9;}
++&#9;&#9;mustExec(t, admin, readMigration(t, up28)) // applying twice is harmless
++&#9;&#9;if !reflect.DeepEqual(with28, readFunction(t, admin)) {
++&#9;&#9;&#9;t.Fatal(&quot;applying 0028 twice changed the function&quot;)
++&#9;&#9;}
++
++&#9;&#9;mustExec(t, admin, readMigration(t, down28))
++&#9;&#9;if got := readFunction(t, admin); !reflect.DeepEqual(with27, got) {
++&#9;&#9;&#9;t.Fatalf(&quot;the rollback did not restore 0027.\nwant: %+v\ngot:  %+v&quot;, with27, got)
++&#9;&#9;}
++&#9;&#9;if got := catalog(t, admin); !reflect.DeepEqual(catalog27, got) {
++&#9;&#9;&#9;t.Fatalf(&quot;the rollback changed the schema: %v&quot;, got)
++&#9;&#9;}
++&#9;&#9;mustExec(t, admin, readMigration(t, down28)) // and so is rolling back twice
++&#9;&#9;if n := count(t, admin, &quot;audit_events&quot;); n != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;the rollback touched the journal: %d rows&quot;, n)
++&#9;&#9;}
++&#9;&#9;var n int64
++&#9;&#9;if err := rolePool(t, name, platform).QueryRow(`SELECT audit_purge_before(statement_timestamp())`).Scan(&amp;n); err != nil || n != 1 {
++&#9;&#9;&#9;t.Fatalf(&quot;after the rollback the platform role purges %d, %v; want 1&quot;, n, err)
++&#9;&#9;}
++
++&#9;&#9;mustExec(t, admin, readMigration(t, up28))
++&#9;&#9;if got := readFunction(t, admin); !reflect.DeepEqual(with28, got) {
++&#9;&#9;&#9;t.Fatalf(&quot;the reapplied function differs.\nfirst: %+v\nagain: %+v&quot;, with28, got)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;rolling 0027 back first still leaves nothing, and 0028 down then does nothing&quot;, func(t *testing.T) {
++&#9;&#9;db := emptyDB(t, 2)
++&#9;&#9;mustExec(t, db, readMigration(t, up27))
++&#9;&#9;mustExec(t, db, readMigration(t, up28))
++
++&#9;&#9;mustExec(t, db, readMigration(t, down27))
++&#9;&#9;if left := catalog(t, db); len(left) != 0 {
++&#9;&#9;&#9;t.Fatalf(&quot;rolling back 0027 over 0028 left objects: %v&quot;, left)
++&#9;&#9;}
++&#9;&#9;mustExec(t, db, readMigration(t, down28))
++&#9;&#9;if left := catalog(t, db); len(left) != 0 {
++&#9;&#9;&#9;t.Fatalf(&quot;0028 down brought the function back: %v&quot;, left)
++&#9;&#9;}
++&#9;})
++}
++
++// The Go side meets the same refusal as a typed error, and the clock of the
++// caller is compared with the clock the database applies.
++func TestStoreReportsARefusedCutoffAndFollowsTheDatabaseClock(t *testing.T) {
++&#9;name, admin := newDatabase(t, 4)
++&#9;mustExec(t, admin, readMigration(t, up27))
++&#9;mustExec(t, admin, readMigration(t, up28))
++&#9;_, platform := platformRoles(t, admin, name)
++&#9;store, _ := pgstore.New(rolePool(t, name, platform))
++&#9;retention, err := audit.NewRetention(audit.MinRetention)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;var dbNow time.Time
++&#9;before := time.Now()
++&#9;if err := admin.QueryRow(`SELECT clock_timestamp()`).Scan(&amp;dbNow); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;after := time.Now()
++&#9;if dbNow.Before(before.Add(-time.Second)) || dbNow.After(after.Add(time.Second)) {
++&#9;&#9;t.Fatalf(&quot;the clock of the database (%v) is not within a second of the test clock (%v to %v): the checks below would prove nothing&quot;, dbNow, before, after)
++&#9;}
++&#9;seedAges(t, admin, &quot;31 days&quot;, &quot;29 days&quot;)
++
++&#9;// A caller whose clock is one minute ahead of the database cuts one minute
++&#9;// too young: the database refuses.
++&#9;n, err := audit.Purge(context.Background(), store, retention, time.Now().Add(time.Minute))
++&#9;if !errors.Is(err, audit.ErrInvalidRetention) || n != 0 {
++&#9;&#9;t.Fatalf(&quot;a caller clock ahead: deleted %d, %v; want ErrInvalidRetention&quot;, n, err)
++&#9;}
++&#9;if got := count(t, admin, &quot;audit_events&quot;); got != 2 {
++&#9;&#9;t.Fatalf(&quot;%d rows left after the refusal, want 2&quot;, got)
++&#9;}
++
++&#9;// A caller that is behind or on time is accepted at the minimum.
++&#9;n, err = audit.Purge(context.Background(), store, retention, time.Now())
++&#9;if err != nil || n != 1 {
++&#9;&#9;t.Fatalf(&quot;a caller clock on time: deleted %d, %v; want 1&quot;, n, err)
++&#9;}
++&#9;n, err = audit.Purge(context.Background(), store, retention, time.Now().Add(-time.Minute))
++&#9;if err != nil || n != 0 {
++&#9;&#9;t.Fatalf(&quot;a caller clock behind: deleted %d, %v; want 0&quot;, n, err)
++&#9;}
++}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/internal/audit/pgstore/store.go#L31">gateway/internal/audit/pgstore/store.go:31</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/store.go b/gateway/internal/audit/pgstore/store.go
+index 0c8cddc..27c9cb2 100644
+--- a/gateway/internal/audit/pgstore/store.go
++++ b/gateway/internal/audit/pgstore/store.go
+@@ -270,6 +270,11 @@ func (s *Store) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, erro
+ &#9;}
+ &#9;var n int64
+ &#9;if err := s.db.QueryRowContext(ctx, `SELECT audit_purge_before($1::timestamptz)`, cutoff.UTC()).Scan(&amp;n); err != nil {
++&#9;&#9;if sqlState(err) == sqlInvalidParameterValue {
++&#9;&#9;&#9;// Migration 0028: the function refuses a cutoff younger than the
++&#9;&#9;&#9;// minimum retention. Nothing was deleted.
++&#9;&#9;&#9;return 0, fmt.Errorf(&quot;pgstore: purge refused below the minimum retention: %w&quot;, audit.ErrInvalidRetention)
++&#9;&#9;}
+ &#9;&#9;return 0, fmt.Errorf(&quot;pgstore: purge: %w&quot;, err)
+ &#9;}
+ &#9;return n, nil</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/migrations/sql/0028_audit_purge_minimum_retention.down.sql#L8">gateway/migrations/sql/0028_audit_purge_minimum_retention.down.sql:8</a><details><summary>Source changes · +43 −0</summary><pre>diff --git a/gateway/migrations/sql/0028_audit_purge_minimum_retention.down.sql b/gateway/migrations/sql/0028_audit_purge_minimum_retention.down.sql
+new file mode 100644
+index 0000000..2a2c0cf
+--- /dev/null
++++ b/gateway/migrations/sql/0028_audit_purge_minimum_retention.down.sql
+@@ -0,0 +1,43 @@
++-- Rollback of 0028_audit_purge_minimum_retention: puts back the body of
++-- audit_purge_before() as 0027_audit created it, without the 30 day floor.
++-- Owner, privileges and the journal&#x27;s rows are untouched. When the function is
++-- gone (0027_audit already rolled back) there is nothing to restore and this
++-- script does nothing: it never brings the function back.
++BEGIN;
++
++DO $restore$
++BEGIN
++    IF to_regprocedure(&#x27;public.audit_purge_before(timestamp with time zone)&#x27;) IS NULL THEN
++        RAISE NOTICE &#x27;audit_purge_before() does not exist: nothing to restore&#x27;;
++        RETURN;
++    END IF;
++
++    -- The body is the 0027 text, unindented, so that the restored function is
++    -- identical to the one 0027 created.
++    EXECUTE $fn$
++CREATE OR REPLACE FUNCTION public.audit_purge_before(p_cutoff timestamptz)
++RETURNS bigint
++LANGUAGE plpgsql
++SECURITY DEFINER
++SET search_path = pg_catalog, pg_temp
++AS $$
++DECLARE
++    v_deleted bigint;
++BEGIN
++    PERFORM set_config(&#x27;audit.purge&#x27;, &#x27;on&#x27;, true);
++    DELETE FROM public.audit_events WHERE occurred_at &lt; p_cutoff;
++    GET DIAGNOSTICS v_deleted = ROW_COUNT;
++    PERFORM set_config(&#x27;audit.purge&#x27;, &#x27;off&#x27;, true);
++    RETURN v_deleted;
++END;
++$$
++$fn$;
++
++    EXECUTE $cm$
++        COMMENT ON FUNCTION public.audit_purge_before(timestamptz) IS
++            &#x27;Platform retention purge. EXECUTE is revoked from PUBLIC: grant it to the platform job role only.&#x27;
++    $cm$;
++END;
++$restore$;
++
++COMMIT;</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/8892ca66933615a97d4260a076e0ab07902d2b9f/gateway/migrations/sql/0028_audit_purge_minimum_retention.up.sql#L25">gateway/migrations/sql/0028_audit_purge_minimum_retention.up.sql:25</a><details><summary>Source changes · +62 −0</summary><pre>diff --git a/gateway/migrations/sql/0028_audit_purge_minimum_retention.up.sql b/gateway/migrations/sql/0028_audit_purge_minimum_retention.up.sql
+new file mode 100644
+index 0000000..b1a1d31
+--- /dev/null
++++ b/gateway/migrations/sql/0028_audit_purge_minimum_retention.up.sql
+@@ -0,0 +1,62 @@
++-- 0028_audit_purge_minimum_retention: audit_purge_before() refuses a cutoff
++-- younger than 30 days (#27, review of #43).
++--
++-- The gateway already bounds the retention period to 30 days or more, but the
++-- function was the only door to deletion and accepted any cutoff: a role that
++-- holds EXECUTE could empty the journal with one direct call. The floor now
++-- lives in the function, whoever calls it.
++--
++-- Additive and reversible. Only the body of the function changes. It is
++-- replaced in place (CREATE OR REPLACE), so its owner, SECURITY DEFINER, search
++-- path and privileges (revoked from PUBLIC, EXECUTE for the platform role only)
++-- stay as 0027 and the deployment left them. Nothing is granted or revoked
++-- here. Requires 0027_audit. 0028_audit_purge_minimum_retention.down.sql
++-- restores the 0027 body.
++--
++-- The floor is 720 hours, not &#x27;30 days&#x27;: an interval in days follows the
++-- session time zone across a daylight saving change, a count of hours does
++-- not. It is measured from statement_timestamp(), the clock of the database at
++-- the call: a transaction left open for hours does not loosen it, and a caller
++-- that computes its cutoff as &quot;now - 30 days&quot; from the same clock is accepted
++-- exactly on the bound. A caller whose own clock runs ahead of the database
++-- is refused; the purge command reads the database clock to avoid that.
++BEGIN;
++
++DO $guard$
++BEGIN
++    IF to_regprocedure(&#x27;public.audit_purge_before(timestamp with time zone)&#x27;) IS NULL THEN
++        RAISE EXCEPTION &#x27;0028_audit_purge_minimum_retention requires 0027_audit&#x27;
++            USING ERRCODE = &#x27;undefined_function&#x27;;
++    END IF;
++END;
++$guard$;
++
++CREATE OR REPLACE FUNCTION public.audit_purge_before(p_cutoff timestamptz)
++RETURNS bigint
++LANGUAGE plpgsql
++SECURITY DEFINER
++SET search_path = pg_catalog, pg_temp
++AS $$
++DECLARE
++    v_deleted bigint;
++BEGIN
++    -- Nothing is deleted by an unknown, future or too recent cutoff. The test
++    -- is on the youngest allowed instant, so an exact 30 day old cutoff passes
++    -- and &#x27;infinity&#x27; does not.
++    IF p_cutoff IS NULL OR p_cutoff &gt; pg_catalog.statement_timestamp() - interval &#x27;720 hours&#x27; THEN
++        RAISE EXCEPTION &#x27;audit purge refused: the cutoff must be at least 30 days old&#x27;
++            USING ERRCODE = &#x27;invalid_parameter_value&#x27;,
++                  HINT = &#x27;The audit journal keeps at least 30 days of events.&#x27;;
++    END IF;
++    PERFORM set_config(&#x27;audit.purge&#x27;, &#x27;on&#x27;, true);
++    DELETE FROM public.audit_events WHERE occurred_at &lt; p_cutoff;
++    GET DIAGNOSTICS v_deleted = ROW_COUNT;
++    PERFORM set_config(&#x27;audit.purge&#x27;, &#x27;off&#x27;, true);
++    RETURN v_deleted;
++END;
++$$;
++
++COMMENT ON FUNCTION public.audit_purge_before(timestamptz) IS
++    &#x27;Platform retention purge. Refuses a cutoff younger than 30 days. EXECUTE is revoked from PUBLIC: grant it to the platform job role only.&#x27;;
++
++COMMIT;</pre></details></section>
+</main>
