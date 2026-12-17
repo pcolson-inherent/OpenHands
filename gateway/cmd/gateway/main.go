@@ -1,11 +1,7 @@
 // Command gateway is the managed-mode gateway of Agent Canvas.
 //
-// Identity, tenant authorization and the kagent adapter are not all wired yet.
-// Browser login, sessions and account provisioning exist but stay off unless
-// GATEWAY_AUTH_ENABLED=true (see package config for every variable). Whatever
-// the switch, the tenant authorizer, the agent catalog and the kagent check are
-// httpapi.Unwired: readiness stays false and authenticated requests with a
-// valid tenant ID fail at authorization until the adapters are connected.
+// Managed login enables PostgreSQL tenant checks. Execution stays unavailable
+// until the kagent delegation contract is validated and its adapter is wired.
 package main
 
 import (
@@ -65,9 +61,7 @@ func runWith(ctx context.Context, getenv func(string) string, stderr io.Writer, 
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 
 	// cfg.KagentURL is consumed by the kagent adapter once the delegation
-	// contract is validated. Until then nothing may reach kagent, and the
-	// tenant authorizer and the catalog stay unwired: no business route can
-	// succeed and readiness stays false.
+	// contract is validated. Until then the catalog stays unavailable.
 	unwired := httpapi.Unwired{}
 	deps := httpapi.Deps{
 		Authenticator: unwired,
@@ -88,6 +82,9 @@ func runWith(ctx context.Context, getenv func(string) string, stderr io.Writer, 
 		defer managed.close()
 		deps.Authenticator = managed.sessions
 		deps.Checks["identity"] = managed
+		deps.Authorizer = managed.tenants
+		deps.Catalog = managed.catalog
+		deps.Checks["tenants"] = managed
 		logger.Info("managed authentication enabled",
 			"issuer", cfg.Auth.IssuerURL, "origin", cfg.Auth.PublicOrigin, "policy", string(cfg.Auth.Policy))
 	} else {
