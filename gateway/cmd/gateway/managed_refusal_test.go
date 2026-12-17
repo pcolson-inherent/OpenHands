@@ -102,11 +102,13 @@ func TestManagedStartupRefusesIncompleteConfigurationBeforeAnyListenerOrDatabase
 		"short session key": func(e map[string]string) {
 			e["GATEWAY_SESSION_KEY"] = base64.StdEncoding.EncodeToString([]byte("short"))
 		},
-		"no session limit":     func(e map[string]string) { delete(e, "GATEWAY_MAX_SESSIONS") },
-		"zero session limit":   func(e map[string]string) { e["GATEWAY_MAX_SESSIONS"] = "0" },
-		"no transaction limit": func(e map[string]string) { delete(e, "GATEWAY_MAX_LOGIN_TRANSACTIONS") },
-		"negative pool":        func(e map[string]string) { e["GATEWAY_DB_MAX_CONNS"] = "-1" },
-		"invalid switch":       func(e map[string]string) { e["GATEWAY_AUTH_ENABLED"] = "1" },
+		"no session limit":         func(e map[string]string) { delete(e, "GATEWAY_MAX_SESSIONS") },
+		"zero session limit":       func(e map[string]string) { e["GATEWAY_MAX_SESSIONS"] = "0" },
+		"no transaction limit":     func(e map[string]string) { delete(e, "GATEWAY_MAX_LOGIN_TRANSACTIONS") },
+		"negative pool":            func(e map[string]string) { e["GATEWAY_DB_MAX_CONNS"] = "-1" },
+		"invalid switch":           func(e map[string]string) { e["GATEWAY_AUTH_ENABLED"] = "1" },
+		"peer above default total": func(e map[string]string) { e["GATEWAY_LOGIN_STARTS_PER_PEER"] = "801" },
+		"total below default peer": func(e map[string]string) { e["GATEWAY_LOGIN_STARTS_TOTAL"] = "59" },
 		"per peer above total": func(e map[string]string) {
 			e["GATEWAY_LOGIN_STARTS_PER_PEER"], e["GATEWAY_LOGIN_STARTS_TOTAL"] = "9", "3"
 		},

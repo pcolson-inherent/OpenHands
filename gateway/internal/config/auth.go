@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
 	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
 )
 
@@ -73,8 +74,7 @@ type Auth struct {
 	MaxSessions          int
 	MaxLoginTransactions int
 	DBMaxConns           int
-	// LoginStartsPerPeer and LoginStartsTotal are zero when the OIDC package
-	// defaults apply.
+	// Login budgets include OIDC defaults so validation precedes database access.
 	LoginStartsPerPeer int
 	LoginStartsTotal   int
 }
@@ -135,10 +135,10 @@ func loadAuth(getenv func(string) string) (Auth, []error) {
 	if a.DBMaxConns, err = positiveInt(getenv(EnvDBMaxConns), false, defaultDBMaxConns); err != nil {
 		fail(EnvDBMaxConns, err)
 	}
-	if a.LoginStartsPerPeer, err = positiveInt(getenv(EnvLoginStartsPerPeer), false, 0); err != nil {
+	if a.LoginStartsPerPeer, err = positiveInt(getenv(EnvLoginStartsPerPeer), false, oidc.DefaultLoginStartsPerPeer); err != nil {
 		fail(EnvLoginStartsPerPeer, err)
 	}
-	if a.LoginStartsTotal, err = positiveInt(getenv(EnvLoginStartsTotal), false, 0); err != nil {
+	if a.LoginStartsTotal, err = positiveInt(getenv(EnvLoginStartsTotal), false, oidc.DefaultLoginStartsTotal); err != nil {
 		fail(EnvLoginStartsTotal, err)
 	}
 	if a.LoginStartsPerPeer > 0 && a.LoginStartsTotal > 0 && a.LoginStartsPerPeer > a.LoginStartsTotal {

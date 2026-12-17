@@ -151,7 +151,7 @@ func TestManagedDefaultsAreOnlyForNonSecretTuning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load returned error: %v", err)
 	}
-	if cfg.Auth.DBMaxConns != 10 || cfg.Auth.LoginStartsPerPeer != 0 || cfg.Auth.LoginStartsTotal != 0 {
+	if cfg.Auth.DBMaxConns != 10 || cfg.Auth.LoginStartsPerPeer != 60 || cfg.Auth.LoginStartsTotal != 800 {
 		t.Errorf("defaults: %+v", cfg.Auth)
 	}
 }

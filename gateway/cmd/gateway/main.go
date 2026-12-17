@@ -4,8 +4,8 @@
 // Browser login, sessions and account provisioning exist but stay off unless
 // GATEWAY_AUTH_ENABLED=true (see package config for every variable). Whatever
 // the switch, the tenant authorizer, the agent catalog and the kagent check are
-// httpapi.Unwired: readiness stays false and every business route answers 503
-// until they are connected.
+// httpapi.Unwired: readiness stays false and authenticated requests with a
+// valid tenant ID fail at authorization until the adapters are connected.
 package main
 
 import (

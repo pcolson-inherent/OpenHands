@@ -5,12 +5,12 @@ It is separate from the local mode, which is untouched.
 
 The gateway provides probes, a versioned HTTP contract and explicit tenant
 selection. Migration 0001 supplies account and membership storage. The binary
-keeps login and kagent execution disabled until their adapters are wired.
+offers opt-in browser login. Execution remains disabled pending kagent integration.
 
 ## Account provisioning
 
-After OIDC verification, wrap the session creator with
-`provision.NewSessionCreator`. Parse the required policy at startup.
+At startup the gateway parses the account policy. After OIDC verification
+`provision.NewSessionCreator` provisions the account before issuing a session.
 `personal` and `both` create one private space per issuer and subject pair.
 `groups` creates the account alone. Switching policies preserves existing
 data. Check membership separately for every tenant request.
@@ -43,7 +43,7 @@ both answer 403.
 
 ## Trust rules
 
-- Identity comes only from the server-side `Authenticator`. No browser header
+- Identity comes only from the server-side `Authenticator`. No browser identity header
   (`X-User`, `X-Forwarded-*`, `X-Tenant-Id`, `Authorization`, ...) is read by
   the HTTP layer.
 - The tenant comes only from the request path.
@@ -58,24 +58,47 @@ both answer 403.
 |---|---|---|
 | `GATEWAY_KAGENT_URL` | yes | Absolute http(s) URL, no credentials, query or fragment. |
 | `GATEWAY_LISTEN_ADDR` | no | Defaults to `:8080`. |
-
-With an invalid or missing configuration the process exits before opening a
-listener. Until the identity, tenant and kagent adapters exist they are wired
-to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
-business route answers 503.
+| `GATEWAY_AUTH_ENABLED` | no | Exactly `true` or `false`. Defaults to `false`. |
 
 ## OIDC login
 
-The handlers in [internal/oidc](internal/oidc/doc.go) implement Authorization
-Code with PKCE. The executable keeps login disabled until managed startup
-supplies the database, secret key and browser origin. Configure the exact Keycloak realm issuer, client ID and
-public HTTPS callback URL. The default login transaction store supports one
-replica only. Use a shared atomic transaction store before scaling out.
+With authentication disabled the gateway mounts no browser endpoints.
+With `GATEWAY_AUTH_ENABLED=true`, set the following values before startup.
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `GATEWAY_OIDC_ISSUER_URL` | yes | Exact HTTPS Keycloak realm issuer. |
+| `GATEWAY_OIDC_CLIENT_ID` | yes | Gateway client registered with the provider. |
+| `GATEWAY_OIDC_CLIENT_SECRET` | for confidential clients | Supply through a secret manager. |
+| `GATEWAY_PUBLIC_ORIGIN` | yes | Single HTTPS origin without a trailing slash or path. |
+| `GATEWAY_ACCOUNT_POLICY` | yes | One of `personal`, `groups`, `both`. |
+| `GATEWAY_DATABASE_URL` | yes | PostgreSQL DSN. Configure TLS verification explicitly for remote databases. |
+| `GATEWAY_SESSION_KEY` | yes | At least 32 random bytes in standard base64, shared across replicas. |
+| `GATEWAY_MAX_SESSIONS` | yes | Positive capacity across replicas. |
+| `GATEWAY_MAX_LOGIN_TRANSACTIONS` | yes | Positive capacity for pending logins across replicas. |
+| `GATEWAY_DB_MAX_CONNS` | no | PostgreSQL pool size per replica, default 10. |
+| `GATEWAY_LOGIN_STARTS_PER_PEER` | no | Positive per-minute limit, default 60. |
+| `GATEWAY_LOGIN_STARTS_TOTAL` | no | Per-minute limit at least as large as the peer limit, default 800. |
+
+Apply migrations 0001 and 0003 before startup. The gateway checks for the
+required tables and never runs migrations itself. Terminate TLS at the
+ingress and keep the HTTP listener private. Register the public origin plus
+`/auth/callback` as the exact redirect URI. Serve the four routes on that origin.
+
+- `GET /auth/login` starts Authorization Code with PKCE.
+- `GET /auth/callback` consumes the transaction, verifies identity and provisions the account.
+- `GET /auth/session` returns the profile and CSRF token for a valid session.
+- `POST /auth/logout` revokes the session. Include Origin and `X-CSRF-Token`.
+
+Liveness stays available. Readiness remains 503 while tenant authorization
+and the kagent catalog are disconnected. With authentication enabled, the
+agents route returns 401 without a session and 503 for an authenticated
+request with a valid tenant ID. No execution backend is available.
 
 Configure Keycloak to issue ID tokens with the gateway client as the sole
 audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)
 and 800 overall (LoginStartsTotal) per fixed minute. Excess requests return
-429 before discovery or storage. The default store caps pending transactions at 10,000.
+429 before discovery or storage. The database enforces the configured pending login limit.
 Slow provider discovery can delay reservations across windows. If the
 store fills after recovery, new logins receive 503 until space is available.
 Adjust both limits for custom TTLs, store capacity and replica count.
@@ -120,5 +143,5 @@ expired records. Provider logout and token refresh remain separate work.
 Run the suite from gateway with Docker to require both durable stores.
 
 ```sh
-SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
+GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
 ```

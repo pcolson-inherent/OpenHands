@@ -73,7 +73,7 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	defer cancel()
 	pool, err := pgxpool.NewWithConfig(startCtx, pcfg)
 	if err != nil {
-		return nil, fmt.Errorf("database pool: %w", err)
+		return nil, errors.New("database pool failed")
 	}
 	m := &managedStack{logger: logger, pool: pool, db: stdlib.OpenDBFromPool(pool), purgeEvery: defaultTransactionPurgeInterval}
 	if ov.transactionPurgeInterval > 0 {
@@ -87,7 +87,7 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	}()
 
 	if err := m.db.PingContext(startCtx); err != nil {
-		return nil, fmt.Errorf("database is unreachable: %w", err)
+		return nil, errors.New("database is unreachable")
 	}
 	if err := requireSchema(startCtx, m.db); err != nil {
 		return nil, err
@@ -156,7 +156,7 @@ func requireSchema(ctx context.Context, db *sql.DB) error {
 	for _, table := range requiredTables {
 		var present bool
 		if err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&present); err != nil {
-			return fmt.Errorf("database schema check: %w", err)
+			return errors.New("database schema check failed")
 		}
 		if !present {
 			return fmt.Errorf("database schema is incomplete: table %s is missing; apply migrations 0001 and 0003 before starting, the gateway never migrates", table)
