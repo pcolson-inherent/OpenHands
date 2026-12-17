@@ -33,6 +33,5 @@
 // the orchestrator, which mounts the handler on Patterns without this package
 // touching the global router.
 //
-// Nothing here calls kagent. The package is not mounted by cmd/gateway and
-// its routes are not in api/openapi.json yet.
+// These routes are local to the managed gateway and never call kagent.
 package memberships

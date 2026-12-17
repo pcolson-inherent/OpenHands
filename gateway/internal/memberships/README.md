@@ -3,8 +3,8 @@
 Package `memberships` : ajout d'un compte existant, changement de rôle, retrait,
 départ et transfert de propriété d'un groupe, chacun dans une transaction
 PostgreSQL (`database/sql`, driver pgx v5), plus les handlers HTTP testables.
-Il n'est ni monté dans `cmd/gateway` ni décrit dans `api/openapi.json` ;
-`NewPostgresHandler` fournit le handler à monter.
+En mode géré, `cmd/gateway` monte `NewPostgresHandler` derrière le middleware de session.
+Le contrat figure dans `api/openapi.json`.
 
 ## Ce qui est réutilisé
 
@@ -99,7 +99,7 @@ enregistre le handler sur chaque motif de `Patterns()` et l'enveloppe du
 `Middleware` de session (Origin, CSRF, rotation), faute de quoi
 `Authenticate` répond 503.
 
-## Routes (non montées)
+## Routes en mode géré
 
 | Route | Succès |
 |---|---|
@@ -174,8 +174,6 @@ indirectes. Seuls les tests importent le driver, `groups/pgstore` et
   ouverts (#18) et la purge des conversations restent à faire.
 - Pas de synchronisation des groupes Keycloak : un second propriétaire ne peut
   apparaître que par un autre chemin (aucun ici), d'où la garde défensive.
-- Le montage dans `cmd/gateway` et la description dans `api/openapi.json`
-  restent à faire (hors de ce package).
 - Un propriétaire d'un groupe archivé ne peut ni transférer (groupe archivé) ni
   partir (propriétaire) : règle de `Decide`, inchangée ici.
 - Aucun test ne tourne contre un vrai serveur kagent : aucune de ces actions n'en
