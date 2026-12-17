@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Keeping two tabs isolated</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Keeping two tabs isolated</b><a href="#f0">gateway/README.md · +6 −4</a><a href="#f1">gateway/main.go · +6 −9</a><a href="#f2">gateway/managed.go · +25 −4</a><a href="#f3">gateway/managed_test.go · +27 −8</a><a href="#f4">httpapi/httpapi.go · +7 −2</a><a href="#f5">tenantscope/README.md · +207 −0</a><a href="#f6">tenantscope/archive.go · +54 −0</a><a href="#f7">tenantscope/archive_test.go · +643 −0</a><a href="#f8">tenantscope/cache.go · +113 −0</a><a href="#f9">tenantscope/catalog.go · +77 −0</a><a href="#f10">tenantscope/cursor.go · +65 −0</a><a href="#f11">tenantscope/doc.go · +75 −0</a><a href="#f12">tenantscope/pg_test.go · +325 −0</a><a href="#f13">tenantscope/scope.go · +380 −0</a><a href="#f14">tenantscope/scope_test.go · +726 −0</a></nav><main><h1>One account, two independent tenants</h1><p>The catalog used to have an unwired authorizer. The new <a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/scope.go#L154">request transaction</a> binds the verified account and selected tenant before a query or catalog lookup.</p>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Keeping two tabs isolated</b><a href="#f0">gateway/README.md · +6 −4</a><a href="#f1">gateway/main.go · +6 −9</a><a href="#f2">gateway/managed.go · +41 −4</a><a href="#f3">gateway/managed_refusal_test.go · +39 −0</a><a href="#f4">gateway/managed_test.go · +27 −8</a><a href="#f5">httpapi/httpapi.go · +7 −2</a><a href="#f6">tenantscope/README.md · +215 −0</a><a href="#f7">tenantscope/archive.go · +54 −0</a><a href="#f8">tenantscope/archive_test.go · +643 −0</a><a href="#f9">tenantscope/cache.go · +131 −0</a><a href="#f10">tenantscope/catalog.go · +77 −0</a><a href="#f11">tenantscope/cursor.go · +68 −0</a><a href="#f12">tenantscope/doc.go · +75 −0</a><a href="#f13">tenantscope/pg_test.go · +325 −0</a><a href="#f14">tenantscope/scope.go · +391 −0</a><a href="#f15">tenantscope/scope_test.go · +789 −0</a></nav><main><h1>One account, two independent tenants</h1><p>The catalog used to have an unwired authorizer. The new <a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/scope.go#L156">request transaction</a> binds the verified account and selected tenant before a query or catalog lookup.</p>
 <svg viewBox="0 0 760 170" role="img" aria-label="Two independent request scopes reject crossed cursors"><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Tab A → Tenant A → Membership check → Issue cursor A</text><text x="380" y="132">Tab B → Tenant B → Membership check → Reject cursor A</text></svg>
-<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/catalog.go#L60">catalog wrapper</a> checks archive state and authorization before the upstream call. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/archive_test.go#L606">concurrent removal test</a> exercises revocation while a request waits for the group lock. Composite references and row policies use a test table. Production resource migrations must define their own constraints.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +6 −4</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/catalog.go#L60">catalog wrapper</a> checks archive state and authorization before the upstream call. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/archive_test.go#L606">concurrent removal test</a> exercises revocation while a request waits for the group lock. Composite references and row policies use a test table. Production resource migrations must define their own constraints.</p><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/scope_test.go#L728">overlapping reader test</a> refills the local cache before a writer commits. Cleanup evicts the stale entry when the transaction ends. Mutable data shared across replicas requires a resource version in the cache key. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/cmd/gateway/managed_refusal_test.go#L245">startup tests</a> also verify the membership trigger and lock privilege.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +6 −4</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
 index 5c2fd14..4a781e1 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
@@ -22,7 +22,7 @@ index 5c2fd14..4a781e1 100644
 
  Configure Keycloak to issue ID tokens with the gateway client as the sole
  audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/cmd/gateway/main.go#L26">gateway/cmd/gateway/main.go:26</a><details><summary>Source changes · +6 −9</summary><pre>diff --git a/gateway/cmd/gateway/main.go b/gateway/cmd/gateway/main.go
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/cmd/gateway/main.go#L26">gateway/cmd/gateway/main.go:26</a><details><summary>Source changes · +6 −9</summary><pre>diff --git a/gateway/cmd/gateway/main.go b/gateway/cmd/gateway/main.go
 index 2071ca8..9dabded 100644
 --- a/gateway/cmd/gateway/main.go
 +++ b/gateway/cmd/gateway/main.go
@@ -61,8 +61,8 @@ index 2071ca8..9dabded 100644
  &#9;&#9;logger.Info(&quot;managed authentication enabled&quot;,
  &#9;&#9;&#9;&quot;issuer&quot;, cfg.Auth.IssuerURL, &quot;origin&quot;, cfg.Auth.PublicOrigin, &quot;policy&quot;, string(cfg.Auth.Policy))
  &#9;} else {</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/cmd/gateway/managed.go#L77">gateway/cmd/gateway/managed.go:77</a><details><summary>Source changes · +25 −4</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
-index 17a8d38..a0294d1 100644
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/cmd/gateway/managed.go#L77">gateway/cmd/gateway/managed.go:77</a><details><summary>Source changes · +41 −4</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index 17a8d38..bf74137 100644
 --- a/gateway/cmd/gateway/managed.go
 +++ b/gateway/cmd/gateway/managed.go
 @@ -2,6 +2,8 @@ package main
@@ -135,8 +135,77 @@ index 17a8d38..a0294d1 100644
 +&#9;}
  &#9;m.transactions, err = sessionpg.NewTransactionStore(m.db, sessionpg.TransactionOptions{
  &#9;&#9;Key: key, MaxTransactions: cfg.MaxLoginTransactions,
- &#9;})</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +27 −8</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
+ &#9;})
+@@ -189,6 +210,22 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
+ &#9;&#9;&#9;return fmt.Errorf(&quot;missing or incompatible table %s, check migrations 0001, 0002 and 0003&quot;, required.table)
+ &#9;&#9;}
+ &#9;}
++&#9;if policy != provision.PolicyPersonal {
++&#9;&#9;const canLock = `SELECT has_table_privilege(&#x27;tenants&#x27;, &#x27;UPDATE&#x27;)
++        OR has_any_column_privilege(&#x27;tenants&#x27;, &#x27;UPDATE&#x27;)`
++&#9;&#9;var ok bool
++&#9;&#9;if err := db.QueryRowContext(ctx, canLock).Scan(&amp;ok); err != nil || !ok {
++&#9;&#9;&#9;return errors.New(&quot;group locking requires UPDATE on a tenants column&quot;)
++&#9;&#9;}
++&#9;&#9;const guard = `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
++        WHERE tgrelid = &#x27;memberships&#x27;::regclass
++          AND tgname = &#x27;memberships_membership_invariant&#x27;
++          AND tgenabled IN (&#x27;O&#x27;,&#x27;A&#x27;)
++          AND tgfoid = &#x27;enforce_tenant_membership_invariants()&#x27;::regprocedure)`
++&#9;&#9;if err := db.QueryRowContext(ctx, guard).Scan(&amp;ok); err != nil || !ok {
++&#9;&#9;&#9;return errors.New(&quot;group locking requires the membership invariant trigger&quot;)
++&#9;&#9;}
++&#9;}
+ &#9;return nil
+ }</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +39 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
+index 388ef00..5e8947d 100644
+--- a/gateway/cmd/gateway/managed_refusal_test.go
++++ b/gateway/cmd/gateway/managed_refusal_test.go
+@@ -241,3 +241,42 @@ func TestIncompatibleColumns(t *testing.T) {
+ &#9;&#9;}
+ &#9;}
+ }
++
++func TestGroupScopeRequiresMembershipTrigger(t *testing.T) {
++&#9;db := newDatabase(t, true)
++&#9;if _, err := db.DB.Exec(&quot;ALTER TABLE memberships DISABLE TRIGGER memberships_membership_invariant&quot;); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := requireSchema(context.Background(), db.DB, &quot;both&quot;); err == nil {
++&#9;&#9;t.Error(&quot;disabled membership trigger accepted&quot;)
++&#9;}
++}
++
++func TestGroupScopeRequiresRowLockPrivilege(t *testing.T) {
++&#9;db := newDatabase(t, true)
++&#9;db.DB.SetMaxOpenConns(1)
++&#9;role := &quot;scope_reader_&quot; + randomHex(6)
++&#9;exec := func(q string) {
++&#9;&#9;t.Helper()
++&#9;&#9;if _, err := db.DB.Exec(q); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;exec(&quot;CREATE ROLE &quot; + role)
++&#9;exec(&quot;GRANT SELECT ON tenants TO &quot; + role)
++&#9;exec(&quot;SET ROLE &quot; + role)
++&#9;ctx := context.Background()
++&#9;if err := requireSchema(ctx, db.DB, &quot;both&quot;); err == nil || !strings.Contains(err.Error(), &quot;UPDATE&quot;) {
++&#9;&#9;t.Fatalf(&quot;missing lock privilege: %v&quot;, err)
++&#9;}
++&#9;if err := requireSchema(ctx, db.DB, &quot;personal&quot;); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;exec(&quot;RESET ROLE&quot;)
++&#9;exec(&quot;GRANT UPDATE (archived_at) ON tenants TO &quot; + role)
++&#9;exec(&quot;SET ROLE &quot; + role)
++&#9;if err := requireSchema(ctx, db.DB, &quot;both&quot;); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;exec(&quot;RESET ROLE&quot;)
++}</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +27 −8</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
 index 44c15bb..a8fc3be 100644
 --- a/gateway/cmd/gateway/managed_test.go
 +++ b/gateway/cmd/gateway/managed_test.go
@@ -194,7 +263,7 @@ index 44c15bb..a8fc3be 100644
 +&#9;&#9;t.Errorf(&quot;failing checks = %q, want kagent&quot;, got)
  &#9;}
  }</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/httpapi/httpapi.go#L91">gateway/internal/httpapi/httpapi.go:91</a><details><summary>Source changes · +7 −2</summary><pre>diff --git a/gateway/internal/httpapi/httpapi.go b/gateway/internal/httpapi/httpapi.go
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/httpapi/httpapi.go#L91">gateway/internal/httpapi/httpapi.go:91</a><details><summary>Source changes · +7 −2</summary><pre>diff --git a/gateway/internal/httpapi/httpapi.go b/gateway/internal/httpapi/httpapi.go
 index 515c73b..0a506a2 100644
 --- a/gateway/internal/httpapi/httpapi.go
 +++ b/gateway/internal/httpapi/httpapi.go
@@ -228,18 +297,17 @@ index 515c73b..0a506a2 100644
  &#9;if err != nil {
  &#9;&#9;if errors.Is(err, ErrForbidden) {
  &#9;&#9;&#9;writeProblem(w, http.StatusForbidden, &quot;forbidden&quot;)</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/README.md#L130">gateway/internal/tenantscope/README.md:130</a><details><summary>Source changes · +207 −0</summary><pre>diff --git a/gateway/internal/tenantscope/README.md b/gateway/internal/tenantscope/README.md
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/README.md#L132">gateway/internal/tenantscope/README.md:132</a><details><summary>Source changes · +215 −0</summary><pre>diff --git a/gateway/internal/tenantscope/README.md b/gateway/internal/tenantscope/README.md
 new file mode 100644
-index 0000000..4468b6e
+index 0000000..555c436
 --- /dev/null
 +++ b/gateway/internal/tenantscope/README.md
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,215 @@
 +# Contexte de tenant par requête (issue #12, T06)
 +
-+Package `tenantscope` : chaque requête du mode géré obtient un `Scope`, qui vit
-+exactement le temps d&#x27;une transaction PostgreSQL. Aucun tenant global, aucune
-+lecture croisée. Ce lot ne monte aucune route, ne modifie aucune migration et
-+n&#x27;appelle pas kagent.
++En mode géré, la route de liste des agents utilise `Scoper.Authorize` et
++`Scoper.Catalog`. Chaque appel à `Run` ouvre sa propre transaction. L’adaptateur
++kagent reste à raccorder. Sans autorisation amont, le catalogue reste fermé.
 +
 +## Déroulement de `Scoper.Run`
 +
@@ -286,7 +354,10 @@ index 0000000..4468b6e
 +- `Cache[V]` est une valeur de l&#x27;appelant, de capacité bornée, clé
 +  `(tenant, compte, droits, clé)`. Elle n&#x27;est lisible et écrivable que par un `Scope`
 +  ouvert : un compte refusé ou révoqué ne l&#x27;atteint jamais. `Invalidate(scope)`
-+  vide le tenant du scope pour tous les comptes.
++  vide les entrées du tenant immédiatement puis à la fin de la transaction.
++  Les lecteurs déjà ouverts ne peuvent plus repeupler ce cache après la purge.
++  La protection est locale au processus. Pour des données modifiables entre
++  réplicas, inclure une version de ressource fiable dans la clé.
 +- Les droits sont dans la clé : la ligne d&#x27;adhésion lue à chaque requête (rôle,
 +  transaction qui l&#x27;a écrite, date de création) et l&#x27;état d&#x27;archivage du groupe.
 +  Un retrait puis une réadmission (même avec le même rôle), une rétrogradation
@@ -424,15 +495,21 @@ index 0000000..4468b6e
 +
 +## Limites
 +
-+- Aucune route montée, aucune table de ressources, aucune migration modifiée :
-+  les clés composites et la RLS réelles seront à écrire avec les tables de #13, #14
++- Les tables de ressources restent à créer.
++  Les clés composites et la RLS réelles seront à écrire avec les tables de #13, #14
 +  et suivantes. Les tests les posent sur une table de test.
 +- `GroupArchive` lit la colonne de la migration 0002. Si #8 déplace l&#x27;état d&#x27;archivage,
 +  il faut remplacer ce `ArchiveCheck`, pas contourner `Config.Archive`.
++- `Run` borne son contexte à dix secondes et conserve toute échéance plus courte.
++  Les callbacks doivent respecter ce contexte. Des lectures continues risquent
++  de retarder les écritures et de saturer le pool partagé avec les sessions.
 +- Le verrou d&#x27;archivage retarde archivages et changements d&#x27;adhésion pendant les
 +  requêtes en cours (voir plus haut). La fraîcheur de l&#x27;adhésion est celle de
 +  l&#x27;ouverture du scope, protégée par ce verrou pour les écritures SQL ; une
 +  connexion kagent ou un flux déjà ouvert doit être coupé par son propriétaire.
++- Au démarrage, les politiques `groups` et `both` exigent le déclencheur
++  `memberships_membership_invariant` actif et le droit de mise à jour sur
++  au moins une colonne de `tenants` pour permettre le verrou partagé.
 +- Le rôle de test n&#x27;a que `SELECT` sur les tables d&#x27;identité et `UPDATE (archived_at)`
 +  sur `tenants` : les privilèges de production sont ceux du rôle de la gateway.
 +- L&#x27;adhésion est vérifiée à l&#x27;ouverture du scope. Une révocation pendant une
@@ -441,7 +518,7 @@ index 0000000..4468b6e
 +- Les curseurs n&#x27;expirent pas ; la clé de signature ne tourne pas dans ce lot.
 +- Le garde-fou `$1` ne remplace pas la RLS : une requête qui mentionne `$1` sans
 +  l&#x27;utiliser n&#x27;est arrêtée que par la politique de ligne.</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/archive.go#L44">gateway/internal/tenantscope/archive.go:44</a><details><summary>Source changes · +54 −0</summary><pre>diff --git a/gateway/internal/tenantscope/archive.go b/gateway/internal/tenantscope/archive.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/archive.go#L44">gateway/internal/tenantscope/archive.go:44</a><details><summary>Source changes · +54 −0</summary><pre>diff --git a/gateway/internal/tenantscope/archive.go b/gateway/internal/tenantscope/archive.go
 new file mode 100644
 index 0000000..992b030
 --- /dev/null
@@ -501,7 +578,7 @@ index 0000000..992b030
 +&#9;&#9;return false, err
 +&#9;}
 +}</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/archive_test.go#L37">gateway/internal/tenantscope/archive_test.go:37</a><details><summary>Source changes · +643 −0</summary><pre>diff --git a/gateway/internal/tenantscope/archive_test.go b/gateway/internal/tenantscope/archive_test.go
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/archive_test.go#L37">gateway/internal/tenantscope/archive_test.go:37</a><details><summary>Source changes · +643 −0</summary><pre>diff --git a/gateway/internal/tenantscope/archive_test.go b/gateway/internal/tenantscope/archive_test.go
 new file mode 100644
 index 0000000..30918c0
 --- /dev/null
@@ -1150,17 +1227,18 @@ index 0000000..30918c0
 +&#9;&#9;t.Fatalf(&quot;status = %d&quot;, got)
 +&#9;}
 +}</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/cache.go#L46">gateway/internal/tenantscope/cache.go:46</a><details><summary>Source changes · +113 −0</summary><pre>diff --git a/gateway/internal/tenantscope/cache.go b/gateway/internal/tenantscope/cache.go
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/cache.go#L50">gateway/internal/tenantscope/cache.go:50</a><details><summary>Source changes · +131 −0</summary><pre>diff --git a/gateway/internal/tenantscope/cache.go b/gateway/internal/tenantscope/cache.go
 new file mode 100644
-index 0000000..e59f534
+index 0000000..042d653
 --- /dev/null
 +++ b/gateway/internal/tenantscope/cache.go
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,131 @@
 +package tenantscope
 +
 +import (
 +&#9;&quot;errors&quot;
 +&#9;&quot;sync&quot;
++&#9;&quot;time&quot;
 +
 +&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
 +&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
@@ -1192,10 +1270,13 @@ index 0000000..e59f534
 +//
 +// Values are shared by reference: do not mutate a value after Set, and do not
 +// cache what depends on more than (tenant, account, key). Call Invalidate after
-+// a write that changes what the entries were built from.
++// a write that changes what the entries were built from. Invalidation only
++// affects this instance. Mutable data shared by replicas requires an authoritative
++// resource version in the key.
 +type Cache[V any] struct {
 +&#9;mu      sync.Mutex
 +&#9;max     int
++&#9;barrier time.Time // reject late fills from readers started before cleanup
 +&#9;entries map[cacheKey]V
 +&#9;order   []cacheKey // insertion order, oldest first
 +}
@@ -1232,6 +1313,9 @@ index 0000000..e59f534
 +&#9;k := cacheKey{s.tenant, s.actor, s.epoch, key}
 +&#9;c.mu.Lock()
 +&#9;defer c.mu.Unlock()
++&#9;if s.closed.Load() || !s.started.After(c.barrier) {
++&#9;&#9;return
++&#9;}
 +&#9;kept := c.order[:0]
 +&#9;for _, o := range c.order {
 +&#9;&#9;if o.tenant == k.tenant &amp;&amp; o.actor == k.actor &amp;&amp; o.epoch != k.epoch {
@@ -1257,11 +1341,22 @@ index 0000000..e59f534
 +&#9;if s.closed.Load() {
 +&#9;&#9;return
 +&#9;}
++&#9;id := s.tenant
++&#9;s.invalidations.Store(c, func() { c.drop(id, true) })
++&#9;c.drop(id, false)
++}
++
++func (c *Cache[V]) drop(id tenant.ID, finished bool) {
 +&#9;c.mu.Lock()
 +&#9;defer c.mu.Unlock()
++&#9;// A single watermark bounds memory regardless of tenant count. Overlapping
++&#9;// readers in other tenants may skip a fill but keep their existing entries.
++&#9;if finished {
++&#9;&#9;c.barrier = time.Now()
++&#9;}
 +&#9;kept := c.order[:0]
 +&#9;for _, k := range c.order {
-+&#9;&#9;if k.tenant == s.tenant {
++&#9;&#9;if k.tenant == id {
 +&#9;&#9;&#9;delete(c.entries, k)
 +&#9;&#9;&#9;continue
 +&#9;&#9;}
@@ -1269,7 +1364,7 @@ index 0000000..e59f534
 +&#9;}
 +&#9;c.order = kept
 +}</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/catalog.go#L27">gateway/internal/tenantscope/catalog.go:27</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/internal/tenantscope/catalog.go b/gateway/internal/tenantscope/catalog.go
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/catalog.go#L27">gateway/internal/tenantscope/catalog.go:27</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/internal/tenantscope/catalog.go b/gateway/internal/tenantscope/catalog.go
 new file mode 100644
 index 0000000..523da2a
 --- /dev/null
@@ -1352,12 +1447,12 @@ index 0000000..523da2a
 +&#9;}
 +&#9;return agents, nil
 +}</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/cursor.go#L25">gateway/internal/tenantscope/cursor.go:25</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/tenantscope/cursor.go b/gateway/internal/tenantscope/cursor.go
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/cursor.go#L25">gateway/internal/tenantscope/cursor.go:25</a><details><summary>Source changes · +68 −0</summary><pre>diff --git a/gateway/internal/tenantscope/cursor.go b/gateway/internal/tenantscope/cursor.go
 new file mode 100644
-index 0000000..3c73f04
+index 0000000..9ea9f87
 --- /dev/null
 +++ b/gateway/internal/tenantscope/cursor.go
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,68 @@
 +package tenantscope
 +
 +import (
@@ -1401,6 +1496,9 @@ index 0000000..3c73f04
 +&#9;if s.closed.Load() {
 +&#9;&#9;return &quot;&quot;, ErrScopeClosed
 +&#9;}
++&#9;if position == &quot;&quot; {
++&#9;&#9;return &quot;&quot;, ErrInvalidCursor
++&#9;}
 +&#9;if len(position) &gt; maxPosition {
 +&#9;&#9;return &quot;&quot;, ErrPositionTooLong
 +&#9;}
@@ -1423,7 +1521,7 @@ index 0000000..3c73f04
 +&#9;}
 +&#9;return position, nil
 +}</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/doc.go#L1">gateway/internal/tenantscope/doc.go:1</a><details><summary>Source changes · +75 −0</summary><pre>diff --git a/gateway/internal/tenantscope/doc.go b/gateway/internal/tenantscope/doc.go
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/doc.go#L1">gateway/internal/tenantscope/doc.go:1</a><details><summary>Source changes · +75 −0</summary><pre>diff --git a/gateway/internal/tenantscope/doc.go b/gateway/internal/tenantscope/doc.go
 new file mode 100644
 index 0000000..4300844
 --- /dev/null
@@ -1504,7 +1602,7 @@ index 0000000..4300844
 +// removed during a long request takes effect on the next request, and live
 +// streams must be cut by their own owner (issue #18).
 +package tenantscope</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/pg_test.go#L43">gateway/internal/tenantscope/pg_test.go:43</a><details><summary>Source changes · +325 −0</summary><pre>diff --git a/gateway/internal/tenantscope/pg_test.go b/gateway/internal/tenantscope/pg_test.go
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/pg_test.go#L43">gateway/internal/tenantscope/pg_test.go:43</a><details><summary>Source changes · +325 −0</summary><pre>diff --git a/gateway/internal/tenantscope/pg_test.go b/gateway/internal/tenantscope/pg_test.go
 new file mode 100644
 index 0000000..839eff9
 --- /dev/null
@@ -1835,12 +1933,12 @@ index 0000000..839eff9
 +&#9;&#9;t.Fatal(err)
 +&#9;}
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/scope.go#L38">gateway/internal/tenantscope/scope.go:38</a><details><summary>Source changes · +380 −0</summary><pre>diff --git a/gateway/internal/tenantscope/scope.go b/gateway/internal/tenantscope/scope.go
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/scope.go#L40">gateway/internal/tenantscope/scope.go:40</a><details><summary>Source changes · +391 −0</summary><pre>diff --git a/gateway/internal/tenantscope/scope.go b/gateway/internal/tenantscope/scope.go
 new file mode 100644
-index 0000000..add4460
+index 0000000..78d9331
 --- /dev/null
 +++ b/gateway/internal/tenantscope/scope.go
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,391 @@
 +package tenantscope
 +
 +import (
@@ -1849,7 +1947,9 @@ index 0000000..add4460
 +&#9;&quot;errors&quot;
 +&#9;&quot;fmt&quot;
 +&#9;&quot;regexp&quot;
++&#9;&quot;sync&quot;
 +&#9;&quot;sync/atomic&quot;
++&#9;&quot;time&quot;
 +&#9;&quot;unicode/utf8&quot;
 +
 +&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
@@ -2002,16 +2102,23 @@ index 0000000..add4460
 +&#9;&#9;return &amp;Refusal{access.ReasonTenantMismatch}
 +&#9;}
 +
++&#9;ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
++&#9;defer cancel()
 +&#9;tx, err := s.db.BeginTx(ctx, &amp;sql.TxOptions{Isolation: sql.LevelReadCommitted})
 +&#9;if err != nil {
 +&#9;&#9;return &amp;unavailable{err}
 +&#9;}
-+&#9;scope := &amp;Scope{tx: tx, tenant: req.Tenant, key: s.key}
++&#9;scope := &amp;Scope{started: time.Now(), tx: tx, tenant: req.Tenant, key: s.key}
 +&#9;// Whatever happens, including a panic in fn, the request ends closed and
 +&#9;// rolled back unless it was committed (Rollback after Commit is a no-op).
 +&#9;defer func() {
 +&#9;&#9;scope.closed.Store(true)
 +&#9;&#9;_ = tx.Rollback()
++&#9;&#9;// Clear refills after the transaction ends, including ambiguous commit failures.
++&#9;&#9;scope.invalidations.Range(func(_, cleanup any) bool {
++&#9;&#9;&#9;cleanup.(func())()
++&#9;&#9;&#9;return true
++&#9;&#9;})
 +&#9;}()
 +
 +&#9;adm, err := s.admit(ctx, tx, req)
@@ -2160,13 +2267,15 @@ index 0000000..add4460
 +// callback of Run. It holds no connection of its own: its statements run in the
 +// request transaction, which is gone when the request ends.
 +type Scope struct {
-+&#9;tx     *sql.Tx
-+&#9;tenant tenant.ID
-+&#9;actor  access.UserID
-+&#9;role   access.Role
-+&#9;epoch  string // see admitted.epoch
-+&#9;key    []byte
-+&#9;closed atomic.Bool
++&#9;tx            *sql.Tx
++&#9;tenant        tenant.ID
++&#9;actor         access.UserID
++&#9;role          access.Role
++&#9;epoch         string // see admitted.epoch
++&#9;key           []byte
++&#9;closed        atomic.Bool
++&#9;started       time.Time
++&#9;invalidations sync.Map // one cleanup per cache touched by this transaction
 +}
 +
 +// Tenant is the tenant of the request.
@@ -2221,12 +2330,12 @@ index 0000000..add4460
 +&#9;}
 +&#9;return s.tx.ExecContext(ctx, query, bound...)
 +}</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f27b6bb0fa73404faa41cd5047b3433b64bb55a0/gateway/internal/tenantscope/scope_test.go#L30">gateway/internal/tenantscope/scope_test.go:30</a><details><summary>Source changes · +726 −0</summary><pre>diff --git a/gateway/internal/tenantscope/scope_test.go b/gateway/internal/tenantscope/scope_test.go
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f9d194366c017300c1b7eab8044ea437878749f1/gateway/internal/tenantscope/scope_test.go#L30">gateway/internal/tenantscope/scope_test.go:30</a><details><summary>Source changes · +789 −0</summary><pre>diff --git a/gateway/internal/tenantscope/scope_test.go b/gateway/internal/tenantscope/scope_test.go
 new file mode 100644
-index 0000000..71a1df6
+index 0000000..ce24222
 --- /dev/null
 +++ b/gateway/internal/tenantscope/scope_test.go
-@@ -0,0 +1,726 @@
+@@ -0,0 +1,789 @@
 +package tenantscope_test
 +
 +import (
@@ -2951,6 +3060,69 @@ index 0000000..71a1df6
 +&#9;e.app.Close() // the database is gone: no answer is not an allowance
 +&#9;if err := sc.Authorize(ctx, ident(&quot;alice&quot;), ta); !errors.Is(err, httpapi.ErrUnavailable) {
 +&#9;&#9;t.Fatalf(&quot;database down: want unavailable, got %v&quot;, err)
++&#9;}
++}
++
++func TestCacheRefilledBeforeCommit(t *testing.T) {
++&#9;e := newEnv(t, 2)
++&#9;id := ident(&quot;alice&quot;)
++&#9;team := e.group(t, e.user(t, &quot;alice&quot;))
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;cache, err := tenantscope.NewCache[[]string](2)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;read := request(id, team, access.ActionSessionList)
++&#9;err = sc.Run(context.Background(), request(id, team, access.ActionSessionCreate), func(ctx context.Context, w *tenantscope.Scope) error {
++&#9;&#9;if _, err := w.Exec(ctx, insertNote, &quot;new&quot;); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;cache.Invalidate(w)
++&#9;&#9;return sc.Run(ctx, read, func(ctx context.Context, r *tenantscope.Scope) error {
++&#9;&#9;&#9;before, err := titlesIn(ctx, r)
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if len(before) != 0 {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;uncommitted note visible&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;cache.Set(r, &quot;notes&quot;, before)
++&#9;&#9;&#9;return nil
++&#9;&#9;})
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;err = sc.Run(context.Background(), read, func(ctx context.Context, r *tenantscope.Scope) error {
++&#9;&#9;if v, ok := cache.Get(r, &quot;notes&quot;); ok &amp;&amp; !slices.Equal(v, []string{&quot;new&quot;}) {
++&#9;&#9;&#9;t.Error(&quot;stale refill survived commit&quot;)
++&#9;&#9;}
++&#9;&#9;after, err := titlesIn(ctx, r)
++&#9;&#9;if !slices.Equal(after, []string{&quot;new&quot;}) {
++&#9;&#9;&#9;t.Error(&quot;missing committed note&quot;)
++&#9;&#9;}
++&#9;&#9;return err
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func TestBoundedScopeAndEmptyCursor(t *testing.T) {
++&#9;e := newEnv(t, 1)
++&#9;team := e.group(t, e.user(t, &quot;alice&quot;))
++&#9;sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
++&#9;err := sc.Run(context.Background(), request(ident(&quot;alice&quot;), team, access.ActionSessionList), func(ctx context.Context, s *tenantscope.Scope) error {
++&#9;&#9;if end, ok := ctx.Deadline(); !ok || time.Until(end) &gt; 10*time.Second {
++&#9;&#9;&#9;t.Error(&quot;unbounded scope&quot;)
++&#9;&#9;}
++&#9;&#9;if _, err := s.EncodeCursor(&quot;&quot;); !errors.Is(err, tenantscope.ErrInvalidCursor) {
++&#9;&#9;&#9;t.Error(&quot;signed empty position&quot;)
++&#9;&#9;}
++&#9;&#9;return nil
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
 +&#9;}
 +}</pre></details></section>
 </main>
