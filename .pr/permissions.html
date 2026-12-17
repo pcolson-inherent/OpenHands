@@ -1,0 +1,1469 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · How a request earns permission</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>How a request earns permission</b><a href="#f0">access/README.md · +95 −0</a><a href="#f1">access/access_test.go · +721 −0</a><a href="#f2">access/decide.go · +114 −0</a><a href="#f3">access/doc.go · +29 −0</a><a href="#f4">access/matrix.go · +239 −0</a><a href="#f5">access/types.go · +228 −0</a></nav><main><h1>How a request earns permission</h1>
+<p>Group handlers already have lifecycle checks. This layer gives subsequent callers a shared <a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/decide.go#L10">decision function</a> for tenant, membership, agent and session resources.</p>
+<svg viewBox="0 0 760 170" role="img" aria-label="Each request must pass tenant isolation, role checks and applicable kagent grants. A failure at any step denies access."><path d="M100 48H670M105 48V130H640V48M380 48V130" stroke="#345467" fill="none" stroke-width="2"/><g fill="#c6eee1"><rect x="3" y="12" width="205" height="70" rx="10"/><rect x="266" y="12" width="225" height="70" rx="10"/><rect x="548" y="12" width="209" height="70" rx="10"/></g><text x="105" y="52">Actor + tenant</text><text x="380" y="52">Role + resource</text><text x="653" y="52">Kagent grant if needed</text><rect x="276" y="108" width="208" height="46" rx="10" fill="#ffdec0"/><text x="380" y="136">Any failure → deny</text></svg>
+<p><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/matrix.go#L78">Twenty actions</a> share a four-role matrix. Only owners can archive or retry an archive after a lost response. Kagent grants apply to the exact actor, tenant, resource and operation. An administrator may rename a group but cannot read another member’s private session by virtue of that role.</p>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/decide.go#L97">kagent check</a> limits execution and sharing even for owners. A missing grant cannot turn a refusal into access. Local membership administration remains available during an outage.</p>
+<aside>Callers must reload authoritative data. This package has no network or SQL access. Inspect the <a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/access_test.go#L322">cross-tenant tests</a> and the <a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/README.md#L25">matrix and assumptions</a>.</aside><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/README.md#L1">gateway/internal/access/README.md:1</a><details><summary>Source changes · +95 −0</summary><pre>diff --git a/gateway/internal/access/README.md b/gateway/internal/access/README.md
+new file mode 100644
+index 0000000..a72b664
+--- /dev/null
++++ b/gateway/internal/access/README.md
+@@ -0,0 +1,95 @@
++# Cœur de décision des permissions (issue #9)
++
++Package `access` : fonction pure `Decide(Request) Decision`. Aucune entrée/sortie,
++aucune route, aucun contrat réseau. Le branchement HTTP attend #6, #7 et #8.
++L&#x27;appelant charge les faits depuis les stores faisant autorité (tenant,
++adhésion, session, droit kagent) et les passe à `Decide`. Rien n&#x27;est lu dans la
++requête du navigateur.
++
++## Ordre d&#x27;évaluation
++
++La première règle qui échoue refuse.
++
++1. Refus par défaut : action inconnue, enregistrement mal formé, valeur inconnue.
++2. Le tenant demandé, le tenant stocké et chaque ressource (session, cible
++   d&#x27;adhésion) doivent être le même tenant.
++3. L&#x27;acteur doit avoir une adhésion de ce tenant, à son nom, avec un rôle connu.
++4. Un tenant personnel est réservé à son propriétaire enregistré, avec le rôle
++   `owner`. Aucun autre compte, aucun autre rôle.
++5. Un groupe archivé refuse toute activité sauf `tenant.view`, `membership.leave` et la répétition de `tenant.archive` par son propriétaire.
++6. La matrice ci-dessous. Les actions réservées aux groupes sont refusées dans
++   un tenant personnel.
++7. Règles propres à l&#x27;action (créateur, partage, hiérarchie des rôles).
++8. Plafond kagent : la permission effective est la plus restrictive.
++
++## Matrice (groupe actif, ressource du demandeur)
++
++| Action | owner | admin | member | reader | kagent requis |
++|---|---|---|---|---|---|
++| `tenant.view` | oui | oui | oui | oui | aucun |
++| `tenant.rename` | oui | oui | non | non | aucun |
++| `tenant.archive` | oui | non | non | non | aucun |
++| `membership.list` | oui | oui | non | non | aucun |
++| `membership.add` | oui (admin, member, reader) | oui (member, reader) | non | non | aucun |
++| `membership.change_role` | oui (cible non owner, vers admin, member, reader) | oui (member et reader entre eux) | non | non | aucun |
++| `membership.remove` | oui (cible non owner) | oui (member, reader) | non | non | aucun |
++| `membership.leave` | non (transférer d&#x27;abord) | oui | oui | oui | aucun |
++| `ownership.transfer` | oui (vers admin ou member) | non | non | non | aucun |
++| `agent.list` | oui | oui | oui | oui | lecture |
++| `agent.use` | oui | oui | oui | non | écriture |
++| `session.create` | oui | oui | oui | non | écriture |
++| `session.list` | oui | oui | oui | oui | lecture |
++| `session.read` | créateur, ou partagée | idem | idem | idem | lecture |
++| `session.send_message` | créateur, ou partage `contribute` | idem | idem | non | écriture |
++| `session.interrupt` | créateur | créateur | créateur | non | écriture |
++| `session.approve_tool` | créateur | créateur | créateur | non | écriture |
++| `session.delete` | créateur | créateur | créateur | non | écriture |
++| `session.share` | créateur (groupe seulement) | idem | idem | non | écriture + niveau applicable |
++| `session.unshare` | créateur, ou modération si partagée | idem | créateur | créateur | écriture |
++
++Le tenant personnel n&#x27;ouvre que `tenant.view`, `agent.*` et `session.*` sauf le
++partage, et uniquement à son propriétaire.
++
++## Hypothèses à valider
++
++Ces choix ne viennent pas des tickets. Ils sont volontairement restrictifs et se
++relâchent en changeant une ligne de `matrix.go`.
++
++- H1. Un administrateur n&#x27;a aucun droit implicite sur une conversation privée
++  d&#x27;un autre compte (lecture, message, interruption, suppression), conforme à #1.
++- H2. Un partage, même `contribute`, ne donne ni interruption, ni approbation
++  d&#x27;outil, ni suppression, ni repartage. L&#x27;approbation reste liée à son auteur
++  (#17).
++- H3. Retirer un partage est un droit du créateur, quel que soit son rôle
++  actuel, et une modération de owner et admin. La modération est refusée sur une
++  conversation privée : elle ne révèle rien.
++- H4. Un propriétaire ne quitte pas directement. Il transfère d&#x27;abord. La garde
++  du dernier propriétaire exige un comptage transactionnel qui relève de #10 et
++  du trigger différé de la migration 0001.
++- H5. `owner` n&#x27;est attribué que par `ownership.transfer`, vers un admin ou un
++  member. `membership.add` et `membership.change_role` n&#x27;attribuent que admin,
++  member ou reader. Aucun changement de son propre rôle. Un admin gère
++  uniquement member et reader.
++- H6. `membership.list` est réservé à owner et admin.
++- H7. `tenant.rename` pour owner et admin, `tenant.archive` pour owner seul
++  (#8). L&#x27;état archivé n&#x27;est pas dans la migration 0001 : l&#x27;appelant le fournit.
++- H8. Un groupe archivé permet encore de le consulter et de le quitter. Le propriétaire peut répéter l’archivage sans nouvelle écriture.
++- H9. Une action qui passe par kagent exige `KagentLevel` suffisant. La valeur
++  zéro est `KagentUnavailable` : rien ne passe, erreur `ErrUnavailable`
++  (service indisponible), sans repli. Les actions purement SQL (adhésions,
++  tenant) restent décidées sans kagent. Un rôle insuffisant l&#x27;emporte sur une
++  panne kagent.
++- H10. Le partage est refusé si kagent déclare ne pas pouvoir appliquer le niveau
++  demandé (`Kagent.MaxShare`, zéro par défaut). La forme de ce signal sera
++  fixée par #2.
++- H11. `Actor` est `users.id` (UUID canonique), jamais issuer/subject ni email.
++
++## Limites
++
++- Non branché : aucune route, aucun adaptateur vers `httpapi.Authorizer`.
++- `session.list` autorise le listage du tenant. L&#x27;appelant doit filtrer chaque
++  élément avec `session.read`.
++- Les compteurs (dernier propriétaire, concurrence) et la révocation des flux
++  actifs (#18) ne sont pas décidables ici.
++- La politique `personal`/`groups`/`both` (#7) n&#x27;est pas modélisée.
++- Le mode local historique n&#x27;utilise pas ce package.</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/access_test.go#L25">gateway/internal/access/access_test.go:25</a><details><summary>Source changes · +721 −0</summary><pre>diff --git a/gateway/internal/access/access_test.go b/gateway/internal/access/access_test.go
+new file mode 100644
+index 0000000..a224620
+--- /dev/null
++++ b/gateway/internal/access/access_test.go
+@@ -0,0 +1,721 @@
++package access_test
++
++import (
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++const (
++&#9;tenantAID   = &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;
++&#9;tenantBID   = &quot;9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d&quot;
++&#9;personalID  = &quot;11111111-2222-4333-8444-555555555555&quot;
++&#9;aliceID     = &quot;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&quot;
++&#9;bobID       = &quot;bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb&quot;
++&#9;carolID     = &quot;cccccccc-cccc-4ccc-8ccc-cccccccccccc&quot;
++&#9;allRolesLen = 4
++)
++
++var allRoles = []access.Role{access.RoleOwner, access.RoleAdmin, access.RoleMember, access.RoleReader}
++
++func mustTenant(t testing.TB, s string) tenant.ID {
++&#9;t.Helper()
++&#9;id, err := tenant.Parse(s)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++func mustUser(t testing.TB, s string) access.UserID {
++&#9;t.Helper()
++&#9;id, err := access.ParseUserID(s)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++type fx struct {
++&#9;t                 testing.TB
++&#9;tA, tB, tPersonal tenant.ID
++&#9;alice, bob, carol access.UserID
++&#9;fullKagent        access.Kagent
++}
++
++func newFx(t testing.TB) fx {
++&#9;return fx{
++&#9;&#9;t: t, tA: mustTenant(t, tenantAID), tB: mustTenant(t, tenantBID), tPersonal: mustTenant(t, personalID),
++&#9;&#9;alice: mustUser(t, aliceID), bob: mustUser(t, bobID), carol: mustUser(t, carolID),
++&#9;&#9;fullKagent: access.Kagent{Level: access.KagentWrite, MaxShare: access.ShareContribute},
++&#9;}
++}
++
++// group returns a request by alice, holding role in the active group A, with
++// no resource and a fully capable kagent.
++func (f fx) group(role access.Role, action access.Action) access.Request {
++&#9;return access.Request{
++&#9;&#9;Actor:           f.alice,
++&#9;&#9;Action:          action,
++&#9;&#9;Tenant:          access.Tenant{ID: f.tA, Kind: access.KindGroup},
++&#9;&#9;RequestedTenant: f.tA,
++&#9;&#9;Membership:      &amp;access.Membership{TenantID: f.tA, UserID: f.alice, Role: role},
++&#9;&#9;Kagent:          f.fullKagent,
++&#9;}
++}
++
++func (f fx) personal(action access.Action) access.Request {
++&#9;return access.Request{
++&#9;&#9;Actor:           f.alice,
++&#9;&#9;Action:          action,
++&#9;&#9;Tenant:          access.Tenant{ID: f.tPersonal, Kind: access.KindPersonal, PersonalOwner: f.alice},
++&#9;&#9;RequestedTenant: f.tPersonal,
++&#9;&#9;Membership:      &amp;access.Membership{TenantID: f.tPersonal, UserID: f.alice, Role: access.RoleOwner},
++&#9;&#9;Kagent:          f.fullKagent,
++&#9;}
++}
++
++func (f fx) session(creator access.UserID, share access.ShareLevel) *access.Session {
++&#9;return &amp;access.Session{TenantID: f.tA, CreatorUserID: creator, Share: share}
++}
++
++// legit builds the canonical well-formed request for action in the group:
++// alice acts on her own resource, or on a plain member/reader target.
++func (f fx) legit(role access.Role, action access.Action) access.Request {
++&#9;r := f.group(role, action)
++&#9;switch action {
++&#9;case access.ActionMembershipAdd:
++&#9;&#9;r.Target = &amp;access.Target{TenantID: f.tA, UserID: f.bob}
++&#9;&#9;r.NewRole = access.RoleReader
++&#9;case access.ActionMembershipChangeRole:
++&#9;&#9;r.Target = &amp;access.Target{TenantID: f.tA, UserID: f.bob, Role: access.RoleMember}
++&#9;&#9;r.NewRole = access.RoleReader
++&#9;case access.ActionMembershipRemove:
++&#9;&#9;r.Target = &amp;access.Target{TenantID: f.tA, UserID: f.bob, Role: access.RoleReader}
++&#9;case access.ActionOwnershipTransfer:
++&#9;&#9;r.Target = &amp;access.Target{TenantID: f.tA, UserID: f.bob, Role: access.RoleMember}
++&#9;case access.ActionSessionRead, access.ActionSessionSendMessage, access.ActionSessionInterrupt,
++&#9;&#9;access.ActionSessionApproveTool, access.ActionSessionDelete:
++&#9;&#9;r.Session = f.session(f.alice, access.ShareNone)
++&#9;case access.ActionSessionShare:
++&#9;&#9;r.Session = f.session(f.alice, access.ShareNone)
++&#9;&#9;r.ShareLevel = access.ShareRead
++&#9;case access.ActionSessionUnshare:
++&#9;&#9;r.Session = f.session(f.alice, access.ShareRead)
++&#9;}
++&#9;return r
++}
++
++func allowed(r access.Request) bool { return access.Decide(r).Allowed }
++
++// The permission matrix, written as the specification (group, active, own
++// resource, kagent fully capable). Columns: owner, admin, member, reader.
++var matrix = map[access.Action][allRolesLen]bool{
++&#9;access.ActionTenantView:           {true, true, true, true},
++&#9;access.ActionTenantRename:         {true, true, false, false},
++&#9;access.ActionTenantArchive:        {true, false, false, false},
++&#9;access.ActionMembershipList:       {true, true, false, false},
++&#9;access.ActionMembershipAdd:        {true, true, false, false},
++&#9;access.ActionMembershipChangeRole: {true, true, false, false},
++&#9;access.ActionMembershipRemove:     {true, true, false, false},
++&#9;access.ActionMembershipLeave:      {false, true, true, true},
++&#9;access.ActionOwnershipTransfer:    {true, false, false, false},
++&#9;access.ActionAgentList:            {true, true, true, true},
++&#9;access.ActionAgentUse:             {true, true, true, false},
++&#9;access.ActionSessionCreate:        {true, true, true, false},
++&#9;access.ActionSessionList:          {true, true, true, true},
++&#9;access.ActionSessionRead:          {true, true, true, true},
++&#9;access.ActionSessionSendMessage:   {true, true, true, false},
++&#9;access.ActionSessionInterrupt:     {true, true, true, false},
++&#9;access.ActionSessionApproveTool:   {true, true, true, false},
++&#9;access.ActionSessionDelete:        {true, true, true, false},
++&#9;access.ActionSessionShare:         {true, true, true, false},
++&#9;access.ActionSessionUnshare:       {true, true, true, true},
++}
++
++func TestMatrixCoversEveryDeclaredAction(t *testing.T) {
++&#9;var declared, specified []string
++&#9;for _, a := range access.Actions() {
++&#9;&#9;declared = append(declared, string(a))
++&#9;}
++&#9;for a := range matrix {
++&#9;&#9;specified = append(specified, string(a))
++&#9;}
++&#9;sort.Strings(declared)
++&#9;sort.Strings(specified)
++&#9;if fmt.Sprint(declared) != fmt.Sprint(specified) {
++&#9;&#9;t.Fatalf(&quot;declared actions %v differ from specified matrix %v&quot;, declared, specified)
++&#9;}
++}
++
++func TestRoleActionMatrix(t *testing.T) {
++&#9;f := newFx(t)
++&#9;for action, want := range matrix {
++&#9;&#9;for i, role := range allRoles {
++&#9;&#9;&#9;t.Run(fmt.Sprintf(&quot;%s/%s&quot;, action, role), func(t *testing.T) {
++&#9;&#9;&#9;&#9;d := access.Decide(f.legit(role, action))
++&#9;&#9;&#9;&#9;if d.Allowed != want[i] {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;Decide(%s as %s) = %+v, want allowed=%v&quot;, action, role, d, want[i])
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;})
++&#9;&#9;}
++&#9;}
++}
++
++func TestDefaultDeny(t *testing.T) {
++&#9;f := newFx(t)
++&#9;t.Run(&quot;zero request&quot;, func(t *testing.T) {
++&#9;&#9;if allowed(access.Request{}) {
++&#9;&#9;&#9;t.Fatal(&quot;zero Request must be denied&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;unknown action&quot;, func(t *testing.T) {
++&#9;&#9;r := f.group(access.RoleOwner, &quot;tenant.destroy&quot;)
++&#9;&#9;if d := access.Decide(r); d.Allowed || d.Reason != access.ReasonUnknownAction {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;invalid role&quot;, func(t *testing.T) {
++&#9;&#9;for _, role := range []access.Role{&quot;&quot;, &quot;root&quot;, &quot;Owner&quot;, &quot;superadmin&quot;} {
++&#9;&#9;&#9;if allowed(f.group(role, access.ActionTenantView)) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;role %q must be denied&quot;, role)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;no membership&quot;, func(t *testing.T) {
++&#9;&#9;r := f.group(access.RoleOwner, access.ActionTenantView)
++&#9;&#9;r.Membership = nil
++&#9;&#9;if d := access.Decide(r); d.Allowed || d.Reason != access.ReasonNotMember {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;invalid actor&quot;, func(t *testing.T) {
++&#9;&#9;r := f.group(access.RoleOwner, access.ActionTenantView)
++&#9;&#9;r.Actor = access.UserID{}
++&#9;&#9;r.Membership.UserID = access.UserID{}
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;empty actor must be denied&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;invalid tenant kind&quot;, func(t *testing.T) {
++&#9;&#9;r := f.group(access.RoleOwner, access.ActionTenantView)
++&#9;&#9;r.Tenant.Kind = &quot;organization&quot;
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;unknown tenant kind must be denied&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;zero tenant&quot;, func(t *testing.T) {
++&#9;&#9;r := f.group(access.RoleOwner, access.ActionTenantView)
++&#9;&#9;r.Tenant.ID = tenant.ID{}
++&#9;&#9;r.RequestedTenant = tenant.ID{}
++&#9;&#9;r.Membership.TenantID = tenant.ID{}
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;zero tenant must be denied&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;group tenant carrying a personal owner is inconsistent&quot;, func(t *testing.T) {
++&#9;&#9;r := f.group(access.RoleOwner, access.ActionTenantView)
++&#9;&#9;r.Tenant.PersonalOwner = f.alice
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;inconsistent tenant record must be denied&quot;)
++&#9;&#9;}
++&#9;})
++}
++
++func TestParseUserIDAcceptsOnlyCanonicalLowercaseUUIDs(t *testing.T) {
++&#9;if _, err := access.ParseUserID(aliceID); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for _, bad := range []string{&quot;&quot;, &quot;ALICE&quot;, &quot;AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA&quot;, &quot;00000000-0000-0000-0000-000000000000&quot;, aliceID + &quot;\n&quot;, &quot;user@example.org&quot;} {
++&#9;&#9;if _, err := access.ParseUserID(bad); err == nil {
++&#9;&#9;&#9;t.Fatalf(&quot;ParseUserID(%q) must fail&quot;, bad)
++&#9;&#9;}
++&#9;}
++}
++
++func TestPersonalTenantIsExclusiveToItsOwner(t *testing.T) {
++&#9;f := newFx(t)
++&#9;personalAllowed := []access.Action{
++&#9;&#9;access.ActionTenantView, access.ActionAgentList, access.ActionAgentUse, access.ActionSessionCreate,
++&#9;&#9;access.ActionSessionList,
++&#9;}
++&#9;for _, a := range personalAllowed {
++&#9;&#9;if !allowed(f.personal(a)) {
++&#9;&#9;&#9;t.Errorf(&quot;owner must be allowed %s in own personal tenant&quot;, a)
++&#9;&#9;}
++&#9;}
++&#9;for _, a := range []access.Action{access.ActionSessionRead, access.ActionSessionSendMessage, access.ActionSessionInterrupt,
++&#9;&#9;access.ActionSessionApproveTool, access.ActionSessionDelete} {
++&#9;&#9;r := f.personal(a)
++&#9;&#9;r.Session = &amp;access.Session{TenantID: f.tPersonal, CreatorUserID: f.alice}
++&#9;&#9;if !allowed(r) {
++&#9;&#9;&#9;t.Errorf(&quot;owner must be allowed %s on own session in personal tenant&quot;, a)
++&#9;&#9;}
++&#9;}
++
++&#9;t.Run(&quot;no group features in a personal tenant&quot;, func(t *testing.T) {
++&#9;&#9;for _, a := range []access.Action{
++&#9;&#9;&#9;access.ActionTenantRename, access.ActionTenantArchive, access.ActionMembershipList, access.ActionMembershipAdd,
++&#9;&#9;&#9;access.ActionMembershipChangeRole, access.ActionMembershipRemove, access.ActionMembershipLeave,
++&#9;&#9;&#9;access.ActionOwnershipTransfer, access.ActionSessionShare, access.ActionSessionUnshare,
++&#9;&#9;} {
++&#9;&#9;&#9;r := f.legit(access.RoleOwner, a)
++&#9;&#9;&#9;r.Tenant = access.Tenant{ID: f.tPersonal, Kind: access.KindPersonal, PersonalOwner: f.alice}
++&#9;&#9;&#9;r.RequestedTenant = f.tPersonal
++&#9;&#9;&#9;r.Membership = &amp;access.Membership{TenantID: f.tPersonal, UserID: f.alice, Role: access.RoleOwner}
++&#9;&#9;&#9;if r.Session != nil {
++&#9;&#9;&#9;&#9;r.Session.TenantID = f.tPersonal
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if r.Target != nil {
++&#9;&#9;&#9;&#9;r.Target.TenantID = f.tPersonal
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s must be denied in a personal tenant&quot;, a)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;a sharing flag on a personal session grants nothing to anyone&quot;, func(t *testing.T) {
++&#9;&#9;r := f.personal(access.ActionSessionRead)
++&#9;&#9;r.Actor = f.bob
++&#9;&#9;r.Membership = &amp;access.Membership{TenantID: f.tPersonal, UserID: f.bob, Role: access.RoleReader}
++&#9;&#9;r.Session = &amp;access.Session{TenantID: f.tPersonal, CreatorUserID: f.alice, Share: access.ShareContribute}
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;another account must not read a personal session&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;any other account is refused whatever role it claims&quot;, func(t *testing.T) {
++&#9;&#9;for _, role := range allRoles {
++&#9;&#9;&#9;for _, a := range access.Actions() {
++&#9;&#9;&#9;&#9;r := f.personal(a)
++&#9;&#9;&#9;&#9;r.Actor = f.bob
++&#9;&#9;&#9;&#9;r.Membership = &amp;access.Membership{TenantID: f.tPersonal, UserID: f.bob, Role: role}
++&#9;&#9;&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;bob with claimed role %s must be denied %s in alice&#x27;s personal tenant&quot;, role, a)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;owner of the personal tenant needs the owner role&quot;, func(t *testing.T) {
++&#9;&#9;r := f.personal(access.ActionTenantView)
++&#9;&#9;r.Membership.Role = access.RoleAdmin
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;personal owner membership with a non owner role must be denied&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;a missing membership is denied even for the recorded owner&quot;, func(t *testing.T) {
++&#9;&#9;r := f.personal(access.ActionTenantView)
++&#9;&#9;r.Membership = nil
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;must be denied without a verified membership&quot;)
++&#9;&#9;}
++&#9;})
++}
++
++func TestNoElevationAcrossTenants(t *testing.T) {
++&#9;f := newFx(t)
++&#9;otherGroup := access.Tenant{ID: f.tB, Kind: access.KindGroup}
++&#9;personal := access.Tenant{ID: f.tPersonal, Kind: access.KindPersonal, PersonalOwner: f.bob}
++
++&#9;for _, role := range allRoles {
++&#9;&#9;for _, a := range access.Actions() {
++&#9;&#9;&#9;// alice holds the role in A and asks for tenant B or a personal tenant.
++&#9;&#9;&#9;for name, target := range map[string]access.Tenant{&quot;other group&quot;: otherGroup, &quot;personal&quot;: personal} {
++&#9;&#9;&#9;&#9;r := f.legit(role, a)
++&#9;&#9;&#9;&#9;r.Tenant = target
++&#9;&#9;&#9;&#9;r.RequestedTenant = target.ID
++&#9;&#9;&#9;&#9;// membership still belongs to A: presenting it for another tenant is a forgery.
++&#9;&#9;&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;%s of A must not gain %s in %s&quot;, role, a, name)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if r.Session != nil {
++&#9;&#9;&#9;&#9;&#9;r.Session.TenantID = target.ID
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if r.Target != nil {
++&#9;&#9;&#9;&#9;&#9;r.Target.TenantID = target.ID
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;%s of A with rewritten resources must not gain %s in %s&quot;, role, a, name)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;}
++
++&#9;t.Run(&quot;admin of A is not a member of B&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleAdmin, access.ActionTenantView)
++&#9;&#9;r.Tenant, r.RequestedTenant = otherGroup, f.tB
++&#9;&#9;r.Membership = nil
++&#9;&#9;if d := access.Decide(r); d.Allowed || d.Reason != access.ReasonNotMember {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;membership of another account is refused&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleOwner, access.ActionTenantView)
++&#9;&#9;r.Membership = &amp;access.Membership{TenantID: f.tA, UserID: f.bob, Role: access.RoleOwner}
++&#9;&#9;if d := access.Decide(r); d.Allowed || d.Reason != access.ReasonMembershipMismatch {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;path tenant differs from the tenant of the stored resource&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleOwner, access.ActionSessionRead)
++&#9;&#9;r.RequestedTenant = f.tB
++&#9;&#9;if d := access.Decide(r); d.Allowed || d.Reason != access.ReasonTenantMismatch {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;session stored in another tenant than the one authorised&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleOwner, access.ActionSessionRead)
++&#9;&#9;r.Session = &amp;access.Session{TenantID: f.tB, CreatorUserID: f.alice, Share: access.ShareContribute}
++&#9;&#9;if d := access.Decide(r); d.Allowed || d.Reason != access.ReasonTenantMismatch {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;membership target of another tenant&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleOwner, access.ActionMembershipRemove)
++&#9;&#9;r.Target.TenantID = f.tB
++&#9;&#9;if d := access.Decide(r); d.Allowed || d.Reason != access.ReasonTenantMismatch {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;})
++}
++
++func TestPrivateSessionsAreNeverImplicitlyAccessible(t *testing.T) {
++&#9;f := newFx(t)
++&#9;creatorOnly := []access.Action{
++&#9;&#9;access.ActionSessionRead, access.ActionSessionSendMessage, access.ActionSessionInterrupt,
++&#9;&#9;access.ActionSessionApproveTool, access.ActionSessionDelete, access.ActionSessionShare, access.ActionSessionUnshare,
++&#9;}
++&#9;for _, role := range allRoles {
++&#9;&#9;for _, a := range creatorOnly {
++&#9;&#9;&#9;t.Run(fmt.Sprintf(&quot;%s/%s&quot;, role, a), func(t *testing.T) {
++&#9;&#9;&#9;&#9;r := f.legit(role, a)
++&#9;&#9;&#9;&#9;r.Session = f.session(f.bob, access.ShareNone)
++&#9;&#9;&#9;&#9;d := access.Decide(r)
++&#9;&#9;&#9;&#9;if d.Allowed {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;%s must not %s a private session of another member&quot;, role, a)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;if role != access.RoleReader &amp;&amp; d.Reason != access.ReasonSessionPrivate {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;%s refused %s for %q, want session_private&quot;, role, a, d.Reason)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;})
++&#9;&#9;}
++&#9;}
++}
++
++func TestSharedSessions(t *testing.T) {
++&#9;f := newFx(t)
++&#9;type c struct {
++&#9;&#9;share access.ShareLevel
++&#9;&#9;a     access.Action
++&#9;&#9;want  [allRolesLen]bool // owner, admin, member, reader
++&#9;}
++&#9;cases := []c{
++&#9;&#9;{access.ShareRead, access.ActionSessionRead, [4]bool{true, true, true, true}},
++&#9;&#9;{access.ShareRead, access.ActionSessionSendMessage, [4]bool{}},
++&#9;&#9;{access.ShareContribute, access.ActionSessionRead, [4]bool{true, true, true, true}},
++&#9;&#9;{access.ShareContribute, access.ActionSessionSendMessage, [4]bool{true, true, true, false}},
++&#9;&#9;// Whatever the sharing level, these stay with the creator.
++&#9;&#9;{access.ShareContribute, access.ActionSessionInterrupt, [4]bool{}},
++&#9;&#9;{access.ShareContribute, access.ActionSessionApproveTool, [4]bool{}},
++&#9;&#9;{access.ShareContribute, access.ActionSessionDelete, [4]bool{}},
++&#9;&#9;{access.ShareContribute, access.ActionSessionShare, [4]bool{}},
++&#9;&#9;// Revoking a share is a moderation right of owner and admin only.
++&#9;&#9;{access.ShareRead, access.ActionSessionUnshare, [4]bool{true, true, false, false}},
++&#9;&#9;{access.ShareContribute, access.ActionSessionUnshare, [4]bool{true, true, false, false}},
++&#9;}
++&#9;for _, tc := range cases {
++&#9;&#9;for i, role := range allRoles {
++&#9;&#9;&#9;t.Run(fmt.Sprintf(&quot;share=%d/%s/%s&quot;, tc.share, tc.a, role), func(t *testing.T) {
++&#9;&#9;&#9;&#9;r := f.legit(role, tc.a)
++&#9;&#9;&#9;&#9;r.Session = f.session(f.bob, tc.share)
++&#9;&#9;&#9;&#9;if got := allowed(r); got != tc.want[i] {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;allowed=%v, want %v&quot;, got, tc.want[i])
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;})
++&#9;&#9;}
++&#9;}
++
++&#9;t.Run(&quot;a demoted creator keeps read and revocation but loses execution&quot;, func(t *testing.T) {
++&#9;&#9;own := f.session(f.alice, access.ShareContribute)
++&#9;&#9;for a, want := range map[access.Action]bool{
++&#9;&#9;&#9;access.ActionSessionRead: true, access.ActionSessionUnshare: true,
++&#9;&#9;&#9;access.ActionSessionSendMessage: false, access.ActionSessionApproveTool: false, access.ActionSessionShare: false,
++&#9;&#9;} {
++&#9;&#9;&#9;r := f.legit(access.RoleReader, a)
++&#9;&#9;&#9;r.Session = own
++&#9;&#9;&#9;if got := allowed(r); got != want {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;reader creator %s allowed=%v, want %v&quot;, a, got, want)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;malformed session records are denied&quot;, func(t *testing.T) {
++&#9;&#9;for name, s := range map[string]*access.Session{
++&#9;&#9;&#9;&quot;no creator&quot;:    {TenantID: f.tA, Share: access.ShareRead},
++&#9;&#9;&#9;&quot;unknown share&quot;: {TenantID: f.tA, CreatorUserID: f.bob, Share: access.ShareLevel(42)},
++&#9;&#9;} {
++&#9;&#9;&#9;r := f.legit(access.RoleOwner, access.ActionSessionRead)
++&#9;&#9;&#9;r.Session = s
++&#9;&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s must be denied&quot;, name)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++}
++
++func TestSessionShareRules(t *testing.T) {
++&#9;f := newFx(t)
++&#9;t.Run(&quot;share level must be read or contribute&quot;, func(t *testing.T) {
++&#9;&#9;for _, lvl := range []access.ShareLevel{access.ShareNone, access.ShareLevel(9)} {
++&#9;&#9;&#9;r := f.legit(access.RoleMember, access.ActionSessionShare)
++&#9;&#9;&#9;r.ShareLevel = lvl
++&#9;&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;share level %d must be denied&quot;, lvl)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;for _, lvl := range []access.ShareLevel{access.ShareRead, access.ShareContribute} {
++&#9;&#9;&#9;r := f.legit(access.RoleMember, access.ActionSessionShare)
++&#9;&#9;&#9;r.ShareLevel = lvl
++&#9;&#9;&#9;if !allowed(r) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;share level %d must be allowed&quot;, lvl)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;refused when kagent cannot enforce the requested level&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleMember, access.ActionSessionShare)
++&#9;&#9;r.ShareLevel = access.ShareContribute
++&#9;&#9;r.Kagent.MaxShare = access.ShareRead
++&#9;&#9;if d := access.Decide(r); d.Allowed || d.Reason != access.ReasonKagentDenied {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;&#9;r.ShareLevel = access.ShareRead
++&#9;&#9;if !allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;read share enforceable by kagent must be allowed&quot;)
++&#9;&#9;}
++&#9;&#9;r.Kagent.MaxShare = access.ShareLevel(99)
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;an unknown kagent sharing capability must fail closed&quot;)
++&#9;&#9;}
++&#9;&#9;r.Kagent.MaxShare = access.ShareNone
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;kagent without share support must refuse every share&quot;)
++&#9;&#9;}
++&#9;})
++}
++
++func TestMembershipHierarchy(t *testing.T) {
++&#9;f := newFx(t)
++&#9;type c struct {
++&#9;&#9;name   string
++&#9;&#9;role   access.Role
++&#9;&#9;a      access.Action
++&#9;&#9;target access.UserID
++&#9;&#9;cur    access.Role
++&#9;&#9;next   access.Role
++&#9;&#9;want   bool
++&#9;}
++&#9;cases := []c{
++&#9;&#9;// add
++&#9;&#9;{&quot;owner adds a reader&quot;, access.RoleOwner, access.ActionMembershipAdd, f.bob, &quot;&quot;, access.RoleReader, true},
++&#9;&#9;{&quot;owner adds an admin&quot;, access.RoleOwner, access.ActionMembershipAdd, f.bob, &quot;&quot;, access.RoleAdmin, true},
++&#9;&#9;{&quot;owner cannot add an owner&quot;, access.RoleOwner, access.ActionMembershipAdd, f.bob, &quot;&quot;, access.RoleOwner, false},
++&#9;&#9;{&quot;admin adds a member&quot;, access.RoleAdmin, access.ActionMembershipAdd, f.bob, &quot;&quot;, access.RoleMember, true},
++&#9;&#9;{&quot;admin cannot add an admin&quot;, access.RoleAdmin, access.ActionMembershipAdd, f.bob, &quot;&quot;, access.RoleAdmin, false},
++&#9;&#9;{&quot;admin cannot add an owner&quot;, access.RoleAdmin, access.ActionMembershipAdd, f.bob, &quot;&quot;, access.RoleOwner, false},
++&#9;&#9;{&quot;add with unknown role&quot;, access.RoleOwner, access.ActionMembershipAdd, f.bob, &quot;&quot;, &quot;root&quot;, false},
++&#9;&#9;{&quot;add with empty role&quot;, access.RoleOwner, access.ActionMembershipAdd, f.bob, &quot;&quot;, &quot;&quot;, false},
++&#9;&#9;{&quot;add an existing member&quot;, access.RoleOwner, access.ActionMembershipAdd, f.bob, access.RoleMember, access.RoleReader, false},
++&#9;&#9;{&quot;add oneself&quot;, access.RoleOwner, access.ActionMembershipAdd, f.alice, &quot;&quot;, access.RoleReader, false},
++&#9;&#9;// change role
++&#9;&#9;{&quot;owner promotes a member to admin&quot;, access.RoleOwner, access.ActionMembershipChangeRole, f.bob, access.RoleMember, access.RoleAdmin, true},
++&#9;&#9;{&quot;owner demotes an admin&quot;, access.RoleOwner, access.ActionMembershipChangeRole, f.bob, access.RoleAdmin, access.RoleReader, true},
++&#9;&#9;{&quot;owner cannot crown an owner&quot;, access.RoleOwner, access.ActionMembershipChangeRole, f.bob, access.RoleAdmin, access.RoleOwner, false},
++&#9;&#9;{&quot;nobody demotes an owner&quot;, access.RoleOwner, access.ActionMembershipChangeRole, f.bob, access.RoleOwner, access.RoleMember, false},
++&#9;&#9;{&quot;admin demotes a member&quot;, access.RoleAdmin, access.ActionMembershipChangeRole, f.bob, access.RoleMember, access.RoleReader, true},
++&#9;&#9;{&quot;admin cannot promote a member to admin&quot;, access.RoleAdmin, access.ActionMembershipChangeRole, f.bob, access.RoleMember, access.RoleAdmin, false},
++&#9;&#9;{&quot;admin cannot touch another admin&quot;, access.RoleAdmin, access.ActionMembershipChangeRole, f.bob, access.RoleAdmin, access.RoleMember, false},
++&#9;&#9;{&quot;admin cannot touch the owner&quot;, access.RoleAdmin, access.ActionMembershipChangeRole, f.bob, access.RoleOwner, access.RoleMember, false},
++&#9;&#9;{&quot;no self promotion by an admin&quot;, access.RoleAdmin, access.ActionMembershipChangeRole, f.alice, access.RoleAdmin, access.RoleOwner, false},
++&#9;&#9;{&quot;no self promotion by a member&quot;, access.RoleMember, access.ActionMembershipChangeRole, f.alice, access.RoleMember, access.RoleAdmin, false},
++&#9;&#9;{&quot;owner cannot change own role&quot;, access.RoleOwner, access.ActionMembershipChangeRole, f.alice, access.RoleOwner, access.RoleAdmin, false},
++&#9;&#9;{&quot;change to unknown role&quot;, access.RoleOwner, access.ActionMembershipChangeRole, f.bob, access.RoleMember, &quot;boss&quot;, false},
++&#9;&#9;{&quot;change a non member&quot;, access.RoleOwner, access.ActionMembershipChangeRole, f.bob, &quot;&quot;, access.RoleReader, false},
++&#9;&#9;// remove
++&#9;&#9;{&quot;owner removes an admin&quot;, access.RoleOwner, access.ActionMembershipRemove, f.bob, access.RoleAdmin, &quot;&quot;, true},
++&#9;&#9;{&quot;owner cannot remove an owner&quot;, access.RoleOwner, access.ActionMembershipRemove, f.bob, access.RoleOwner, &quot;&quot;, false},
++&#9;&#9;{&quot;owner cannot remove oneself&quot;, access.RoleOwner, access.ActionMembershipRemove, f.alice, access.RoleOwner, &quot;&quot;, false},
++&#9;&#9;{&quot;admin removes a reader&quot;, access.RoleAdmin, access.ActionMembershipRemove, f.bob, access.RoleReader, &quot;&quot;, true},
++&#9;&#9;{&quot;admin cannot remove an admin&quot;, access.RoleAdmin, access.ActionMembershipRemove, f.bob, access.RoleAdmin, &quot;&quot;, false},
++&#9;&#9;{&quot;admin cannot remove the owner&quot;, access.RoleAdmin, access.ActionMembershipRemove, f.bob, access.RoleOwner, &quot;&quot;, false},
++&#9;&#9;{&quot;remove a non member&quot;, access.RoleOwner, access.ActionMembershipRemove, f.bob, &quot;&quot;, &quot;&quot;, false},
++&#9;&#9;// transfer
++&#9;&#9;{&quot;owner transfers to an admin&quot;, access.RoleOwner, access.ActionOwnershipTransfer, f.bob, access.RoleAdmin, &quot;&quot;, true},
++&#9;&#9;{&quot;owner transfers to a member&quot;, access.RoleOwner, access.ActionOwnershipTransfer, f.bob, access.RoleMember, &quot;&quot;, true},
++&#9;&#9;{&quot;cannot transfer to a reader&quot;, access.RoleOwner, access.ActionOwnershipTransfer, f.bob, access.RoleReader, &quot;&quot;, false},
++&#9;&#9;{&quot;cannot transfer to a non member&quot;, access.RoleOwner, access.ActionOwnershipTransfer, f.bob, &quot;&quot;, &quot;&quot;, false},
++&#9;&#9;{&quot;cannot transfer to oneself&quot;, access.RoleOwner, access.ActionOwnershipTransfer, f.alice, access.RoleOwner, &quot;&quot;, false},
++&#9;&#9;{&quot;admin cannot transfer&quot;, access.RoleAdmin, access.ActionOwnershipTransfer, f.bob, access.RoleMember, &quot;&quot;, false},
++&#9;}
++&#9;for _, tc := range cases {
++&#9;&#9;t.Run(tc.name, func(t *testing.T) {
++&#9;&#9;&#9;r := f.group(tc.role, tc.a)
++&#9;&#9;&#9;r.Target = &amp;access.Target{TenantID: f.tA, UserID: tc.target, Role: tc.cur}
++&#9;&#9;&#9;r.NewRole = tc.next
++&#9;&#9;&#9;if got := allowed(r); got != tc.want {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;allowed=%v, want %v (%+v)&quot;, got, tc.want, access.Decide(r))
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++
++&#9;t.Run(&quot;owner must transfer before leaving&quot;, func(t *testing.T) {
++&#9;&#9;if allowed(f.group(access.RoleOwner, access.ActionMembershipLeave)) {
++&#9;&#9;&#9;t.Fatal(&quot;an owner must not leave directly&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;missing or unexpected target&quot;, func(t *testing.T) {
++&#9;&#9;r := f.group(access.RoleOwner, access.ActionMembershipRemove)
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;remove without target must be denied&quot;)
++&#9;&#9;}
++&#9;&#9;r = f.group(access.RoleMember, access.ActionMembershipLeave)
++&#9;&#9;r.Target = &amp;access.Target{TenantID: f.tA, UserID: f.bob, Role: access.RoleReader}
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;leave must only concern the caller&quot;)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;a session or target on a tenant level action is refused&quot;, func(t *testing.T) {
++&#9;&#9;r := f.group(access.RoleOwner, access.ActionAgentList)
++&#9;&#9;r.Session = f.session(f.alice, access.ShareNone)
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;unexpected resource must be denied&quot;)
++&#9;&#9;}
++&#9;&#9;r = f.group(access.RoleOwner, access.ActionSessionRead)
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;session action without a session must be denied&quot;)
++&#9;&#9;}
++&#9;})
++}
++
++func TestArchivedGroupRefusesAllActivity(t *testing.T) {
++&#9;f := newFx(t)
++&#9;stillAllowed := map[access.Action]bool{access.ActionTenantView: true, access.ActionTenantArchive: true, access.ActionMembershipLeave: true}
++&#9;for _, role := range allRoles {
++&#9;&#9;for _, a := range access.Actions() {
++&#9;&#9;&#9;r := f.legit(role, a)
++&#9;&#9;&#9;r.Tenant.Archived = true
++&#9;&#9;&#9;d := access.Decide(r)
++&#9;&#9;&#9;wantAllowed := stillAllowed[a] &amp;&amp; matrix[a][roleIndex(role)]
++&#9;&#9;&#9;if d.Allowed != wantAllowed {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;archived: %s as %s allowed=%v, want %v (%+v)&quot;, a, role, d.Allowed, wantAllowed, d)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if !stillAllowed[a] &amp;&amp; d.Reason != access.ReasonTenantArchived {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;archived: %s as %s refused for %q, want tenant_archived&quot;, a, role, d.Reason)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;}
++}
++
++func roleIndex(r access.Role) int {
++&#9;for i, x := range allRoles {
++&#9;&#9;if x == r {
++&#9;&#9;&#9;return i
++&#9;&#9;}
++&#9;}
++&#9;return -1
++}
++
++func TestKagentIsARestrictiveCeiling(t *testing.T) {
++&#9;f := newFx(t)
++&#9;needsKagent := map[access.Action]access.KagentLevel{
++&#9;&#9;access.ActionAgentList: access.KagentRead, access.ActionSessionList: access.KagentRead, access.ActionSessionRead: access.KagentRead,
++&#9;&#9;access.ActionAgentUse: access.KagentWrite, access.ActionSessionCreate: access.KagentWrite,
++&#9;&#9;access.ActionSessionSendMessage: access.KagentWrite, access.ActionSessionInterrupt: access.KagentWrite,
++&#9;&#9;access.ActionSessionApproveTool: access.KagentWrite, access.ActionSessionDelete: access.KagentWrite,
++&#9;&#9;access.ActionSessionShare: access.KagentWrite, access.ActionSessionUnshare: access.KagentWrite,
++&#9;}
++
++&#9;t.Run(&quot;unavailable kagent denies every action that reaches it, without fallback&quot;, func(t *testing.T) {
++&#9;&#9;for a := range needsKagent {
++&#9;&#9;&#9;r := f.legit(access.RoleOwner, a)
++&#9;&#9;&#9;r.Kagent = access.Kagent{} // zero value: unavailable
++&#9;&#9;&#9;d := access.Decide(r)
++&#9;&#9;&#9;if d.Allowed || d.Reason != access.ReasonKagentUnavailable {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s with unavailable kagent: %+v&quot;, a, d)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if !errors.Is(d.Err(), access.ErrUnavailable) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s: Err() = %v, want ErrUnavailable&quot;, a, d.Err())
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;gateway only actions do not depend on kagent&quot;, func(t *testing.T) {
++&#9;&#9;for _, a := range access.Actions() {
++&#9;&#9;&#9;if _, ok := needsKagent[a]; ok {
++&#9;&#9;&#9;&#9;continue
++&#9;&#9;&#9;}
++&#9;&#9;&#9;r := f.legit(access.RoleOwner, a)
++&#9;&#9;&#9;r.Kagent = access.Kagent{}
++&#9;&#9;&#9;if want := matrix[a][0]; allowed(r) != want {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s allowed=%v with kagent down, want %v&quot;, a, allowed(r), want)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;the most restrictive of gateway role and kagent right applies&quot;, func(t *testing.T) {
++&#9;&#9;for a, need := range needsKagent {
++&#9;&#9;&#9;for _, lvl := range []access.KagentLevel{access.KagentNoAccess, access.KagentRead, access.KagentWrite} {
++&#9;&#9;&#9;&#9;r := f.legit(access.RoleOwner, a)
++&#9;&#9;&#9;&#9;r.Kagent.Level = lvl
++&#9;&#9;&#9;&#9;want := lvl &gt;= need
++&#9;&#9;&#9;&#9;if got := allowed(r); got != want {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;%s with kagent level %d allowed=%v, want %v&quot;, a, lvl, got, want)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;kagent never widens the gateway role&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleReader, access.ActionSessionSendMessage)
++&#9;&#9;r.Session = f.session(f.bob, access.ShareContribute)
++&#9;&#9;r.Kagent = f.fullKagent
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;a reader must stay unable to send even if kagent would allow it&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;a role refusal wins over a kagent outage&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleReader, access.ActionSessionCreate)
++&#9;&#9;r.Kagent = access.Kagent{}
++&#9;&#9;if d := access.Decide(r); d.Reason != access.ReasonRoleNotPermitted {
++&#9;&#9;&#9;t.Fatalf(&quot;got %+v&quot;, d)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;an unknown kagent level is treated as unavailable&quot;, func(t *testing.T) {
++&#9;&#9;r := f.legit(access.RoleOwner, access.ActionSessionCreate)
++&#9;&#9;r.Kagent.Level = access.KagentLevel(77)
++&#9;&#9;if allowed(r) {
++&#9;&#9;&#9;t.Fatal(&quot;unknown kagent level must not grant access&quot;)
++&#9;&#9;}
++&#9;})
++}
++
++func TestDecisionErr(t *testing.T) {
++&#9;if err := (access.Decision{Allowed: true, Reason: access.ReasonAllowed}).Err(); err != nil {
++&#9;&#9;t.Fatalf(&quot;allowed decision: Err() = %v&quot;, err)
++&#9;}
++&#9;denied := access.Decision{Reason: access.ReasonRoleNotPermitted}
++&#9;if err := denied.Err(); !errors.Is(err, access.ErrForbidden) || errors.Is(err, access.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;denied decision: Err() = %v&quot;, err)
++&#9;}
++&#9;if err := (access.Decision{}).Err(); !errors.Is(err, access.ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;zero Decision must be a refusal, got %v&quot;, err)
++&#9;}
++}</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/decide.go#L5">gateway/internal/access/decide.go:5</a><details><summary>Source changes · +114 −0</summary><pre>diff --git a/gateway/internal/access/decide.go b/gateway/internal/access/decide.go
+new file mode 100644
+index 0000000..e29c25a
+--- /dev/null
++++ b/gateway/internal/access/decide.go
+@@ -0,0 +1,114 @@
++package access
++
++import &quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++
++func deny(r Reason) Decision { return Decision{Reason: r} }
++
++// Decide applies the rules documented on the package and returns the first
++// refusal, or an allowance. It is pure and never panics on a malformed
++// request: anything it cannot interpret is a refusal.
++func Decide(r Request) Decision {
++&#9;rl, ok := rules[r.Action]
++&#9;if !ok {
++&#9;&#9;return deny(ReasonUnknownAction)
++&#9;}
++&#9;if !r.Actor.valid() {
++&#9;&#9;return deny(ReasonInvalidActor)
++&#9;}
++&#9;if !r.Tenant.valid() {
++&#9;&#9;return deny(ReasonInvalidTenant)
++&#9;}
++&#9;if reason := checkShape(r, rl); reason != &quot;&quot; {
++&#9;&#9;return deny(reason)
++&#9;}
++
++&#9;m := r.Membership
++&#9;if m == nil {
++&#9;&#9;return deny(ReasonNotMember)
++&#9;}
++&#9;if m.TenantID != r.Tenant.ID || m.UserID != r.Actor || !m.Role.valid() {
++&#9;&#9;return deny(ReasonMembershipMismatch)
++&#9;}
++
++&#9;if r.Tenant.Kind == KindPersonal &amp;&amp; (r.Tenant.PersonalOwner != r.Actor || m.Role != RoleOwner) {
++&#9;&#9;return deny(ReasonPersonalPrivate)
++&#9;}
++&#9;if r.Tenant.Archived &amp;&amp; r.Action != ActionTenantView &amp;&amp;
++&#9;&#9;r.Action != ActionTenantArchive &amp;&amp; r.Action != ActionMembershipLeave {
++&#9;&#9;return deny(ReasonTenantArchived)
++&#9;}
++&#9;if rl.groupOnly &amp;&amp; r.Tenant.Kind != KindGroup {
++&#9;&#9;return deny(ReasonPersonalUnsupported)
++&#9;}
++&#9;if !rl.roles.has(m.Role) {
++&#9;&#9;return deny(ReasonRoleNotPermitted)
++&#9;}
++&#9;if rl.check != nil {
++&#9;&#9;if reason := rl.check(r, m.Role); reason != &quot;&quot; {
++&#9;&#9;&#9;return deny(reason)
++&#9;&#9;}
++&#9;}
++&#9;if reason := checkKagent(r, rl.kagent); reason != &quot;&quot; {
++&#9;&#9;return deny(reason)
++&#9;}
++&#9;return Decision{Allowed: true, Reason: ReasonAllowed}
++}
++
++// checkShape validates tenant agreement and the presence of the resource the
++// action needs, and refuses a resource the action does not take.
++func checkShape(r Request, rl rule) Reason {
++&#9;var zero tenant.ID
++&#9;if r.RequestedTenant == zero || r.RequestedTenant != r.Tenant.ID {
++&#9;&#9;return ReasonTenantMismatch
++&#9;}
++&#9;switch rl.res {
++&#9;case resSession:
++&#9;&#9;s := r.Session
++&#9;&#9;if s == nil || r.Target != nil {
++&#9;&#9;&#9;return ReasonInvalidRequest
++&#9;&#9;}
++&#9;&#9;if s.TenantID != r.Tenant.ID {
++&#9;&#9;&#9;return ReasonTenantMismatch
++&#9;&#9;}
++&#9;&#9;if !s.CreatorUserID.valid() || !s.Share.valid() {
++&#9;&#9;&#9;return ReasonInvalidRequest
++&#9;&#9;}
++&#9;case resTarget:
++&#9;&#9;t := r.Target
++&#9;&#9;if t == nil || r.Session != nil {
++&#9;&#9;&#9;return ReasonInvalidRequest
++&#9;&#9;}
++&#9;&#9;if t.TenantID != r.Tenant.ID {
++&#9;&#9;&#9;return ReasonTenantMismatch
++&#9;&#9;}
++&#9;&#9;if !t.UserID.valid() {
++&#9;&#9;&#9;return ReasonInvalidRequest
++&#9;&#9;}
++&#9;default:
++&#9;&#9;if r.Session != nil || r.Target != nil {
++&#9;&#9;&#9;return ReasonInvalidRequest
++&#9;&#9;}
++&#9;}
++&#9;return &quot;&quot;
++}
++
++// checkKagent applies kagent as a ceiling above the gateway role. Actions that
++// never reach kagent (membership and tenant administration live in the
++// gateway database) do not depend on it.
++func checkKagent(r Request, need KagentLevel) Reason {
++&#9;if need == noKagent {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;l := r.Kagent.Level
++&#9;if !l.valid() || l == KagentUnavailable {
++&#9;&#9;return ReasonKagentUnavailable
++&#9;}
++&#9;if l &lt; need {
++&#9;&#9;return ReasonKagentDenied
++&#9;}
++&#9;// Refuse rather than share with a right kagent cannot enforce.
++&#9;if r.Action == ActionSessionShare &amp;&amp; (!r.Kagent.MaxShare.valid() || r.ShareLevel &gt; r.Kagent.MaxShare) {
++&#9;&#9;return ReasonKagentDenied
++&#9;}
++&#9;return &quot;&quot;
++}</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/doc.go#L1">gateway/internal/access/doc.go:1</a><details><summary>Source changes · +29 −0</summary><pre>diff --git a/gateway/internal/access/doc.go b/gateway/internal/access/doc.go
+new file mode 100644
+index 0000000..86206c5
+--- /dev/null
++++ b/gateway/internal/access/doc.go
+@@ -0,0 +1,29 @@
++// Package access is the pure decision core of the managed mode permission
++// model (issue #9). It answers one question: may this verified account perform
++// this action, in this tenant, on this resource, right now?
++//
++// The package has no I/O. It never reads a request, a header, a database or
++// kagent. The caller loads the facts from the authoritative stores (tenant,
++// membership and resource records, plus what kagent reports) and passes them
++// to Decide. It defines no network contract and is not wired to any route yet.
++//
++// Rules, in evaluation order. The first failing rule denies:
++//
++//  1. Default deny. Unknown action, malformed record or unknown value: deny.
++//  2. The tenant named by the caller, the tenant record and every resource
++//     record (session, membership target) must be the same tenant.
++//  3. The actor needs a membership of that very tenant, for that very actor,
++//     with a known role. A membership of another tenant never counts.
++//  4. A personal tenant belongs to its recorded owner alone. No other account
++//     and no other role may act in it, whatever the actor holds elsewhere.
++//  5. An archived group refuses all activity except viewing it and leaving it.
++//  6. The role must be allowed the action (matrix.go). Group-only actions are
++//     refused in a personal tenant.
++//  7. Action rules: conversations are private to their creator until explicitly
++//     shared; no role, administrator included, gets implicit access to the
++//     private conversation of another account; membership changes cannot
++//     elevate (no self change, no owner creation outside a transfer).
++//  8. The effective permission is the most restrictive of the gateway role and
++//     what kagent grants. If kagent is unavailable, nothing that needs it is
++//     allowed and there is no fallback.
++package access</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/matrix.go#L55">gateway/internal/access/matrix.go:55</a><details><summary>Source changes · +239 −0</summary><pre>diff --git a/gateway/internal/access/matrix.go b/gateway/internal/access/matrix.go
+new file mode 100644
+index 0000000..c7e3fe7
+--- /dev/null
++++ b/gateway/internal/access/matrix.go
+@@ -0,0 +1,239 @@
++package access
++
++// Action is something an account asks to do. The set is closed: Decide refuses
++// any other value.
++type Action string
++
++// Actions of the permission matrix.
++const (
++&#9;ActionTenantView    Action = &quot;tenant.view&quot;
++&#9;ActionTenantRename  Action = &quot;tenant.rename&quot;
++&#9;ActionTenantArchive Action = &quot;tenant.archive&quot;
++
++&#9;ActionMembershipList       Action = &quot;membership.list&quot;
++&#9;ActionMembershipAdd        Action = &quot;membership.add&quot;
++&#9;ActionMembershipChangeRole Action = &quot;membership.change_role&quot;
++&#9;ActionMembershipRemove     Action = &quot;membership.remove&quot;
++&#9;ActionMembershipLeave      Action = &quot;membership.leave&quot;
++&#9;ActionOwnershipTransfer    Action = &quot;ownership.transfer&quot;
++
++&#9;ActionAgentList Action = &quot;agent.list&quot;
++&#9;ActionAgentUse  Action = &quot;agent.use&quot;
++
++&#9;ActionSessionCreate      Action = &quot;session.create&quot;
++&#9;ActionSessionList        Action = &quot;session.list&quot;
++&#9;ActionSessionRead        Action = &quot;session.read&quot;
++&#9;ActionSessionSendMessage Action = &quot;session.send_message&quot;
++&#9;ActionSessionInterrupt   Action = &quot;session.interrupt&quot;
++&#9;ActionSessionApproveTool Action = &quot;session.approve_tool&quot;
++&#9;ActionSessionDelete      Action = &quot;session.delete&quot;
++&#9;ActionSessionShare       Action = &quot;session.share&quot;
++&#9;ActionSessionUnshare     Action = &quot;session.unshare&quot;
++)
++
++// roleSet is a small bit set of roles.
++type roleSet uint8
++
++const (
++&#9;bitOwner roleSet = 1 &lt;&lt; iota
++&#9;bitAdmin
++&#9;bitMember
++&#9;bitReader
++)
++
++const (
++&#9;everyone   = bitOwner | bitAdmin | bitMember | bitReader
++&#9;writers    = bitOwner | bitAdmin | bitMember
++&#9;managers   = bitOwner | bitAdmin
++&#9;ownerOnly  = bitOwner
++&#9;nonOwners  = bitAdmin | bitMember | bitReader
++&#9;noKagent   = KagentUnavailable // the zero level: the action never reaches kagent
++&#9;needsRead  = KagentRead
++&#9;needsWrite = KagentWrite
++)
++
++func (s roleSet) has(r Role) bool {
++&#9;switch r {
++&#9;case RoleOwner:
++&#9;&#9;return s&amp;bitOwner != 0
++&#9;case RoleAdmin:
++&#9;&#9;return s&amp;bitAdmin != 0
++&#9;case RoleMember:
++&#9;&#9;return s&amp;bitMember != 0
++&#9;case RoleReader:
++&#9;&#9;return s&amp;bitReader != 0
++&#9;}
++&#9;return false
++}
++
++// resource says which extra record an action needs.
++type resource int
++
++const (
++&#9;resNone    resource = iota // tenant level
++&#9;resSession                 // an existing session
++&#9;resTarget                  // another account&#x27;s membership
++)
++
++type rule struct {
++&#9;roles     roleSet
++&#9;groupOnly bool
++&#9;res       resource
++&#9;kagent    KagentLevel
++&#9;// check holds the action specific rules. It returns &quot;&quot; to allow.
++&#9;check func(Request, Role) Reason
++}
++
++var rules = map[Action]rule{
++&#9;ActionTenantView:    {roles: everyone, kagent: noKagent},
++&#9;ActionTenantRename:  {roles: managers, groupOnly: true, kagent: noKagent},
++&#9;ActionTenantArchive: {roles: ownerOnly, groupOnly: true, kagent: noKagent},
++
++&#9;ActionMembershipList:       {roles: managers, groupOnly: true, kagent: noKagent},
++&#9;ActionMembershipAdd:        {roles: managers, groupOnly: true, res: resTarget, kagent: noKagent, check: checkAdd},
++&#9;ActionMembershipChangeRole: {roles: managers, groupOnly: true, res: resTarget, kagent: noKagent, check: checkChangeRole},
++&#9;ActionMembershipRemove:     {roles: managers, groupOnly: true, res: resTarget, kagent: noKagent, check: checkRemove},
++&#9;// An owner must transfer ownership first: the last owner guard needs the
++&#9;// owner count, which only the transactional layer (issue #10) can know.
++&#9;ActionMembershipLeave:   {roles: nonOwners, groupOnly: true, kagent: noKagent},
++&#9;ActionOwnershipTransfer: {roles: ownerOnly, groupOnly: true, res: resTarget, kagent: noKagent, check: checkTransfer},
++
++&#9;ActionAgentList: {roles: everyone, kagent: needsRead},
++&#9;ActionAgentUse:  {roles: writers, kagent: needsWrite},
++
++&#9;ActionSessionCreate:      {roles: writers, kagent: needsWrite},
++&#9;ActionSessionList:        {roles: everyone, kagent: needsRead},
++&#9;ActionSessionRead:        {roles: everyone, res: resSession, kagent: needsRead, check: checkRead},
++&#9;ActionSessionSendMessage: {roles: writers, res: resSession, kagent: needsWrite, check: checkSend},
++&#9;ActionSessionInterrupt:   {roles: writers, res: resSession, kagent: needsWrite, check: checkCreatorOnly},
++&#9;ActionSessionApproveTool: {roles: writers, res: resSession, kagent: needsWrite, check: checkCreatorOnly},
++&#9;ActionSessionDelete:      {roles: writers, res: resSession, kagent: needsWrite, check: checkCreatorOnly},
++&#9;ActionSessionShare:       {roles: writers, groupOnly: true, res: resSession, kagent: needsWrite, check: checkShare},
++&#9;ActionSessionUnshare:     {roles: everyone, groupOnly: true, res: resSession, kagent: needsWrite, check: checkUnshare},
++}
++
++// Actions returns every action of the matrix.
++func Actions() []Action {
++&#9;out := make([]Action, 0, len(rules))
++&#9;for a := range rules {
++&#9;&#9;out = append(out, a)
++&#9;}
++&#9;return out
++}
++
++// effectiveShare is the sharing level that counts. A personal tenant has a
++// single member and no sharing, so a stray flag there grants nothing.
++func effectiveShare(r Request) ShareLevel {
++&#9;if r.Tenant.Kind != KindGroup {
++&#9;&#9;return ShareNone
++&#9;}
++&#9;return r.Session.Share
++}
++
++func isCreator(r Request) bool { return r.Session.CreatorUserID == r.Actor }
++
++// privateOrCreatorOnly explains a refusal on a session the actor did not create.
++func privateOrCreatorOnly(r Request) Reason {
++&#9;if effectiveShare(r) == ShareNone {
++&#9;&#9;return ReasonSessionPrivate
++&#9;}
++&#9;return ReasonCreatorOnly
++}
++
++func checkRead(r Request, _ Role) Reason {
++&#9;if isCreator(r) || effectiveShare(r) &gt;= ShareRead {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;return ReasonSessionPrivate
++}
++
++func checkSend(r Request, _ Role) Reason {
++&#9;if isCreator(r) || effectiveShare(r) &gt;= ShareContribute {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;if effectiveShare(r) == ShareNone {
++&#9;&#9;return ReasonSessionPrivate
++&#9;}
++&#9;return ReasonCreatorOnly
++}
++
++// checkCreatorOnly covers interrupt, tool approval and delete. A share, even
++// contributive, never extends them: approvals stay bound to their author.
++func checkCreatorOnly(r Request, _ Role) Reason {
++&#9;if isCreator(r) {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;return privateOrCreatorOnly(r)
++}
++
++func checkShare(r Request, _ Role) Reason {
++&#9;if !isCreator(r) {
++&#9;&#9;return privateOrCreatorOnly(r)
++&#9;}
++&#9;if r.ShareLevel != ShareRead &amp;&amp; r.ShareLevel != ShareContribute {
++&#9;&#9;return ReasonInvalidShare
++&#9;}
++&#9;return &quot;&quot;
++}
++
++// checkUnshare lets the creator withdraw a share whatever their role is now,
++// and lets an owner or admin revoke a share. Moderation revokes only: it
++// reveals nothing and is refused on a private conversation.
++func checkUnshare(r Request, role Role) Reason {
++&#9;if isCreator(r) {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;if effectiveShare(r) == ShareNone {
++&#9;&#9;return ReasonSessionPrivate
++&#9;}
++&#9;if role == RoleOwner || role == RoleAdmin {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;return ReasonCreatorOnly
++}
++
++// assignable are the roles a membership action may grant. Ownership is only
++// ever given by ActionOwnershipTransfer.
++func assignable(role Role) bool {
++&#9;return role == RoleAdmin || role == RoleMember || role == RoleReader
++}
++
++// adminMayManage are the roles an admin may add, demote or remove.
++func adminMayManage(role Role) bool { return role == RoleMember || role == RoleReader }
++
++func checkAdd(r Request, actor Role) Reason {
++&#9;if r.Target.UserID == r.Actor || r.Target.Role != &quot;&quot; || !assignable(r.NewRole) {
++&#9;&#9;return ReasonRoleChangeDenied
++&#9;}
++&#9;if actor == RoleAdmin &amp;&amp; !adminMayManage(r.NewRole) {
++&#9;&#9;return ReasonRoleChangeDenied
++&#9;}
++&#9;return &quot;&quot;
++}
++
++func checkChangeRole(r Request, actor Role) Reason {
++&#9;if r.Target.UserID == r.Actor || !assignable(r.NewRole) || !r.Target.Role.valid() || r.Target.Role == RoleOwner {
++&#9;&#9;return ReasonRoleChangeDenied
++&#9;}
++&#9;if actor == RoleAdmin &amp;&amp; !(adminMayManage(r.Target.Role) &amp;&amp; adminMayManage(r.NewRole)) {
++&#9;&#9;return ReasonRoleChangeDenied
++&#9;}
++&#9;return &quot;&quot;
++}
++
++func checkRemove(r Request, actor Role) Reason {
++&#9;if r.Target.UserID == r.Actor || !r.Target.Role.valid() || r.Target.Role == RoleOwner {
++&#9;&#9;return ReasonRoleChangeDenied
++&#9;}
++&#9;if actor == RoleAdmin &amp;&amp; !adminMayManage(r.Target.Role) {
++&#9;&#9;return ReasonRoleChangeDenied
++&#9;}
++&#9;return &quot;&quot;
++}
++
++func checkTransfer(r Request, _ Role) Reason {
++&#9;if r.Target.UserID == r.Actor || (r.Target.Role != RoleAdmin &amp;&amp; r.Target.Role != RoleMember) {
++&#9;&#9;return ReasonRoleChangeDenied
++&#9;}
++&#9;return &quot;&quot;
++}</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/types.go#L21">gateway/internal/access/types.go:21</a><details><summary>Source changes · +228 −0</summary><pre>diff --git a/gateway/internal/access/types.go b/gateway/internal/access/types.go
+new file mode 100644
+index 0000000..c06123f
+--- /dev/null
++++ b/gateway/internal/access/types.go
+@@ -0,0 +1,228 @@
++package access
++
++import (
++&#9;&quot;errors&quot;
++&#9;&quot;regexp&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Role is a membership role, as stored in memberships.role (migration 0001).
++type Role string
++
++// The four roles accepted by the memberships_role_check constraint.
++const (
++&#9;RoleOwner  Role = &quot;owner&quot;
++&#9;RoleAdmin  Role = &quot;admin&quot;
++&#9;RoleMember Role = &quot;member&quot;
++&#9;RoleReader Role = &quot;reader&quot;
++)
++
++func (r Role) valid() bool {
++&#9;switch r {
++&#9;case RoleOwner, RoleAdmin, RoleMember, RoleReader:
++&#9;&#9;return true
++&#9;}
++&#9;return false
++}
++
++// TenantKind is tenants.kind (migration 0001).
++type TenantKind string
++
++// The two tenant kinds accepted by the tenants_kind_check constraint.
++const (
++&#9;KindPersonal TenantKind = &quot;personal&quot;
++&#9;KindGroup    TenantKind = &quot;group&quot;
++)
++
++var canonicalUUID = regexp.MustCompile(`\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z`)
++
++const nilUUID = &quot;00000000-0000-0000-0000-000000000000&quot;
++
++// ErrInvalidUserID reports an account identifier that is not a canonical UUID.
++var ErrInvalidUserID = errors.New(&quot;user id must be a canonical lowercase UUID&quot;)
++
++// UserID is the gateway account identifier (users.id), never an OIDC subject
++// and never an email. The zero value is not a valid account.
++type UserID struct{ value string }
++
++// ParseUserID accepts only the canonical lowercase 8-4-4-4-12 form, like the
++// tenant identifier, so an account has a single textual form in comparisons.
++func ParseUserID(s string) (UserID, error) {
++&#9;if !canonicalUUID.MatchString(s) || s == nilUUID {
++&#9;&#9;return UserID{}, ErrInvalidUserID
++&#9;}
++&#9;return UserID{value: s}, nil
++}
++
++// String returns the canonical textual form.
++func (u UserID) String() string { return u.value }
++
++func (u UserID) valid() bool { return u.value != &quot;&quot; }
++
++// Tenant is the authoritative record of the tenant the resource belongs to.
++// Archived is not part of migration 0001 yet (group lifecycle, issue #8): the
++// caller supplies it from wherever #8 stores it.
++type Tenant struct {
++&#9;ID tenant.ID
++&#9;// Kind is KindPersonal or KindGroup.
++&#9;Kind TenantKind
++&#9;// PersonalOwner is tenants.personal_owner_user_id. Set exactly for a
++&#9;// personal tenant.
++&#9;PersonalOwner UserID
++&#9;Archived      bool
++}
++
++func (t Tenant) valid() bool {
++&#9;if t.ID.String() == &quot;&quot; {
++&#9;&#9;return false
++&#9;}
++&#9;switch t.Kind {
++&#9;case KindPersonal:
++&#9;&#9;return t.PersonalOwner.valid()
++&#9;case KindGroup:
++&#9;&#9;return !t.PersonalOwner.valid()
++&#9;}
++&#9;return false
++}
++
++// Membership is the actor&#x27;s row in memberships, as loaded from the store.
++type Membership struct {
++&#9;TenantID tenant.ID
++&#9;UserID   UserID
++&#9;Role     Role
++}
++
++// ShareLevel is how widely a conversation is shared inside its group. The zero
++// value is private.
++type ShareLevel int
++
++// Sharing levels, ordered from the most to the least restrictive.
++const (
++&#9;ShareNone       ShareLevel = iota // private to its creator
++&#9;ShareRead                         // group members may read
++&#9;ShareContribute                   // group members with write role may also send messages
++)
++
++func (s ShareLevel) valid() bool { return s &gt;= ShareNone &amp;&amp; s &lt;= ShareContribute }
++
++// Session is the gateway&#x27;s view of a conversation record. Conversation content
++// and lifecycle stay in kagent. Only tenant, creator and sharing level are
++// needed here.
++type Session struct {
++&#9;TenantID      tenant.ID
++&#9;CreatorUserID UserID
++&#9;Share         ShareLevel
++}
++
++// Target is the membership a membership action is aimed at.
++type Target struct {
++&#9;TenantID tenant.ID
++&#9;UserID   UserID
++&#9;// Role is the target&#x27;s current role. Empty when the target is not a member.
++&#9;Role Role
++}
++
++// KagentLevel is the strongest grant verified for this actor, tenant, resource
++// and action. Never reuse a grant across sessions or operations. Its zero
++// value is KagentUnavailable so that a forgotten field fails closed.
++type KagentLevel int
++
++// Levels reported by the kagent side, ordered from the most to the least
++// restrictive. Any other value is treated as unavailable.
++const (
++&#9;KagentUnavailable KagentLevel = iota // kagent could not answer: nothing that needs it is allowed
++&#9;KagentNoAccess                       // kagent answered and grants nothing
++&#9;KagentRead                           // may read catalogue and sessions
++&#9;KagentWrite                          // may also create, execute, share and delete
++)
++
++func (l KagentLevel) valid() bool { return l &gt;= KagentUnavailable &amp;&amp; l &lt;= KagentWrite }
++
++// Kagent is what kagent granted the actor for this request. How it is
++// obtained is outside this package (contract validation is issue #2).
++type Kagent struct {
++&#9;Level KagentLevel
++&#9;// MaxShare is the widest sharing level kagent can enforce. The zero value
++&#9;// means it cannot enforce any sharing.
++&#9;MaxShare ShareLevel
++}
++
++// Request carries every fact Decide needs. Nothing in it is read from a
++// browser request: the caller fills it from authoritative stores.
++type Request struct {
++&#9;// Actor is the verified gateway account.
++&#9;Actor  UserID
++&#9;Action Action
++&#9;// Tenant is the stored record of the tenant that owns the resource.
++&#9;Tenant Tenant
++&#9;// RequestedTenant is the tenant the caller asked for (for instance the path
++&#9;// segment). It must be the tenant that owns the resource.
++&#9;RequestedTenant tenant.ID
++&#9;// Membership is the actor&#x27;s membership in Tenant, nil when there is none or
++&#9;// the lookup failed.
++&#9;Membership *Membership
++&#9;// Session is required by, and only by, the actions on an existing session.
++&#9;Session *Session
++&#9;// Target is required by membership actions on another account.
++&#9;Target *Target
++&#9;// NewRole is the role to grant for ActionMembershipAdd and
++&#9;// ActionMembershipChangeRole.
++&#9;NewRole Role
++&#9;// ShareLevel is the level requested by ActionSessionShare.
++&#9;ShareLevel ShareLevel
++&#9;Kagent     Kagent
++}
++
++// Reason explains a decision with a closed set of codes that carry no
++// user data, so they are safe to log.
++type Reason string
++
++// Decision reasons.
++const (
++&#9;ReasonAllowed             Reason = &quot;allowed&quot;
++&#9;ReasonUnknownAction       Reason = &quot;unknown_action&quot;
++&#9;ReasonInvalidRequest      Reason = &quot;invalid_request&quot;
++&#9;ReasonInvalidActor        Reason = &quot;invalid_actor&quot;
++&#9;ReasonInvalidTenant       Reason = &quot;invalid_tenant&quot;
++&#9;ReasonTenantMismatch      Reason = &quot;tenant_mismatch&quot;
++&#9;ReasonNotMember           Reason = &quot;not_member&quot;
++&#9;ReasonMembershipMismatch  Reason = &quot;membership_mismatch&quot;
++&#9;ReasonPersonalPrivate     Reason = &quot;personal_tenant_private&quot;
++&#9;ReasonPersonalUnsupported Reason = &quot;personal_tenant_unsupported&quot;
++&#9;ReasonTenantArchived      Reason = &quot;tenant_archived&quot;
++&#9;ReasonRoleNotPermitted    Reason = &quot;role_not_permitted&quot;
++&#9;ReasonSessionPrivate      Reason = &quot;session_private&quot;
++&#9;ReasonCreatorOnly         Reason = &quot;creator_only&quot;
++&#9;ReasonInvalidShare        Reason = &quot;invalid_share&quot;
++&#9;ReasonRoleChangeDenied    Reason = &quot;role_change_denied&quot;
++&#9;ReasonKagentUnavailable   Reason = &quot;kagent_unavailable&quot;
++&#9;ReasonKagentDenied        Reason = &quot;kagent_denied&quot;
++)
++
++// Decision is the outcome of Decide. The zero value is a refusal.
++type Decision struct {
++&#9;Allowed bool
++&#9;Reason  Reason
++}
++
++// Sentinel errors for adapters. ErrUnavailable means kagent could not answer,
++// which is a service failure and not an authorisation verdict. Neither lets a
++// request through.
++var (
++&#9;ErrForbidden   = errors.New(&quot;access: forbidden&quot;)
++&#9;ErrUnavailable = errors.New(&quot;access: kagent unavailable&quot;)
++)
++
++// Err returns nil for an allowed decision, ErrUnavailable when kagent was
++// unavailable and ErrForbidden otherwise.
++func (d Decision) Err() error {
++&#9;switch {
++&#9;case d.Allowed:
++&#9;&#9;return nil
++&#9;case d.Reason == ReasonKagentUnavailable:
++&#9;&#9;return ErrUnavailable
++&#9;default:
++&#9;&#9;return ErrForbidden
++&#9;}
++}</pre></details></section>
+</main>
