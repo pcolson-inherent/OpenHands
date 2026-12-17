@@ -515,3 +515,48 @@ func TestStoreQueryFilterEventsStillWorkWithCounters(t *testing.T) {
 		t.Fatalf("an allowed event carries a count: %+v", all)
 	}
 }
+
+// An event inserted concurrently can be invisible to the initial duplicate
+// check but still conflict when the journal insert reaches its unique index.
+func TestConcurrentDuplicateDoesNotLeaveADenialWindow(t *testing.T) {
+	d := newDenialEnv(t)
+	e := deny(t, tenantAID, aliceID, base)
+	tx, err := d.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	first, err := pgstore.NewAppender(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Append(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- d.app.Append(ctx, e) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var blocked bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("second writer never waited on the event ID")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, audit.ErrDuplicate) {
+		t.Fatalf("expected duplicate, got %v", err)
+	}
+	if d.rows(t, "audit_denial_windows") != 0 {
+		t.Fatal("duplicate append committed a counter for another writer's event")
+	}
+}

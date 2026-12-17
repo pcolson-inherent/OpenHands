@@ -92,6 +92,8 @@ func (a *DenialAppender) Window() time.Duration { return a.window }
 //
 // The first INSERT is guarded against an event id that is already stored: such
 // a call changes nothing and reports a duplicate, as Appender does.
+// A concurrent event ID collision must abort the entire statement so that
+// the newly created window cannot point at a different writer's event.
 const denialStatement = `
 WITH bump AS (
     INSERT INTO audit_denial_windows AS w
@@ -108,10 +110,8 @@ WITH bump AS (
          resource_type, resource_id, previous_role, new_role)
     SELECT $1::uuid, $2::timestamptz, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10::uuid, $11, $12
     FROM bump WHERE bump.occurrences = 1
-    ON CONFLICT (id) DO NOTHING
-    RETURNING 1
 )
-SELECT (SELECT occurrences FROM bump), EXISTS (SELECT 1 FROM ev)`
+SELECT occurrences FROM bump`
 
 // Append implements audit.Appender.
 func (a *DenialAppender) Append(ctx context.Context, e audit.Event) error {
@@ -122,26 +122,21 @@ func (a *DenialAppender) Append(ctx context.Context, e audit.Event) error {
 		return err
 	}
 	at := e.Time.UTC().Truncate(time.Microsecond)
-	var occurrences sql.NullInt64
-	var stored bool
+	var occurrences int64
 	err := a.x.QueryRowContext(ctx, denialStatement,
 		e.ID, at, e.Tenant.String(), e.Actor.String(), e.Correlation.String(),
 		string(e.Operation), string(e.Outcome), string(e.Reason), string(e.Resource.Type),
 		nullable(e.Resource.ID), nullable(e.PreviousRole), nullable(e.NewRole),
-		windowStart(at, a.window)).Scan(&occurrences, &stored)
+		windowStart(at, a.window)).Scan(&occurrences)
 	switch {
+	case errors.Is(err, sql.ErrNoRows), err != nil && sqlState(err) == sqlUniqueViolation:
+		return audit.ErrDuplicate
 	case err != nil && rejectedByTheSchema(err):
 		// The driver text may quote the row: say only what happened.
 		return invalidEntry("refused by the schema")
 	case err != nil:
 		return fmt.Errorf("pgstore: append denial: %w", err)
-	case !occurrences.Valid:
-		return audit.ErrDuplicate
-	case occurrences.Int64 == 1 && !stored:
-		// The id was taken by a concurrent writer between the guard and the
-		// insert: the counter points at an event this call did not write.
-		return audit.ErrDuplicate
-	case occurrences.Int64 == 1:
+	case occurrences == 1:
 		if a.m != nil {
 			a.m.DenialRecorded()
 		}
