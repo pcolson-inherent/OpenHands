@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/config"
+	"github.com/pcolson-inherent/openhands/gateway/internal/memberships"
 	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
 	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
 	provisionpg "github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore"
@@ -51,6 +52,7 @@ type managedStack struct {
 	pool   *pgxpool.Pool
 	db     *sql.DB
 
+	members      http.Handler
 	sessions     *session.Manager
 	auth         *oidc.Authenticator
 	transactions *sessionpg.TransactionStore
@@ -122,6 +124,13 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 		return nil, err
 	}
 
+	m.members, err = memberships.NewPostgresHandler(memberships.Config{
+		DB: m.db, Sessions: m.sessions, Policy: cfg.Policy, Logger: m.logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("membership handler: %w", err)
+	}
+
 	accounts, err := provisionpg.New(m.db)
 	if err != nil {
 		return nil, fmt.Errorf("account store: %w", err)
@@ -186,7 +195,12 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
 // mount puts the browser routes (/auth/login, /auth/callback, /auth/session,
 // /auth/logout) and the session middleware around the gateway handler.
 func (m *managedStack) mount(gateway http.Handler) http.Handler {
-	return m.sessions.Handler(m.auth, gateway)
+	mux := http.NewServeMux()
+	for _, pattern := range memberships.Patterns() {
+		mux.Handle(pattern, m.members)
+	}
+	mux.Handle("/", gateway)
+	return m.sessions.Handler(m.auth, mux)
 }
 
 // Check is the readiness check of the identity dependency: PostgreSQL

@@ -1,0 +1,180 @@
+# Gestion des membres, départs et transfert de propriété (issue #10)
+
+Package `memberships` : ajout d'un compte existant, changement de rôle, retrait,
+départ et transfert de propriété d'un groupe, chacun dans une transaction
+PostgreSQL (`database/sql`, driver pgx v5), plus les handlers HTTP testables.
+En mode géré, `cmd/gateway` monte `NewPostgresHandler` derrière le middleware de session.
+Le contrat figure dans `api/openapi.json`.
+
+## Ce qui est réutilisé
+
+- `access.Decide` (#9) décide chaque action sur des faits lus en base. Aucune
+  règle de rôle n'est recopiée ici.
+- Les rôles et le schéma sont ceux de #4/#9 (migration 0001, non modifiée).
+- L'acteur est le compte de la session serveur (`Authenticator`, relié à #6 et
+  au compte provisionné par #7). Rien dans les en-têtes, la requête ou le corps
+  ne désigne un acteur ou un tenant : un corps contenant un champ inconnu
+  (`actor`, `tenant_id`, `issuer`...) est refusé en 400.
+
+## Garanties transactionnelles
+
+Chaque opération, en `READ COMMITTED` :
+
+1. verrouille la ligne du tenant (`FOR NO KEY UPDATE`) : les opérations d'un
+   même groupe s'exécutent l'une après l'autre, les autres groupes ne sont pas
+   bloqués ;
+2. interroge l'`ArchiveGuard` (voir plus bas) ;
+3. lit et verrouille l'adhésion de l'acteur et celle de la cible ;
+4. appelle `access.Decide` ;
+5. écrit en recomptant les propriétaires, puis valide. Les triggers différés de
+   la migration 0001 revérifient au commit (`ErrConflict`) : filet de sécurité.
+
+| Opération | Effet |
+|---|---|
+| `Add` | ajoute un compte existant en `admin`, `member` ou `reader`. Jamais `owner`, jamais soi-même, jamais dans un tenant personnel. |
+| `ChangeRole` | change le rôle d'un membre non propriétaire. Jamais son propre rôle. |
+| `Remove` | retire un autre membre non propriétaire. |
+| `Leave` | supprime l'adhésion de ce groupe uniquement : le tenant personnel, le compte et les autres groupes sont intacts. Un propriétaire reçoit `ErrOwnerMustTransfer`. |
+| `TransferOwnership` | promeut un `admin` ou `member` en `owner` et rétrograde l'acteur en `admin`, dans la même transaction. |
+
+Le dernier propriétaire ne peut pas être supprimé ni rétrogradé :
+`deleteMember` et `setRole` recomptent les propriétaires sous le verrou du tenant
+(`ErrLastOwner`), même si la matrice de #9 est assouplie un jour. Une
+promotion précède la rétrogradation dans un transfert, donc le groupe a toujours
+au moins un propriétaire.
+
+## Archivage (#8) : colonne réelle, fail-closed
+
+Le cycle de vie d'un groupe (#8) archive en écrivant `tenants.archived_at`
+(migration `0002_groups`). `PostgresArchiveGuard()` lit
+`archived_at IS NOT NULL` **dans la transaction du service, après le verrou de la
+ligne du tenant** : l'archivage de `groups/pgstore` prend le même verrou
+(`FOR UPDATE`), donc un archivage concurrent est soit déjà visible, soit attend
+la fin de l'opération d'adhésion. Il ne peut pas s'intercaler entre la lecture
+de l'état et l'écriture (testé, voir plus bas).
+
+`NewService` exige toujours un `ArchiveGuard` non nul. Toute erreur (tenant
+introuvable, colonne absente parce que 0002 n'est pas appliquée, panne) donne
+`ErrUnavailable` (503) sans écriture. Un groupe archivé n'accepte que le départ
+(règle de `Decide`). `FailClosedArchive` et `ArchiveGuardFunc` restent pour les
+appelants qui ne doivent pas répondre.
+
+## Politique de comptes
+
+`NewService` et `Config.Policy` prennent la politique du provisionneur
+(`provision.Policy`, `GATEWAY_ACCOUNT_POLICY`). Elle est obligatoire, sans
+valeur par défaut : une valeur vide ou inconnue empêche la construction.
+
+| Politique | Comportement |
+|---|---|
+| `personal` | **fermé** : toute opération est refusée (`DeniedError`, raison `ReasonGroupsDisabled`, 403 `forbidden` identique aux autres refus) avant tout accès à la base. L'authentification passe d'abord (401/503 inchangés). |
+| `groups` | ouvert. Pas de tenant personnel provisionné ; un tenant personnel hérité d'un ancien mode `both` reste inaccessible (`Decide`). |
+| `both` | ouvert. Le départ d'un groupe préserve le tenant personnel. |
+
+## Identité de session
+
+`NewSessionAuthenticator(db, sessions)` adapte `httpapi.Authenticator` (la
+session serveur de #6, après son `Middleware`) à l'`Authenticator` du package :
+la paire OIDC `(issuer, subject)` de la session est résolue en compte par
+`external_references` (comparaison exacte, jamais l'email). Pas de session :
+`ErrUnauthenticated` (401). Identité sans compte : 401. Session indisponible,
+identité vide ou panne de base : 503. Aucun texte d'erreur ne contient l'issuer
+ou le subject. Aucune en-tête, requête ou corps ne désigne l'acteur.
+
+## Constructeur pour le montage
+
+```go
+memberships.NewPostgresHandler(memberships.Config{
+    DB:       db,                 // pool avec migrations 0001 et 0002
+    Sessions: sessionManager,     // httpapi.Authenticator (session.Manager)
+    Policy:   cfg.Auth.Policy,    // provision.Policy
+    Logger:   logger,             // optionnel
+}) (http.Handler, error)
+
+memberships.Patterns() []string   // motifs ServeMux à enregistrer
+```
+
+Le constructeur ne monte rien et ne modifie pas le routeur global : l'appelant
+enregistre le handler sur chaque motif de `Patterns()` et l'enveloppe du
+`Middleware` de session (Origin, CSRF, rotation), faute de quoi
+`Authenticate` répond 503.
+
+## Routes en mode géré
+
+| Route | Succès |
+|---|---|
+| `POST /v1/tenants/{tenant_id}/members` `{"user_id","role"}` | 201 |
+| `PATCH /v1/tenants/{tenant_id}/members/{user_id}` `{"role"}` | 200 |
+| `DELETE /v1/tenants/{tenant_id}/members/{user_id}` | 204 |
+| `POST /v1/tenants/{tenant_id}/leave` | 204 |
+| `POST /v1/tenants/{tenant_id}/ownership-transfer` `{"user_id"}` | 200 |
+
+Ordre : authentification (401, 503), syntaxe du chemin (400), corps (400, 413,
+415), puis le service : 403 pour tout refus de `Decide` (même corps pour un
+tenant absent et un tenant dont l'appelant n'est pas membre, la raison reste
+dans les journaux), 404 compte à ajouter inconnu (pour un gestionnaire
+seulement), 409 `owner_must_transfer` ou `conflict`, 503 pour toute autre
+défaillance (base, archivage inconnu). Erreurs en `application/problem+json`.
+
+## kagent
+
+Aucun appel à kagent : ces actions sont purement SQL et `Decide` reçoit le
+niveau kagent « indisponible » (valeur zéro). Une panne de kagent ne peut donc
+ni ouvrir ni bloquer un changement d'adhésion, et aucun accès hors du tenant
+autorisé n'en dépend.
+
+## Tests
+
+Prérequis : Docker. Les tests démarrent un PostgreSQL jetable
+(`postgres:18-alpine`, port lié à 127.0.0.1, mot de passe aléatoire, sans
+volume), appliquent les **vraies** migrations
+`../../migrations/sql/0001_identity_tenancy.up.sql` et `0002_groups.up.sql` sur
+une base neuve par test, puis suppriment le conteneur.
+
+```bash
+cd gateway
+go vet ./internal/memberships/
+MEMBERSHIPS_PG_REQUIRED=1 go test -race -count=1 ./internal/memberships/
+```
+
+- `POSTGRES_IMAGE` change l'image ; `MEMBERSHIPS_PG_ADMIN_DSN` utilise un
+  serveur **jetable** déjà démarré (des bases y sont créées, jamais supprimées) ;
+  `MEMBERSHIPS_PG_REQUIRED=1` échoue au lieu d'ignorer les tests sans serveur.
+- `concurrency_test.go` : deux retraits concurrents des deux derniers
+  propriétaires, retraits concurrents d'un même membre, transfert contre départ
+  de l'héritier, deux transferts du même propriétaire, transfert contre retrait
+  de sa cible, ajouts concurrents, archivage (colonne réelle) pendant un ajout.
+  Chaque test boucle sur 25 tours.
+- `archive_test.go` : garde sur `tenants.archived_at`, absence de la colonne
+  (0001 seule) refusée en 503, et archivage par le vrai store de #8
+  (`groups/pgstore`) contre ajout, transfert et départ ; l'archivage attend une
+  opération d'adhésion en cours (déterministe).
+- `policy_test.go` : `personal` fermé sans accès base, `groups` et `both`,
+  tenant personnel préservé, tenant personnel hérité inaccessible.
+- `session_test.go` : résolution `(issuer, subject)` exacte, échecs fermés.
+- `postgres_test.go` : constructeur, parcours complet par l'identité de session
+  sur un vrai groupe, politique `personal`, groupe archivé, `Patterns()`.
+- `service_test.go`, `handler_test.go` : rôles, auto-promotion, isolation entre
+  tenants, codes HTTP, corps stricts, refus indiscernables.
+
+Sans le verrou du tenant, sans lecture réelle de `archived_at` ou avec la
+politique `personal` ouverte, ces tests échouent (vérifié par mutation).
+
+## Dépendances
+
+Aucune nouvelle dépendance : `go.mod` de la gateway porte déjà pgx v5.13.0 et ses
+indirectes. Seuls les tests importent le driver, `groups/pgstore` et
+`groups` ; le code de production importe `access`, `tenant`, `httpapi` et
+`provision` (types `Policy` seulement).
+
+## Limites
+
+- Pas de route de liste des membres (`membership.list` existe dans `Decide`).
+- Le départ supprime l'adhésion. La coupure des flux et sessions kagent déjà
+  ouverts (#18) et la purge des conversations restent à faire.
+- Pas de synchronisation des groupes Keycloak : un second propriétaire ne peut
+  apparaître que par un autre chemin (aucun ici), d'où la garde défensive.
+- Un propriétaire d'un groupe archivé ne peut ni transférer (groupe archivé) ni
+  partir (propriétaire) : règle de `Decide`, inchangée ici.
+- Aucun test ne tourne contre un vrai serveur kagent : aucune de ces actions n'en
+  dépend.
