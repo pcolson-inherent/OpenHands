@@ -2,8 +2,8 @@
 <style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Gateway · OIDC</b><a href="#f0">README.md · +20 −2</a><a href="#f1">go.mod · +7 −1</a><a href="#f2">go.sum · +6 −0</a><a href="#f3">authenticator.go · +453 −0</a><a href="#f4">authenticator_test.go · +746 −0</a><a href="#f5">config.go · +160 −0</a><a href="#f6">doc.go · +42 −0</a><a href="#f7">fakeprovider_test.go · +237 −0</a><a href="#f8">store.go · +97 −0</a><a href="#f9">store_test.go · +62 −0</a><a href="#f10">types.go · +78 −0</a></nav><main><small>MANAGED CANVAS / 02</small><h1>From a browser redirect to a verified login</h1>
 <p>The gateway previously had only an authentication interface. This package adds GET /auth/login and GET /auth/callback handlers. The existing catalogue contract stays unchanged.</p>
 <aside>★ The browser receives a short-lived binding cookie. Only <a href="#f10">SessionCreator</a> receives the verified login and tokens. The executable still needs #6 to mount the handlers.</aside>
-<svg viewBox="0 0 760 145" role="img" aria-label="OIDC code flow"><path d="M95 50H665" stroke="#285190" stroke-width="2"/><g transform="translate(95 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">LoginHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">state + nonce</text></g><g transform="translate(285 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Provider</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">PKCE S256</text></g><g transform="translate(475 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CallbackHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">verify ID token</text></g><g transform="translate(665 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CreateSession</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">server only</text></g></svg><p><a href="#f8">MemoryStore</a> is process-local. A restart loses pending logins. Tests use a <a href="#f7">simulated provider</a>.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/fe4843bbf4f9e4646c84937342a459f58d96a6b0/gateway/README.md#L56">gateway/README.md:56</a><p>Login stays disabled in the executable pending session creation.</p><a href="https://github.com/pcolson-inherent/OpenHands/blob/67c2645dee147e640b54ed238992d333ca3e1065/gateway/README.md">Previous version</a><details><summary>Diff · +20 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
-index dc2f815..bfcc708 100644
+<svg viewBox="0 0 760 145" role="img" aria-label="OIDC code flow"><path d="M95 50H665" stroke="#285190" stroke-width="2"/><g transform="translate(95 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">LoginHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">state + nonce</text></g><g transform="translate(285 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Provider</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">PKCE S256</text></g><g transform="translate(475 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CallbackHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">verify ID token</text></g><g transform="translate(665 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CreateSession</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">server only</text></g></svg><p><a href="#f8">MemoryStore</a> is process-local. A restart loses pending logins. Tests use a <a href="#f7">simulated provider</a>.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/f300b8a5a12a20dffbc637f2747e08da2cd77a7a/gateway/README.md#L56">gateway/README.md:56</a><p>Login stays disabled in the executable pending session creation.</p><a href="https://github.com/pcolson-inherent/OpenHands/blob/67c2645dee147e640b54ed238992d333ca3e1065/gateway/README.md">Previous version</a><details><summary>Diff · +20 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index dc2f815..be63693 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
 @@ -5,7 +5,7 @@ It is separate from the local mode, which is untouched.
@@ -15,7 +15,7 @@ index dc2f815..bfcc708 100644
  (`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
 
  ## Contract
-@@ -53,6 +53,24 @@ listener. Until the identity, tenant and kagent adapters exist they are wired
+@@ -53,6 +53,25 @@ listener. Until the identity, tenant and kagent adapters exist they are wired
  to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
  business route answers 503.
 
@@ -30,8 +30,9 @@ index dc2f815..bfcc708 100644
 +Configure Keycloak to issue ID tokens with the gateway client as the sole
 +audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)
 +and 800 overall (LoginStartsTotal) per fixed minute. Excess requests return
-+429 before discovery or storage. With a ten-minute TTL, eleven overlapping
-+windows allow at most 8,800 reservations against the default 10,000 slots.
++429 before discovery or storage. The default store caps pending transactions at 10,000.
++Slow provider discovery can delay reservations across windows. If the
++store fills after recovery, new logins receive 503 until space is available.
 +Adjust both limits for custom TTLs, store capacity and replica count.
 +Behind a reverse proxy all clients sharing its address share this budget.
 +Apply per-client limits at the ingress and size the shared budget before
@@ -40,7 +41,7 @@ index dc2f815..bfcc708 100644
  ## Tests
 
  ```sh
-@@ -61,7 +79,7 @@ go vet ./...
+@@ -61,7 +80,7 @@ go vet ./...
  go test -race -count=1 ./...
  ```
 
