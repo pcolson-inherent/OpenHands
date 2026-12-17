@@ -499,6 +499,10 @@ func TestSessionShareRules(t *testing.T) {
 		if !allowed(r) {
 			t.Fatal("read share enforceable by kagent must be allowed")
 		}
+		r.Kagent.MaxShare = access.ShareLevel(99)
+		if allowed(r) {
+			t.Fatal("an unknown kagent sharing capability must fail closed")
+		}
 		r.Kagent.MaxShare = access.ShareNone
 		if allowed(r) {
 			t.Fatal("kagent without share support must refuse every share")

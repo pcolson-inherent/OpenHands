@@ -106,7 +106,7 @@ func checkKagent(r Request, need KagentLevel) Reason {
 		return ReasonKagentDenied
 	}
 	// Refuse rather than share with a right kagent cannot enforce.
-	if r.Action == ActionSessionShare && r.ShareLevel > r.Kagent.MaxShare {
+	if r.Action == ActionSessionShare && (!r.Kagent.MaxShare.valid() || r.ShareLevel > r.Kagent.MaxShare) {
 		return ReasonKagentDenied
 	}
 	return ""
