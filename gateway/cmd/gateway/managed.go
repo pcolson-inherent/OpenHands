@@ -171,7 +171,11 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	if err != nil {
 		return nil, err
 	}
-	creator, err := provision.NewSessionCreator(provisioner, m.sessions)
+	next, err := withGroupSync(startCtx, m.db, cfg.GroupMappings, m.sessions)
+	if err != nil {
+		return nil, err
+	}
+	creator, err := provision.NewSessionCreator(provisioner, next)
 	if err != nil {
 		return nil, err
 	}

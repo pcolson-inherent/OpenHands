@@ -291,3 +291,13 @@ func TestGroupCreationRequiresAnExplicitIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupMappingValidation(t *testing.T) {
+	const row = `["https://sso.example/realms/openhands","sensitive-group","3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f","member"]`
+	for _, raw := range []string{"null", "[[]]", "[" + row + "," + row + "]", "[" + strings.Replace(row, "member", "owner", 1) + "]", "[" + strings.Replace(row, "sso.example", "other.example", 1) + "]"} {
+		_, err := config.Load(env(managedEnv(map[string]string{"GATEWAY_GROUP_MAPPINGS": raw})))
+		if err == nil || strings.Contains(err.Error(), "sensitive-group") {
+			t.Fatal("accepted or exposed invalid mapping")
+		}
+	}
+}

@@ -26,7 +26,7 @@ import (
 // exact pattern.
 const Pattern = "/v1/tenants"
 
-// Config holds everything a Handler needs. There is no default for any field.
+// Config holds everything a Handler needs. GroupCreators is optional and defaults to deny.
 type Config struct {
 	// Authenticator establishes the identity from server-verified material.
 	Authenticator httpapi.Authenticator
