@@ -1,0 +1,64 @@
+# Managed-mode gateway
+
+Go module that fronts Agent Canvas in the multi-user (managed) deployment.
+It is separate from the local mode, which is untouched.
+
+Scope of this lot (issue #3): versioned HTTP contract, probes, explicit tenant
+selection and fail-closed behaviour. Out of scope and not implemented yet:
+OIDC login and sessions, tenant membership storage and migrations
+(`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
+
+## Contract
+
+`api/openapi.json` (OpenAPI 3.1, `info.version` 1.x, paths under `/v1`) is the
+source of truth and is embedded and served at `GET /v1/openapi.json`.
+
+| Route | Purpose |
+|---|---|
+| `GET /healthz` | Liveness. No dependency check. |
+| `GET /readyz` | 200 only when every dependency is usable, else 503 listing failing check names. |
+| `GET /v1/openapi.json` | The contract. |
+| `GET /v1/tenants/{tenant_id}/agents` | Business route. `tenant_id` is a canonical lowercase UUID, never defaulted. |
+
+Business routes evaluate, in order: authentication (401), tenant syntax (400),
+tenant authorization (403), kagent (503 when unavailable). Errors are RFC 9457
+`application/problem+json` with a closed `code` set and a server-generated
+`request_id`. A tenant the caller may not use and a tenant that does not exist
+both answer 403.
+
+## Trust rules
+
+- Identity comes only from the server-side `Authenticator`. No browser header
+  (`X-User`, `X-Forwarded-*`, `X-Tenant-Id`, `Authorization`, ...) is read by
+  the HTTP layer.
+- The tenant comes only from the request path.
+- The kagent destination comes only from `GATEWAY_KAGENT_URL`. There is no
+  default and no request field can change it.
+- Any port failure that is not an explicit 401/403 becomes 503. There is no
+  fallback backend.
+
+## Configuration
+
+| Variable | Required | Notes |
+|---|---|---|
+| `GATEWAY_KAGENT_URL` | yes | Absolute http(s) URL, no credentials, query or fragment. |
+| `GATEWAY_LISTEN_ADDR` | no | Defaults to `:8080`. |
+
+With an invalid or missing configuration the process exits before opening a
+listener. Until the identity, tenant and kagent adapters exist they are wired
+to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
+business route answers 503.
+
+## Tests
+
+```sh
+cd gateway
+go vet ./...
+go test -race -count=1 ./...
+```
+
+The standard library is the only dependency (`go.mod` has no `require`).
+`internal/httpapi/contract_test.go` drives the real handler and checks that
+every response documented in `openapi.json` is produced, that nothing
+undocumented is returned, and that the `Problem.code` enum matches the codes
+emitted (401, 403, 503 and 400 included).
