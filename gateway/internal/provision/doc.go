@@ -22,7 +22,7 @@
 //
 // # What this package does not do
 //
-// It maps no group to a tenant, adds no member to any tenant, contains no SQL
+// It maps no group to a tenant, grants no group membership, contains no SQL
 // and does not call kagent: managed-mode execution still goes only through
 // kagent, and tenant authorization is decided elsewhere from stored
 // memberships, not from the result of this call.
@@ -44,8 +44,8 @@
 // NewSessionCreator wraps the session layer (#6) as an oidc.SessionCreator. It
 // provisions the verified login first and only then delegates, with the Result
 // available through ResultFromContext. Any provisioning error is returned and no
-// session is created: ErrInvalidIdentity is a refusal, ErrUnavailable is a 503,
-// never a session without a tenant and never a fallback. The wrapper is not
+// session is created. A successful groups-only login can have zero memberships
+// and grants no implicit access to a tenant. The wrapper is not
 // mounted here: routes are wired by the caller. The configured policy string
 // must go through ParsePolicy at startup so that a typo stops the gateway.
 //

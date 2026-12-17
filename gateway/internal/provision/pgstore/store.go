@@ -30,19 +30,6 @@
 //
 // The store keeps no email, name or group: it receives none.
 //
-// # Dependencies to add to gateway/go.mod at integration
-//
-// Only the tests import the driver (github.com/jackc/pgx/v5/stdlib); the
-// gateway binary needs it too when it opens the database. Versions verified
-// with go mod tidy on the gateway module (go 1.26.0):
-//
-//	github.com/jackc/pgx/v5 v5.13.0
-//	github.com/jackc/pgpassfile v1.0.0 // indirect
-//	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-//	github.com/jackc/puddle/v2 v2.2.3 // indirect
-//	golang.org/x/sync v0.22.0 // indirect
-//	golang.org/x/text v0.41.0 // indirect
-//
 // # Tests
 //
 // store_test.go starts an ephemeral PostgreSQL container (default image

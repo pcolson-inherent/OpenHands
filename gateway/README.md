@@ -3,10 +3,21 @@
 Go module that fronts Agent Canvas in the multi-user (managed) deployment.
 It is separate from the local mode, which is untouched.
 
-Scope of this lot (issue #3): versioned HTTP contract, probes, explicit tenant
-selection and fail-closed behaviour. Out of scope and not implemented yet:
-mounting the OIDC handlers and creating web sessions, tenant membership storage and migrations
-(`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
+The gateway provides probes, a versioned HTTP contract and explicit tenant
+selection. Migration 0001 supplies account and membership storage. The binary
+keeps login and kagent execution disabled until their adapters are wired.
+
+## Account provisioning
+
+After OIDC verification, wrap the session creator with
+`provision.NewSessionCreator`. Parse the required policy at startup.
+`personal` and `both` create one private space per issuer and subject pair.
+`groups` creates the account alone. Switching policies preserves existing
+data. Check membership separately for every tenant request.
+
+Run `PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...` from this directory
+with Docker to require the PostgreSQL contract and concurrency tests. Each
+test gets a fresh database in a disposable container.
 
 ## Contract
 
