@@ -57,7 +57,10 @@
 //	GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO gateway_platform;
 //
 // The retention period and its bounds are those of audit.Retention and
-// audit.Purge. The store applies the cutoff it is given.
+// audit.Purge. The store applies the cutoff it is given. Migration 0028 makes
+// the function itself refuse a cutoff younger than 30 days (SQLSTATE 22023,
+// reported by DeleteBefore as audit.ErrInvalidRetention) whoever calls it; the
+// periodic job is cmd/audit-purge.
 //
 // # Errors
 //

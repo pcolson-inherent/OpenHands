@@ -157,7 +157,8 @@ GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -rac
 
 Apply migration `0027_audit` before starting managed mode with policy
 `groups` or `both`. Grant the gateway role SELECT and INSERT on audit_events.
-Keep purge privileges on a separate platform role. Allowed changes and
+Apply `0028_audit_purge_minimum_retention` after it (see Periodic audit
+purge below). Keep purge privileges on a separate platform role. Allowed changes and
 their audit entries commit together. Access denials are logged after rollback.
 If the journal is unavailable, the gateway rejects changes and still denies
 unauthorized requests. Personal-only deployments do not require this migration.
@@ -189,7 +190,88 @@ group synchronization enabled it reads `effective_memberships`. Archived
 groups, personal spaces and unrelated accounts receive the same 403.
 
 Set `GATEWAY_AUDIT_RETENTION_DAYS` to an integer from 30 to 3650. The default
-is 365. The API hides older events immediately. Physical deletion requires a
-separate platform job with the same retention period. No deletion job runs
-inside the gateway. Rate-limit this endpoint at the ingress because denied
+is 365. The API hides older events immediately. Physical deletion is done by
+the separate `audit-purge` job described below, with the same retention
+period. No deletion job runs inside the gateway. Rate-limit this endpoint at the ingress because denied
 reads also generate journal entries.
+
+### Periodic audit purge
+
+Deleting expired events is a platform job, not a gateway task: until it runs,
+expired events are hidden by the API but stay in the table. **Schedule it
+before production.** Without it the journal grows without bound.
+
+Prerequisites:
+
+1. Apply migration `0028_audit_purge_minimum_retention` after `0027_audit`.
+   It makes `audit_purge_before()` refuse, in SQL, any cutoff younger than 30
+   days (720 hours, counted from the database clock), the future, `infinity`
+   and NULL, for every caller. It replaces the function body only: owner,
+   `SECURITY DEFINER`, search path and grants are unchanged and nothing is
+   granted by the migration. Roll it back with
+   `0028_audit_purge_minimum_retention.down.sql`, which restores the 0027 body.
+2. Create a login role for the job and give it `EXECUTE` on the function and
+   nothing else. The gateway keeps `INSERT` and `SELECT`:
+
+   ```sql
+   GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO gateway_audit_purge;
+   GRANT INSERT, SELECT ON audit_events TO gateway_app;
+   ```
+
+`go build ./cmd/audit-purge` produces a binary that purges once and exits. It
+reads two variables:
+
+| Variable | Meaning |
+|---|---|
+| `GATEWAY_AUDIT_PURGE_DATABASE_URL` | Required. Connection string of the purge role. A secret of its own, never the value of `GATEWAY_DATABASE_URL` (the command refuses an identical value). |
+| `GATEWAY_AUDIT_RETENTION_DAYS` | The gateway's variable: 30 to 3650 whole days, 365 when unset. Give the job the same value as the gateway. |
+
+It logs `audit purge done deleted=N ...` on stderr and exits 0. Exit 1 means
+nothing was purged (database unreachable, no `EXECUTE`, interrupted, or the
+database refused the cutoff); exit 2 is an invalid configuration. Logs never
+contain the connection string. A run is idempotent: run it again after a
+failure.
+
+The cutoff is the retention counted back from the earlier of the host clock and
+the database clock, so it is never ahead of the clock the 30 day floor is
+checked against. A host whose clock differs from the database by more than one
+minute purges nothing and fails: keep both on NTP.
+
+Example schedule, daily at 03:17 UTC, as a Kubernetes CronJob (an example to
+adapt, nothing in this repository deploys it; the image and secret names are
+yours):
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gateway-audit-purge
+spec:
+  schedule: "17 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: audit-purge
+              image: registry.example/gateway-audit-purge:1.0.0   # built from ./cmd/audit-purge
+              env:
+                - name: GATEWAY_AUDIT_RETENTION_DAYS
+                  value: "365"                                     # same as the gateway
+                - name: GATEWAY_AUDIT_PURGE_DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: gateway-audit-purge-db                 # not the gateway's secret
+                      key: url
+```
+
+A systemd timer or any scheduler that runs the binary with those two variables
+works the same way. Alert on a failed run: a job that keeps failing leaves
+expired events in the table.

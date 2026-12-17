@@ -6,6 +6,9 @@ import "errors"
 const (
 	sqlNotNullViolation = "23502"
 	sqlCheckViolation   = "23514"
+	// sqlInvalidParameterValue is what audit_purge_before() raises for a
+	// cutoff younger than the minimum retention (migration 0028).
+	sqlInvalidParameterValue = "22023"
 )
 
 // sqlState returns the SQLSTATE of a driver error, or "". It reads it through

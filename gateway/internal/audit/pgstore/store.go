@@ -270,6 +270,11 @@ func (s *Store) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, erro
 	}
 	var n int64
 	if err := s.db.QueryRowContext(ctx, `SELECT audit_purge_before($1::timestamptz)`, cutoff.UTC()).Scan(&n); err != nil {
+		if sqlState(err) == sqlInvalidParameterValue {
+			// Migration 0028: the function refuses a cutoff younger than the
+			// minimum retention. Nothing was deleted.
+			return 0, fmt.Errorf("pgstore: purge refused below the minimum retention: %w", audit.ErrInvalidRetention)
+		}
 		return 0, fmt.Errorf("pgstore: purge: %w", err)
 	}
 	return n, nil
