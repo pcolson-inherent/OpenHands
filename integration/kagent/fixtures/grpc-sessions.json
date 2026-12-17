@@ -1,0 +1,134 @@
+{
+  "fixtureVersion": 1,
+  "provenance": "synthetic-local-model",
+  "description": "SessionService and current-user calls by the owner (claims are the only identity surface).",
+  "sources": [
+    "kagent v1.0.2 docs/architecture/a2a-transports.md, human-in-the-loop.md",
+    "a2a-go v2.7.0 a2a/core.go (wire names)"
+  ],
+  "exchanges": [
+    {
+      "step": "identity.per_user",
+      "actor": "A",
+      "kind": "grpc",
+      "method": "SystemService/GetCurrentUser",
+      "request": {},
+      "response": {
+        "claims": {
+          "iat": 1700000000,
+          "exp": 4102444800,
+          "iss": "https://idp.example.invalid/realm",
+          "sub": "user-a"
+        }
+      }
+    },
+    {
+      "step": "identity.per_user",
+      "actor": "B",
+      "kind": "grpc",
+      "method": "SystemService/GetCurrentUser",
+      "request": {},
+      "response": {
+        "claims": {
+          "iat": 1700000000,
+          "exp": 4102444800,
+          "iss": "https://idp.example.invalid/realm",
+          "sub": "user-b"
+        }
+      }
+    },
+    {
+      "step": "a.create_session",
+      "actor": "A",
+      "kind": "grpc",
+      "method": "SessionService/CreateSession",
+      "request": {
+        "agent": {
+          "namespace": "kagent",
+          "name": "bench-agent"
+        },
+        "requestId": "bench-req-1",
+        "name": "bench-session"
+      },
+      "response": {
+        "session": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "contextId": "00000000-0000-4000-8000-000000000001",
+          "creator": "trusted-proxy:https://idp.example.invalid/realm|user-a",
+          "name": "bench-session",
+          "agent": {
+            "namespace": "kagent",
+            "name": "bench-agent"
+          }
+        }
+      }
+    },
+    {
+      "step": "a.create_session",
+      "actor": "A",
+      "kind": "grpc",
+      "method": "SessionService/CreateSession",
+      "request": {
+        "agent": {
+          "namespace": "kagent",
+          "name": "bench-agent"
+        },
+        "requestId": "bench-req-1",
+        "name": "bench-session"
+      },
+      "response": {
+        "session": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "contextId": "00000000-0000-4000-8000-000000000001",
+          "creator": "trusted-proxy:https://idp.example.invalid/realm|user-a",
+          "name": "bench-session",
+          "agent": {
+            "namespace": "kagent",
+            "name": "bench-agent"
+          }
+        }
+      }
+    },
+    {
+      "step": "a.list_own",
+      "actor": "A",
+      "kind": "grpc",
+      "method": "SessionService/ListSessions",
+      "request": {},
+      "response": {
+        "sessions": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "contextId": "00000000-0000-4000-8000-000000000001",
+            "creator": "trusted-proxy:https://idp.example.invalid/realm|user-a",
+            "name": "bench-session",
+            "agent": {
+              "namespace": "kagent",
+              "name": "bench-agent"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "step": "a.delete_own",
+      "actor": "A",
+      "kind": "grpc",
+      "method": "SessionService/DeleteSession",
+      "request": {
+        "sessionId": "00000000-0000-4000-8000-000000000002"
+      },
+      "response": {}
+    },
+    {
+      "step": "a.delete_own",
+      "actor": "A",
+      "kind": "grpc",
+      "method": "SessionService/DeleteSession",
+      "request": {
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      },
+      "response": {}
+    }
+  ]
+}

@@ -1,0 +1,228 @@
+{
+  "fixtureVersion": 1,
+  "provenance": "synthetic-local-model",
+  "description": "Tool approval pause (input-required with the HITL extension) and the owner's decision.",
+  "sources": [
+    "kagent v1.0.2 docs/architecture/a2a-transports.md, human-in-the-loop.md",
+    "a2a-go v2.7.0 a2a/core.go (wire names)"
+  ],
+  "exchanges": [
+    {
+      "step": "a.approval_pending",
+      "actor": "A",
+      "kind": "a2a",
+      "method": "SendStreamingMessage",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "00000000-0000-4000-8000-000000000002",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "needs approval"
+              }
+            ],
+            "contextId": "00000000-0000-4000-8000-000000000003"
+          }
+        }
+      },
+      "status": 200,
+      "events": [
+        {
+          "jsonrpc": "2.0",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "task": {
+              "id": "00000000-0000-4000-8000-000000000004",
+              "contextId": "00000000-0000-4000-8000-000000000003",
+              "status": {
+                "state": "TASK_STATE_WORKING"
+              },
+              "history": [
+                {
+                  "messageId": "00000000-0000-4000-8000-000000000002",
+                  "role": "ROLE_USER",
+                  "parts": [
+                    {
+                      "text": "needs approval"
+                    }
+                  ],
+                  "contextId": "00000000-0000-4000-8000-000000000003"
+                }
+              ],
+              "artifacts": []
+            }
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "statusUpdate": {
+              "taskId": "00000000-0000-4000-8000-000000000004",
+              "contextId": "00000000-0000-4000-8000-000000000003",
+              "status": {
+                "state": "TASK_STATE_WORKING",
+                "message": {
+                  "messageId": "00000000-0000-4000-8000-000000000005",
+                  "role": "ROLE_AGENT",
+                  "parts": [
+                    {
+                      "text": "working"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "statusUpdate": {
+              "taskId": "00000000-0000-4000-8000-000000000004",
+              "contextId": "00000000-0000-4000-8000-000000000003",
+              "status": {
+                "state": "TASK_STATE_INPUT_REQUIRED",
+                "message": {
+                  "messageId": "00000000-0000-4000-8000-000000000006",
+                  "role": "ROLE_AGENT",
+                  "parts": [
+                    {
+                      "text": "Allow the test calls?"
+                    }
+                  ],
+                  "metadata": {
+                    "https://kagent.dev/extensions/hitl/v1": {
+                      "type": "tool_approval_request",
+                      "hint": "Allow the test calls?",
+                      "tools": [
+                        {
+                          "id": "tool-1",
+                          "call_id": "call-1",
+                          "name": "bench_noop",
+                          "args": {}
+                        },
+                        {
+                          "id": "tool-2",
+                          "call_id": "call-2",
+                          "name": "bench_noop",
+                          "args": {}
+                        }
+                      ]
+                    }
+                  },
+                  "extensions": [
+                    "https://kagent.example.invalid/extensions/hitl/v1"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a.approval_resolved",
+      "actor": "A",
+      "kind": "a2a",
+      "method": "SendMessage",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000007",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "00000000-0000-4000-8000-000000000008",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "approve"
+              }
+            ],
+            "contextId": "00000000-0000-4000-8000-000000000003",
+            "taskId": "00000000-0000-4000-8000-000000000004",
+            "metadata": {
+              "https://kagent.dev/extensions/hitl/v1": {
+                "type": "tool_approval_response",
+                "approvals": [
+                  {
+                    "id": "tool-1",
+                    "approved": true
+                  },
+                  {
+                    "id": "tool-2",
+                    "approved": true
+                  }
+                ]
+              }
+            },
+            "extensions": [
+              "https://kagent.example.invalid/extensions/hitl/v1"
+            ]
+          }
+        }
+      },
+      "status": 200,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000007",
+        "result": {
+          "task": {
+            "id": "00000000-0000-4000-8000-000000000004",
+            "contextId": "00000000-0000-4000-8000-000000000003",
+            "status": {
+              "state": "TASK_STATE_COMPLETED"
+            },
+            "history": [
+              {
+                "messageId": "00000000-0000-4000-8000-000000000002",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "needs approval"
+                  }
+                ],
+                "contextId": "00000000-0000-4000-8000-000000000003"
+              },
+              {
+                "messageId": "00000000-0000-4000-8000-000000000008",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "approve"
+                  }
+                ],
+                "contextId": "00000000-0000-4000-8000-000000000003",
+                "taskId": "00000000-0000-4000-8000-000000000004",
+                "metadata": {
+                  "https://kagent.dev/extensions/hitl/v1": {
+                    "type": "tool_approval_response",
+                    "approvals": [
+                      {
+                        "id": "tool-1",
+                        "approved": true
+                      },
+                      {
+                        "id": "tool-2",
+                        "approved": true
+                      }
+                    ]
+                  }
+                },
+                "extensions": [
+                  "https://kagent.example.invalid/extensions/hitl/v1"
+                ]
+              }
+            ],
+            "artifacts": []
+          }
+        }
+      }
+    }
+  ]
+}
