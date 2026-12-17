@@ -165,6 +165,18 @@ func TestManagedStartupRequiresTheSchemaAndNeverMigrates(t *testing.T) {
 			t.Errorf("tables went from %d to %d: the gateway must never migrate", before, after)
 		}
 	})
+	t.Run("group policy without group metadata", func(t *testing.T) {
+		db := newDatabase(t, true)
+		if _, err := db.DB.Exec(readMigration(t, "0002_groups.down.sql")); err != nil {
+			t.Fatal(err)
+		}
+		env := completeEnv(db.DSN)
+		env["GATEWAY_ACCOUNT_POLICY"] = "both"
+		_, err := runRefused(t, env)
+		if !strings.Contains(err.Error(), "tenants") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	t.Run("identity schema without the sessions schema", func(t *testing.T) {
 		db := newDatabase(t, false)
 		if _, err := db.DB.Exec(readMigration(t, "0001_identity_tenancy.up.sql")); err != nil {

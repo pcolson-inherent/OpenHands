@@ -32,7 +32,7 @@ const (
 	defaultTransactionPurgeInterval = time.Minute
 )
 
-// Required columns from migrations 0001 and 0003. Later migrations may
+// Required columns from migrations 0001 through 0003. Later migrations may
 // add columns. Compare PostgreSQL types as well as names before listening.
 var requiredSchema = []struct{ table, columns string }{
 	{"users", "id:uuid"},
@@ -93,7 +93,7 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	if err := m.db.PingContext(startCtx); err != nil {
 		return nil, errors.New("database is unreachable")
 	}
-	if err := requireSchema(startCtx, m.db); err != nil {
+	if err := requireSchema(startCtx, m.db, cfg.Policy); err != nil {
 		return nil, err
 	}
 
@@ -155,7 +155,7 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 }
 
 // requireSchema checks the catalog without issuing writes or migrations.
-func requireSchema(ctx context.Context, db *sql.DB) error {
+func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) error {
 	const compatible = `
 		SELECT NOT EXISTS (
 			SELECT 1 FROM unnest(string_to_array($2::text, ' ')) AS expected(spec)
@@ -169,12 +169,15 @@ func requireSchema(ctx context.Context, db *sql.DB) error {
 			)
 		)`
 	for _, required := range requiredSchema {
+		if required.table == "tenants" && policy != provision.PolicyPersonal {
+			required.columns += " name:text updated_at:timestamptz archived_at:timestamptz"
+		}
 		var ok bool
 		if err := db.QueryRowContext(ctx, compatible, required.table, required.columns).Scan(&ok); err != nil {
 			return errors.New("database schema check failed")
 		}
 		if !ok {
-			return fmt.Errorf("missing or incompatible table %s, check migrations 0001 and 0003", required.table)
+			return fmt.Errorf("missing or incompatible table %s, check migrations 0001, 0002 and 0003", required.table)
 		}
 	}
 	return nil

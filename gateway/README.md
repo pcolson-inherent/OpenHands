@@ -72,6 +72,7 @@ With `GATEWAY_AUTH_ENABLED=true`, set the following values before startup.
 | `GATEWAY_OIDC_CLIENT_SECRET` | for confidential clients | Supply through a secret manager. |
 | `GATEWAY_PUBLIC_ORIGIN` | yes | Single HTTPS origin without a trailing slash or path. |
 | `GATEWAY_ACCOUNT_POLICY` | yes | One of `personal`, `groups`, `both`. |
+| `GATEWAY_GROUP_CREATORS` | no | JSON array of exact `[issuer, subject]` pairs for this issuer. Empty or unset denies group creation. |
 | `GATEWAY_DATABASE_URL` | yes | PostgreSQL DSN. Configure TLS verification explicitly for remote databases. |
 | `GATEWAY_SESSION_KEY` | yes | At least 32 random bytes in standard base64, shared across replicas. |
 | `GATEWAY_MAX_SESSIONS` | yes | Positive capacity across replicas. |
@@ -80,7 +81,8 @@ With `GATEWAY_AUTH_ENABLED=true`, set the following values before startup.
 | `GATEWAY_LOGIN_STARTS_PER_PEER` | no | Positive per-minute limit, default 60. |
 | `GATEWAY_LOGIN_STARTS_TOTAL` | no | Per-minute limit at least as large as the peer limit, default 800. |
 
-Apply migrations 0001 and 0003 before startup. The gateway checks for the
+Apply migrations 0001 and 0003 before startup. For `groups` or `both`, also
+apply 0002 after 0001. Existing session tables can stay in place. The gateway checks for the
 required tables, column names and types. It never runs migrations or validates
 every database constraint. Terminate TLS at the
 ingress and keep the HTTP listener private. Register the public origin plus
@@ -126,7 +128,7 @@ emitted (401, 403, 503 and 400 included).
 ## Revocable web sessions
 
 Migration 0003 adds shared sessions and single-use OIDC transactions.
-Migration 0002 is reserved for group metadata. Configure both stores with
+Migration 0002 adds group metadata. Configure both stores with
 positive capacity limits and the same secret key material across replicas.
 Schedule transaction cleanup with PurgeExpired and run the session manager
 with the server context. Changing the key invalidates pending logins.
