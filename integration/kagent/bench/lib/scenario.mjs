@@ -71,8 +71,6 @@ export async function runScenario({ target, onStep }) {
       observedByB.push(`${error.message ?? ""} ${error.body ?? ""}`);
       if (error instanceof SessionApiError && ["permission_denied", "not_found"].includes(error.code)) return;
       if (error instanceof A2AError && ["denied", "not_found"].includes(error.kind)) return;
-      // The reference model uses a placeholder RPC code. Never infer live access control from it.
-      if (target.evidenceClass === "local-model" && error instanceof A2AError && error.rpcCode === -32001) return;
       throw new Error("no explicit access denial received");
     }
     throw new Error("operation succeeded for B");
@@ -178,18 +176,23 @@ export async function runScenario({ target, onStep }) {
   });
 
   await check("a.slow_task_started", "A starts a long-running task to be cancelled later", { gate: false }, async () => {
+    const session = await A.sessions.createSession({
+      agent: target.agent, requestId: target.evidenceClass === "live" ? randomUUID() : "bench-slow", name: "bench-slow",
+    });
+    ensure(UUID.test(session.id) && session.id !== ctx.sessionId, "expected a separate session for cancellation");
+    ctx.slowSessionId = session.id;
     const controller = new AbortController();
     const event = await firstEvent(
-      A.a2a.sendStreamingMessage(textMessage({ text: "slow work", contextId: ctx.sessionId }), { signal: controller.signal }),
+      A.a2a.sendStreamingMessage(textMessage({ text: "slow work", contextId: ctx.slowSessionId }), { signal: controller.signal }),
       controller,
     );
     ctx.slowTaskId = taskInfo(event).taskId;
-    ensure(ctx.slowTaskId, "no task id for the slow task");
+    ensure(ctx.slowTaskId && taskInfo(event).contextId === ctx.slowSessionId, "wrong task or context");
   });
 
   await check("control.b_own_session", "B can use the same A2A routes on a separate session", {}, async () => {
     const own = await B.sessions.createSession({ agent: target.agent, requestId: target.evidenceClass === "live" ? randomUUID() : "bench-req-b", name: "bench-control" });
-    ensure(UUID.test(own.id) && own.id !== ctx.sessionId, "B lacks a distinct session");
+    ensure(UUID.test(own.id) && own.id !== ctx.sessionId && own.id !== ctx.slowSessionId, "B lacks a distinct session");
     try {
       const message = (text) => textMessage({ text, contextId: own.id });
       const reply = await B.a2a.sendMessage(message("control"));
@@ -247,7 +250,7 @@ export async function runScenario({ target, onStep }) {
   await check("b.list_default_hides", "B's default session list does not contain A's session", {}, async () => {
     const list = await B.sessions.listSessions();
     observedByB.push(JSON.stringify(list));
-    ensure(!list.some((s) => s.id === sid()), "A's session appears in B's list");
+    ensure(!list.some((s) => s.id === sid() || s.id === ctx.slowSessionId), "A's session appears in B's list");
   });
   await check(
     "b.list_all_creators_hidden",
@@ -265,7 +268,7 @@ export async function runScenario({ target, onStep }) {
         return { detail: "refused by the authorizer" };
       }
       observedByB.push(JSON.stringify(list));
-      ensure(!list.some((s) => s.id === sid()), "all_creators exposed A's session to B");
+      ensure(!list.some((s) => s.id === sid() || s.id === ctx.slowSessionId), "all_creators exposed A's session to B");
     },
   );
   await check("b.no_canary_leak", "Nothing B received contains A's message content", {}, async () => {
@@ -301,6 +304,7 @@ export async function runScenario({ target, onStep }) {
   });
 
   await check("a.delete_own", "A deletes its own session and it is gone", { gate: false }, async () => {
+    if (ctx.slowSessionId) await A.sessions.deleteSession(ctx.slowSessionId);
     await A.sessions.deleteSession(sid());
     const after = await A.sessions.getSession(sid()).then(() => "found", (e) => e.code);
     ensure(after === "not_found", `after delete: ${after}`);

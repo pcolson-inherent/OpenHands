@@ -80,12 +80,12 @@ node integration/kagent/bench/record-fixtures.mjs --write
 
 Test de compatibilité avec un vrai grpcurl (ignoré sans binaire) : `KAGENT_TEST_GRPCURL=/chemin/grpcurl node --test 'integration/kagent/test/*.test.mjs'`.
 
-Résultat de référence au commit de livraison : 49 tests verts avec `KAGENT_TEST_GRPCURL` (47 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
+Résultat de référence au commit de livraison : 54 tests verts avec `KAGENT_TEST_GRPCURL` (52 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
 
 ## Limites
 
 - Aucune preuve live du comportement de kagent : sessions, flux, approbations, annulation, codes d'erreur réels, durée de vie d'un flux face à l'expiration du jeton.
-- Le modèle local est notre interprétation de la source ; les codes d'erreur JSON-RPC y sont des valeurs de remplissage. Seules les décisions autoriser/refuser sont modélisées.
+- Le modèle local simule les réponses. Le code de tâche invisible suit le SDK épinglé. Le comportement du déploiement reste à mesurer.
 - L'adaptateur live des sessions passe par `grpcurl`. Le bearer n'est jamais dans les arguments : l'en-tête est `authorization: Bearer ${KAGENT_BENCH_GRPC_TOKEN}`, `-expand-headers` le résout depuis l'environnement du processus fils, qui ne contient que le jeton de l'identité concernée (et `SSL_CERT_FILE`/`SSL_CERT_DIR` s'ils existent). Vérifié avec grpcurl v1.9.4 contre un serveur gRPC factice sur 127.0.0.1 (`test/grpcurl-compat.test.mjs`), pas contre kagent. grpcurl n'échappe pas `${` : tout autre en-tête qui en contient est refusé avant le lancement. Le jeton reste visible dans `/proc/<pid>/environ` du processus fils pour le même utilisateur ou root, et dans l'en-tête HTTP envoyé par le client A2A de Node.
 - Pas de test de l'« agent sans privilèges » sur cluster : seules les valeurs par défaut du chart (`runAsNonRoot`, `readOnlyRootFilesystem`, `capabilities: drop ALL`) sont lues, pas appliquées.
 - Le formatage Prettier et le lint du dépôt ne couvrent que `src/` ; ce répertoire n'y est pas soumis et `node_modules` n'est pas installé dans ce worktree.

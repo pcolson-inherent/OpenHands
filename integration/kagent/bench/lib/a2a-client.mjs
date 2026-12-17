@@ -113,8 +113,11 @@ export class A2AClient {
     return { body, init: { signal: AbortSignal.timeout(15000), redirect: "error", method: "POST", headers: this.#headers(extra), body: JSON.stringify(body) } };
   }
 
-  #rpcError(payload, status) {
-    return new A2AError("rpc_error", payload.error.message ?? "rpc error", {
+  #rpcError(payload, status, requestId) {
+    // a2a-go v2.7.0 maps ErrTaskNotFound to -32001.
+    const missing = status === 200 && payload.jsonrpc === "2.0" && payload.id === requestId &&
+      !("result" in payload) && payload.error.code === -32001 && typeof payload.error.message === "string";
+    return new A2AError(missing ? "not_found" : "rpc_error", payload.error.message ?? "rpc error", {
       status,
       rpcCode: payload.error.code,
       body: JSON.stringify(payload.error),
@@ -132,7 +135,7 @@ export class A2AClient {
     }
     const payload = await res.json();
     this.onExchange?.({ kind: "a2a", method, request: body, status: res.status, response: payload });
-    if (payload.error) throw this.#rpcError(payload, res.status);
+    if (payload.error) throw this.#rpcError(payload, res.status, body.id);
     return payload.result;
   }
 
@@ -150,14 +153,14 @@ export class A2AClient {
       if ((res.headers.get("content-type") ?? "").includes("application/json")) {
         const payload = await res.json();
         exchange.events.push(payload);
-        if (payload.error) throw this.#rpcError(payload, res.status);
+        if (payload.error) throw this.#rpcError(payload, res.status, body.id);
         yield payload.result;
         return;
       }
       for await (const event of parseSse(res.body)) {
         const payload = JSON.parse(event.data);
         exchange.events.push(payload);
-        if (payload.error) throw this.#rpcError(payload, res.status);
+        if (payload.error) throw this.#rpcError(payload, res.status, body.id);
         yield payload.result;
       }
     } finally {

@@ -27,12 +27,13 @@ const SERVICE = "kagent.api.v1.SessionService";
 export const GRPCURL_TOKEN_ENV = "KAGENT_BENCH_GRPC_TOKEN";
 const PASSTHROUGH_ENV = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
 
-export function classifyGrpcurlError(stderr) {
+export function classifyGrpcurlError(stderr, code) {
   // Only the leading gRPC status is authoritative. Diagnostics may quote other codes.
   const status = /^(?:ERROR:\r?\n)?[ \t]*Code:[ \t]*(\w+)[ \t]*(?:\r?\n|$)/.exec(stderr)?.[1];
-  if (status === "Unauthenticated") return "unauthenticated";
-  if (status === "PermissionDenied") return "permission_denied";
-  if (status === "NotFound") return "not_found";
+  // grpcurl exits with 64 + the numeric gRPC status. Signals yield null.
+  if (code === 80 && status === "Unauthenticated") return "unauthenticated";
+  if (code === 71 && status === "PermissionDenied") return "permission_denied";
+  if (code === 69 && status === "NotFound") return "not_found";
   return "other";
 }
 
@@ -125,7 +126,7 @@ export class GrpcurlSessionsApi {
     });
     const { code, stdout, stderr } = await this.#run(args);
     if (code !== 0) {
-      const error = new SessionApiError(classifyGrpcurlError(stderr), `${method} failed`);
+      const error = new SessionApiError(classifyGrpcurlError(stderr, code), `${method} failed`);
       this.onExchange?.({ kind: "grpc", method: `SessionService/${method}`, request: body, error: { code: error.code } });
       throw error;
     }
@@ -146,7 +147,7 @@ export class GrpcurlSessionsApi {
       service: "kagent.api.v1.SystemService",
     });
     const { code, stdout, stderr } = await this.#run(args);
-    if (code !== 0) throw new SessionApiError(classifyGrpcurlError(stderr), "GetCurrentUser failed");
+    if (code !== 0) throw new SessionApiError(classifyGrpcurlError(stderr, code), "GetCurrentUser failed");
     const response = JSON.parse(stdout || "{}");
     this.onExchange?.({ kind: "grpc", method: "SystemService/GetCurrentUser", request: {}, response });
     // GetCurrentUserResponse carries only `claims` (google.protobuf.Struct).
@@ -163,8 +164,28 @@ export class GrpcurlSessionsApi {
   }
 
   async listSessions({ allCreators = false } = {}) {
-    const r = await this.#call("ListSessions", allCreators ? { allCreators: true } : {});
-    return r.sessions ?? [];
+    const sessions = [];
+    const seen = new Set();
+    let pageToken;
+    for (;;) {
+      const body = allCreators ? { allCreators: true } : {};
+      if (pageToken) body.page = { pageToken };
+      let response;
+      try {
+        response = await this.#call("ListSessions", body);
+      } catch (error) {
+        if (!pageToken) throw error;
+        // A denial on a later page cannot vouch for a partially visible list.
+        throw new SessionApiError("other", "incomplete session list");
+      }
+      sessions.push(...(response.sessions ?? []));
+      pageToken = response.page?.nextPageToken;
+      if (pageToken === undefined || pageToken === "") return sessions;
+      if (typeof pageToken !== "string" || seen.has(pageToken) || seen.size >= 999) {
+        throw new SessionApiError("other", "invalid or excessive pagination");
+      }
+      seen.add(pageToken);
+    }
   }
 
   async renameSession(sessionId, name) {

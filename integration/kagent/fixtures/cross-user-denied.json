@@ -44,7 +44,7 @@
       "status": 200,
       "response": {
         "jsonrpc": "2.0",
-        "id": null,
+        "id": "00000000-0000-4000-8000-000000000002",
         "error": {
           "code": -32001,
           "message": "context not found"
@@ -77,7 +77,7 @@
       "events": [
         {
           "jsonrpc": "2.0",
-          "id": null,
+          "id": "00000000-0000-4000-8000-000000000004",
           "error": {
             "code": -32001,
             "message": "context not found"
@@ -101,7 +101,7 @@
       "status": 200,
       "response": {
         "jsonrpc": "2.0",
-        "id": null,
+        "id": "00000000-0000-4000-8000-000000000006",
         "error": {
           "code": -32001,
           "message": "task not found"
@@ -124,7 +124,7 @@
       "status": 200,
       "response": {
         "jsonrpc": "2.0",
-        "id": null,
+        "id": "00000000-0000-4000-8000-000000000008",
         "error": {
           "code": -32001,
           "message": "task not found"
@@ -148,7 +148,7 @@
       "events": [
         {
           "jsonrpc": "2.0",
-          "id": null,
+          "id": "00000000-0000-4000-8000-00000000000a",
           "error": {
             "code": -32001,
             "message": "task not found"
@@ -196,7 +196,7 @@
       "status": 200,
       "response": {
         "jsonrpc": "2.0",
-        "id": null,
+        "id": "00000000-0000-4000-8000-00000000000b",
         "error": {
           "code": -32001,
           "message": "task not found"
@@ -253,6 +253,16 @@
             "contextId": "00000000-0000-4000-8000-000000000001",
             "creator": "trusted-proxy:https://idp.example.invalid/realm|user-a",
             "name": "bench-session",
+            "agent": {
+              "namespace": "kagent",
+              "name": "bench-agent"
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-00000000000e",
+            "contextId": "00000000-0000-4000-8000-00000000000e",
+            "creator": "trusted-proxy:https://idp.example.invalid/realm|user-a",
+            "name": "bench-slow",
             "agent": {
               "namespace": "kagent",
               "name": "bench-agent"

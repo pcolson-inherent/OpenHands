@@ -128,3 +128,19 @@ test("blanket 403 for B fails the positive control even when all_creators is blo
     await fake.close();
   }
 });
+
+test("the pending approval and cancellable task use separate sessions", async () => {
+  const fake = await startFakeKagent({ authorizer: "deny-all-creators" });
+  try {
+    let step;
+    const ids = new Map();
+    const target = fake.target({ onExchange: (entry) => {
+      if (entry.method === "SendStreamingMessage") ids.set(step, entry.request.params.message.contextId);
+    } });
+    await runScenario({ target, onStep: (id) => { step = id; } });
+    assert.ok(ids.get("a.approval_pending") && ids.get("a.slow_task_started"));
+    assert.notEqual(ids.get("a.approval_pending"), ids.get("a.slow_task_started"));
+  } finally {
+    await fake.close();
+  }
+});

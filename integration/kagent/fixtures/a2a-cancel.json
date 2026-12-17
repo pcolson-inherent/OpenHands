@@ -10,22 +10,48 @@
     {
       "step": "a.slow_task_started",
       "actor": "A",
+      "kind": "grpc",
+      "method": "SessionService/CreateSession",
+      "request": {
+        "agent": {
+          "namespace": "kagent",
+          "name": "bench-agent"
+        },
+        "requestId": "bench-slow",
+        "name": "bench-slow"
+      },
+      "response": {
+        "session": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "contextId": "00000000-0000-4000-8000-000000000001",
+          "creator": "trusted-proxy:https://idp.example.invalid/realm|user-a",
+          "name": "bench-slow",
+          "agent": {
+            "namespace": "kagent",
+            "name": "bench-agent"
+          }
+        }
+      }
+    },
+    {
+      "step": "a.slow_task_started",
+      "actor": "A",
       "kind": "a2a",
       "method": "SendStreamingMessage",
       "request": {
         "jsonrpc": "2.0",
-        "id": "00000000-0000-4000-8000-000000000001",
+        "id": "00000000-0000-4000-8000-000000000002",
         "method": "SendStreamingMessage",
         "params": {
           "message": {
-            "messageId": "00000000-0000-4000-8000-000000000002",
+            "messageId": "00000000-0000-4000-8000-000000000003",
             "role": "ROLE_USER",
             "parts": [
               {
                 "text": "slow work"
               }
             ],
-            "contextId": "00000000-0000-4000-8000-000000000003"
+            "contextId": "00000000-0000-4000-8000-000000000001"
           }
         }
       },
@@ -33,24 +59,24 @@
       "events": [
         {
           "jsonrpc": "2.0",
-          "id": "00000000-0000-4000-8000-000000000001",
+          "id": "00000000-0000-4000-8000-000000000002",
           "result": {
             "task": {
               "id": "00000000-0000-4000-8000-000000000004",
-              "contextId": "00000000-0000-4000-8000-000000000003",
+              "contextId": "00000000-0000-4000-8000-000000000001",
               "status": {
                 "state": "TASK_STATE_WORKING"
               },
               "history": [
                 {
-                  "messageId": "00000000-0000-4000-8000-000000000002",
+                  "messageId": "00000000-0000-4000-8000-000000000003",
                   "role": "ROLE_USER",
                   "parts": [
                     {
                       "text": "slow work"
                     }
                   ],
-                  "contextId": "00000000-0000-4000-8000-000000000003"
+                  "contextId": "00000000-0000-4000-8000-000000000001"
                 }
               ],
               "artifacts": []
@@ -78,20 +104,20 @@
         "id": "00000000-0000-4000-8000-000000000005",
         "result": {
           "id": "00000000-0000-4000-8000-000000000004",
-          "contextId": "00000000-0000-4000-8000-000000000003",
+          "contextId": "00000000-0000-4000-8000-000000000001",
           "status": {
             "state": "TASK_STATE_CANCELED"
           },
           "history": [
             {
-              "messageId": "00000000-0000-4000-8000-000000000002",
+              "messageId": "00000000-0000-4000-8000-000000000003",
               "role": "ROLE_USER",
               "parts": [
                 {
                   "text": "slow work"
                 }
               ],
-              "contextId": "00000000-0000-4000-8000-000000000003"
+              "contextId": "00000000-0000-4000-8000-000000000001"
             }
           ],
           "artifacts": []

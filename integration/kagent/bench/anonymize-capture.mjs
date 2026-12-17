@@ -42,7 +42,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(3);
   }
   try {
-    writeFileSync(output, `${JSON.stringify(anonymizeCapture(JSON.parse(readFileSync(input, "utf8"))), null, 2)}\n`);
+    writeFileSync(output, `${JSON.stringify(anonymizeCapture(JSON.parse(readFileSync(input, "utf8"))), null, 2)}\n`, { flag: "wx", mode: 0o600 });
   } catch (error) {
     console.error("Capture processing failed. Check input format and output path.");
     process.exit(1);

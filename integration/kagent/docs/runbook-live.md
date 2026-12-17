@@ -94,7 +94,7 @@ Le rapport porte `evidenceClass: "live"` uniquement pour cette cible.
 node integration/kagent/bench/anonymize-capture.mjs capture-live/raw-exchanges.json integration/kagent/fixtures/live-<date>.json
 ```
 
-L’export ne conserve que les métadonnées autorisées (acteur de test, protocole, méthode, statut, nombre d’événements et classe d’erreur). Les messages, identifiants, claims et jetons sont omis. Relire le fichier avant de le committer.
+L’export ne conserve que les métadonnées autorisées (acteur de test, protocole, méthode, statut, nombre d’événements et classe d’erreur). Les messages, identifiants, claims et jetons sont omis. Choisir un nouveau fichier de destination. L’export refuse d’écraser un fichier existant, y compris le fichier source. Relire le résultat avant de le committer.
 
 ## 7. Points à mesurer en plus (non automatisés)
 

@@ -78,10 +78,10 @@ test("grpcurl args: plaintext is only used for http loopback", () => {
 });
 
 test("grpcurl errors map onto the bench's denial classes", () => {
-  assert.equal(classifyGrpcurlError("ERROR:\n  Code: PermissionDenied\n  Message: x"), "permission_denied");
-  assert.equal(classifyGrpcurlError("Code: NotFound"), "not_found");
-  assert.equal(classifyGrpcurlError("Code: Unauthenticated"), "unauthenticated");
-  assert.equal(classifyGrpcurlError("ERROR:\n  Code: Unavailable\n  Message: nested Code: PermissionDenied"), "other");
+  assert.equal(classifyGrpcurlError("ERROR:\n  Code: PermissionDenied\n  Message: x", 71), "permission_denied");
+  assert.equal(classifyGrpcurlError("Code: NotFound", 69), "not_found");
+  assert.equal(classifyGrpcurlError("Code: Unauthenticated", 80), "unauthenticated");
+  assert.equal(classifyGrpcurlError("ERROR:\n  Code: Unavailable\n  Message: nested Code: PermissionDenied", 71), "other");
   assert.equal(classifyGrpcurlError("boom"), "other");
 });
 
@@ -94,7 +94,7 @@ function recordingExec({ help = HELP_WITH_EXPAND, onCall } = {}) {
     if (args.length === 1 && args[0] === "-help") return { code: 0, stdout: "", stderr: help };
     onCall?.(args);
     if (args.at(-1).endsWith("/GetSession")) {
-      return { code: 1, stdout: "", stderr: "Code: PermissionDenied\nMessage: nope" };
+      return { code: 71, stdout: "", stderr: "Code: PermissionDenied\nMessage: nope" };
     }
     return { code: 0, stdout: '{"session":{"id":"s1","contextId":"s1"}}', stderr: "" };
   };
@@ -186,7 +186,7 @@ test("anonymizeCapture: marks live provenance and scrubs the captured exchanges"
 import { startFakeKagent } from "../bench/lib/fake-kagent.mjs";
 import { A2AError, textMessage } from "../bench/lib/a2a-client.mjs";
 
-test("a2a client: a refusal returned as plain JSON before streaming surfaces as an rpc error, not an empty stream", async () => {
+test("a2a client: a refusal returned as plain JSON before streaming identifies a hidden task", async () => {
   const fake = await startFakeKagent({});
   try {
     const target = fake.target();
@@ -198,9 +198,33 @@ test("a2a client: a refusal returned as plain JSON before streaming surfaces as 
       async () => {
         for await (const event of open) assert.fail(`unexpected event ${JSON.stringify(event)}`);
       },
-      (e) => e instanceof A2AError && e.kind === "rpc_error",
+      (e) => e instanceof A2AError && e.kind === "not_found",
     );
   } finally {
     await fake.close();
+  }
+});
+
+test("grpcurl: killed and inconsistent exits cannot establish denial", () => {
+  for (const code of [null, 1, 69]) {
+    assert.equal(classifyGrpcurlError("Code: PermissionDenied", code), "other");
+  }
+});
+
+test("session lists include later pages for both scopes and reject looping cursors", async () => {
+  for (const allCreators of [false, true]) {
+    let repeat = false;
+    const exec = async (args) => {
+      if (args[0] === "-help") return { code: 0, stdout: HELP_WITH_EXPAND };
+      const body = JSON.parse(args[args.indexOf("-d") + 1]);
+      assert.equal(Boolean(body.allCreators), allCreators);
+      const next = body.page?.pageToken === "next";
+      const page = next && !repeat ? {} : { nextPageToken: "next" };
+      return { code: 0, stdout: JSON.stringify({ sessions: [{ id: next ? "hidden" : "first" }], page }) };
+    };
+    const api = new GrpcurlSessionsApi({ endpoint: "https://h.test", protoset: "p", exec });
+    assert.deepEqual((await api.listSessions({ allCreators })).map((s) => s.id), ["first", "hidden"]);
+    repeat = true;
+    await assert.rejects(api.listSessions({ allCreators }), (e) => e.code === "other");
   }
 });

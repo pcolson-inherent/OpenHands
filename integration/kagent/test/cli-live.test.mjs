@@ -92,3 +92,30 @@ test("capture refuses to overwrite an existing raw file", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("live adapter recognizes only correlated A2A task-not-found errors", async () => {
+  for (const extra of [{}, { id: null }, { result: {} }, { jsonrpc: "1.0" }, { error: { code: -32001 } }]) {
+    const fetchImpl = async (_, init) => Response.json({
+      jsonrpc: "2.0", id: JSON.parse(init.body).id, error: { code: -32001, message: "invisible" }, ...extra,
+    });
+    const api = buildLiveTarget(liveEnv, { fetchImpl }).clients("B").a2a;
+    const expected = Object.keys(extra).length ? "rpc_error" : "not_found";
+    await assert.rejects(api.getTask("task"), (error) => error.kind === expected);
+    await assert.rejects(api.subscribeToTask("task").next(), (error) => error.kind === expected);
+  }
+});
+
+test("anonymized export cannot overwrite its input", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const dir = mkdtempSync(path.join(tmpdir(), "kagent-export-"));
+  const file = path.join(dir, "raw.json");
+  try {
+    writeFileSync(file, "[]");
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("../bench/anonymize-capture.mjs", import.meta.url)), file, file]);
+    assert.equal(result.status, 1);
+    assert.equal(readFileSync(file, "utf8"), "[]");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

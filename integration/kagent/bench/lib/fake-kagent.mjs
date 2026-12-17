@@ -281,7 +281,7 @@ export async function startFakeKagent({ mode = "faithful", authorizer = "noop" }
           res.writeHead(error.status).end();
         } else if (error instanceof RpcFailure) {
           res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: error.code, message: error.message } }));
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(body).id, error: { code: error.code, message: error.message } }));
         } else {
           res.writeHead(500).end();
         }
