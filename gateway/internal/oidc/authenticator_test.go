@@ -515,8 +515,12 @@ func TestInvalidIDTokensCreateNoSession(t *testing.T) {
 			c["aud"] = []string{"a", "b"}
 			return nil, ""
 		},
-		"multiple audiences with foreign azp": func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
+		"untrusted extra audience with correct azp": func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
 			c["aud"] = []string{testClientID, "other"}
+			c["azp"] = testClientID
+			return nil, ""
+		},
+		"foreign azp": func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
 			c["azp"] = "other"
 			return nil, ""
 		},
@@ -571,7 +575,7 @@ func TestMatchingAtHashAndAzpAreAccepted(t *testing.T) {
 	e := newEnv(t)
 	e.idp.setMint(func(req mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
 		c["at_hash"] = atHash(req.AccessToken)
-		c["aud"] = []string{testClientID, "account"}
+		c["azp"] = testClientID
 		return nil, ""
 	})
 	b := newBrowser(t)
@@ -694,4 +698,31 @@ func TestNewValidatesConfiguration(t *testing.T) {
 	if _, err := New(loopback); err != nil {
 		t.Fatalf("loopback http should be allowed for development: %v", err)
 	}
+}
+
+func TestLoginLimitIsPerPeerAndExpires(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.Store = NewMemoryStore(c.Now, 63) })
+	login := func(peer string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, e.loginURL(""), nil)
+		r.RemoteAddr = peer
+		r.Header.Set("X-Forwarded-For", randomToken())
+		w := httptest.NewRecorder()
+		e.auth.LoginHandler().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("peer %s received %d, want %d", peer, w.Code, want)
+		}
+		if want == http.StatusTooManyRequests && len(w.Result().Cookies()) != 0 {
+			t.Fatal("limited login set a transaction cookie")
+		}
+	}
+	for range 60 {
+		login("192.0.2.1:1234", http.StatusFound)
+	}
+	for range 4 {
+		login("192.0.2.1:5678", http.StatusTooManyRequests)
+	}
+	login("192.0.2.2:1234", http.StatusFound)
+	e.clock.Advance(time.Minute)
+	login("192.0.2.1:5678", http.StatusFound)
 }

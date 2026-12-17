@@ -17,8 +17,8 @@
 //   - a per login secret in an HttpOnly, Secure, SameSite=Lax cookie binds the
 //     transaction to the browser that started it; a replayed callback URL from
 //     another browser is refused before the code is exchanged.
-//   - the ID token must carry the configured issuer, the client id as audience
-//     (and azp when there are several), a valid asymmetric signature from the
+//   - the ID token must carry the configured issuer, the client ID as sole audience
+//     (and matching azp when present), a valid asymmetric signature from the
 //     provider's JWKS, an unexpired "exp", the transaction's nonce and, when
 //     present, a matching at_hash.
 //   - access, refresh and ID tokens only go to Config.Sessions. They are never

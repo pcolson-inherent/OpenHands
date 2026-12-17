@@ -61,6 +61,13 @@ is available (#6). Configure the exact Keycloak realm issuer, client ID and
 public HTTPS callback URL. The default login transaction store supports one
 replica only. Use a shared atomic transaction store before scaling out.
 
+Configure Keycloak to issue ID tokens with the gateway client as the sole
+audience. The login handler allows 60 starts per socket peer per fixed
+one-minute window per replica, returning 429 before discovery or storage.
+Behind a reverse proxy all clients sharing its address share this budget.
+Apply per-client limits at the ingress and size the shared budget before
+rollout. Browser forwarding headers do not determine the peer.
+
 ## Tests
 
 ```sh

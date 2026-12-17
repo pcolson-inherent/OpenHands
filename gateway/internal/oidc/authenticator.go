@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ type Authenticator struct {
 
 	mu       sync.Mutex
 	provider *provider
+	starts   loginWindow
 }
 
 type provider struct {
@@ -86,12 +88,46 @@ func (a *Authenticator) discover() (*provider, error) {
 	return a.provider, nil
 }
 
+// Limit starts before discovery or transaction allocation. Use the socket
+// peer, never forwarding headers provided by the browser. The fixed window
+// bounds both memory and the lifetime of stored peer addresses.
+type loginWindow struct {
+	mu     sync.Mutex
+	until  time.Time
+	counts map[netip.Addr]int
+}
+
+func (l *loginWindow) allow(remote string, now time.Time) bool {
+	peer, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return false
+	}
+	ip := peer.Addr().Unmap()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !now.Before(l.until) {
+		l.until = now.Add(time.Minute)
+		l.counts = make(map[netip.Addr]int)
+	}
+	n := l.counts[ip]
+	if n >= 60 || (n == 0 && len(l.counts) >= 10000) {
+		return false
+	}
+	l.counts[ip] = n + 1
+	return true
+}
+
 // ---- /login ----------------------------------------------------------------
 
 func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
 	secureHeaders(w)
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w)
+		return
+	}
+	if !a.starts.allow(r.RemoteAddr, a.cfg.Now()) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many login attempts", http.StatusTooManyRequests)
 		return
 	}
 	p, err := a.discover()
@@ -279,9 +315,9 @@ func (a *Authenticator) verifyIDToken(ctx context.Context, p *provider, token *o
 	if err := idt.Claims(&c); err != nil {
 		return Identity{}, "", fmt.Errorf("id token claims: %w", err)
 	}
-	// OIDC Core 3.1.3.7: with several audiences, azp must be present and be us.
-	if len(idt.Audience) > 1 && c.AuthorizedParty != a.cfg.ClientID {
-		return Identity{}, "", errors.New("id token azp does not match the client")
+	// Verify already requires ClientID. No additional audience is trusted.
+	if len(idt.Audience) != 1 {
+		return Identity{}, "", errors.New("id token must have exactly one audience")
 	}
 	if c.AuthorizedParty != "" && c.AuthorizedParty != a.cfg.ClientID {
 		return Identity{}, "", errors.New("id token azp does not match the client")
