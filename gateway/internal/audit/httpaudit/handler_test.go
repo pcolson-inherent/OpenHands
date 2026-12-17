@@ -433,7 +433,11 @@ func TestACursorIsBoundToItsTenantAccountAndFilters(t *testing.T) {
 	refused("other filters", path(tenantA, "operation=membership.remove&cursor="+cur), bob, 400, "invalid_cursor")
 	refused("no filter", path(tenantA, "cursor="+cur), bob, 400, "invalid_cursor")
 	refused("added filter", path(tenantA, "operation=membership.add&outcome=allow&cursor="+cur), bob, 400, "invalid_cursor")
-	refused("tampered", path(tenantA, "operation=membership.add&cursor="+cur[:len(cur)-2]+"AA"), bob, 400, "invalid_cursor")
+	replacement := "A"
+	if cur[len(cur)-2] == 'A' {
+		replacement = "B"
+	}
+	refused("tampered", path(tenantA, "operation=membership.add&cursor="+cur[:len(cur)-2]+replacement+cur[len(cur)-1:]), bob, 400, "invalid_cursor")
 	refused("truncated", path(tenantA, "operation=membership.add&cursor="+cur[:len(cur)-5]), bob, 400, "invalid_cursor")
 	refused("empty", path(tenantA, "cursor="), bob, 400, "invalid_cursor")
 	refused("too long", path(tenantA, "cursor="+strings.Repeat("a", 300)), bob, 400, "invalid_cursor")

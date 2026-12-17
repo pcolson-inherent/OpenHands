@@ -72,9 +72,9 @@
 // # Database role
 //
 // The handler needs SELECT on external_references, tenants and memberships and
-// SELECT and INSERT on audit_events, nothing else. The tests run it with
-// exactly that role and check it can neither update nor delete the journal nor
-// run the purge. Migrations 0001, 0002 (archived_at) and 0027 must be applied.
+// SELECT and INSERT on audit_events. Sync also requires migration 0011 and
+// SELECT on effective_memberships. Tests verify the restricted role cannot
+// modify existing events or purge them. Apply 0001, 0002 and 0027 first.
 //
 // # Tests
 //

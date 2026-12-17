@@ -69,9 +69,8 @@ func Patterns() []string { return []string{Pattern} }
 // requestTimeout bounds one request: authorization, trace and query.
 const requestTimeout = 10 * time.Second
 
-// NewPostgres builds the audit consultation route over PostgreSQL. It is a
-// constructor only: nothing is mounted and the route is not in
-// api/openapi.json. Configuration errors are returned and no handler is built.
+// NewPostgres builds the audit handler mounted by the managed gateway.
+// Invalid configuration prevents construction.
 func NewPostgres(cfg Config) (http.Handler, error) {
 	switch {
 	case cfg.DB == nil:
