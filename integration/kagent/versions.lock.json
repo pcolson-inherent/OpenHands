@@ -1,0 +1,165 @@
+{
+  "schema": 1,
+  "verifiedAt": "2026-12-17",
+  "verifiedBy": "ghcr.io anonymous manifest HEAD (digests) and api.github.com (tags, commits, releases); re-run: node integration/kagent/bench/verify-pins.mjs",
+  "policy": "Exact versions only. Digests are the identity; tags are labels. Nothing here was deployed.",
+  "components": [
+    {
+      "name": "kagent-source",
+      "kind": "git",
+      "repository": "kagent-dev/kagent",
+      "tag": "v1.0.2",
+      "version": "v1.0.2",
+      "commit": "f718be28e078327d30153460bdda8457232daa05",
+      "publishedAt": "2026-12-11T22:06:28Z",
+      "evidence": "source",
+      "source": "https://github.com/kagent-dev/kagent/releases/tag/v1.0.2"
+    },
+    {
+      "name": "kagent-chart",
+      "kind": "oci-chart",
+      "repository": "ghcr.io/kagent-dev/kagent/helm/kagent",
+      "tag": "1.0.2",
+      "version": "1.0.2",
+      "digest": "sha256:fa4f1f0be55258ceae7d7d31457cb9ac817c7b81dd74e54ecc3237a0694e2423",
+      "publishedAt": "2026-12-11T22:06:28Z",
+      "evidence": "live-registry",
+      "source": "oci://ghcr.io/kagent-dev/kagent/helm/kagent"
+    },
+    {
+      "name": "kagent-crds-chart",
+      "kind": "oci-chart",
+      "repository": "ghcr.io/kagent-dev/kagent/helm/kagent-crds",
+      "tag": "1.0.2",
+      "version": "1.0.2",
+      "digest": "sha256:833a8fc697860b6e6fd716014623c1baa18061d548f9077bd5cba8d301b91494",
+      "publishedAt": "2026-12-11T22:06:28Z",
+      "evidence": "live-registry",
+      "source": "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds"
+    },
+    {
+      "name": "kagent-controller-image",
+      "kind": "oci-image",
+      "repository": "ghcr.io/kagent-dev/kagent/controller",
+      "tag": "1.0.2",
+      "version": "1.0.2",
+      "digest": "sha256:3d2cafdc4621b97a9caab13d75fc8d1edb0f9222a69373119c57baa369efef72",
+      "publishedAt": "2026-12-11T22:06:28Z",
+      "evidence": "live-registry",
+      "source": "ghcr.io/kagent-dev/kagent/controller:1.0.2"
+    },
+    {
+      "name": "kagent-ui-image",
+      "kind": "oci-image",
+      "repository": "ghcr.io/kagent-dev/kagent/ui",
+      "tag": "1.0.2",
+      "version": "1.0.2",
+      "digest": "sha256:389a9c31fbc3f3a4019f41c8b115557e841d6d87cf57714afaea1f57228011bc",
+      "publishedAt": "2026-12-11T22:06:28Z",
+      "evidence": "live-registry",
+      "source": "ghcr.io/kagent-dev/kagent/ui:1.0.2"
+    },
+    {
+      "name": "substrate-source",
+      "kind": "git",
+      "repository": "kagent-dev/substrate",
+      "tag": "v1.0.0",
+      "version": "v1.0.0",
+      "commit": "563df06f6be751c101539986896c17c55aa22a9d",
+      "publishedAt": "2026-11-06T17:05:26Z",
+      "evidence": "source",
+      "source": "https://github.com/kagent-dev/kagent/blob/v1.0.2/go/go.mod (replace go.ate.dev/substrate => github.com/kagent-dev/substrate v1.0.0)"
+    },
+    {
+      "name": "substrate-chart",
+      "kind": "oci-chart",
+      "repository": "ghcr.io/kagent-dev/substrate/helm/substrate",
+      "tag": "1.0.0",
+      "version": "1.0.0",
+      "digest": "sha256:2098ad8f79e8d00ffe5647286745ed1bf65531ce0b930175d83c8645345ac546",
+      "publishedAt": "2026-11-06T17:05:26Z",
+      "evidence": "live-registry",
+      "source": "oci://ghcr.io/kagent-dev/substrate/helm/substrate"
+    },
+    {
+      "name": "substrate-atelet-chart",
+      "kind": "oci-chart",
+      "repository": "ghcr.io/kagent-dev/substrate/helm/substrate-atelet",
+      "tag": "1.0.0",
+      "version": "1.0.0",
+      "digest": "sha256:d1f92b24afe45c34b87f56446fb450f46c3e13869951df475867c7096ddf403f",
+      "publishedAt": "2026-11-06T17:05:26Z",
+      "evidence": "live-registry",
+      "source": "oci://ghcr.io/kagent-dev/substrate/helm/substrate-atelet"
+    },
+    {
+      "name": "substrate-crds-chart",
+      "kind": "oci-chart",
+      "repository": "ghcr.io/kagent-dev/substrate/helm/substrate-crds",
+      "tag": "1.0.0",
+      "version": "1.0.0",
+      "digest": "sha256:2d1b331c4774dcb88d2d5ebcb017b294a43b4bfb5abeca719534bbc73c14c8d4",
+      "publishedAt": "2026-11-06T17:05:26Z",
+      "evidence": "live-registry",
+      "source": "oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds"
+    },
+    {
+      "name": "substrate-worker-gvisor-image",
+      "kind": "oci-image",
+      "repository": "ghcr.io/kagent-dev/substrate/ateworker-gvisor",
+      "tag": "v1.0.0",
+      "version": "1.0.0",
+      "digest": "sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee",
+      "publishedAt": "2026-11-06T17:05:26Z",
+      "evidence": "live-registry",
+      "source": "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.0"
+    },
+    {
+      "name": "a2a-go-sdk",
+      "kind": "git",
+      "repository": "a2aproject/a2a-go",
+      "tag": "v2.7.0",
+      "version": "v2.7.0",
+      "commit": "b82362f9ff91d5d8ce3774f429cdc771d41840c6",
+      "publishedAt": "2026-10-21T09:27:04Z",
+      "evidence": "source",
+      "source": "https://github.com/kagent-dev/kagent/blob/v1.0.2/go/go.mod (github.com/a2aproject/a2a-go/v2 v2.7.0); wire names read from a2a/core.go"
+    }
+  ],
+  "a2aProtocolVersion": "1.0",
+  "prerequisites": {
+    "evidence": "source",
+    "kubernetes": "Kagent's kind setup defaults to Kubernetes 1.35.0 (Makefile KIND_IMAGE_VERSION); DEVELOPMENT.md asks for kubectl 1.33.4 or later",
+    "featureGates": ["ClusterTrustBundle", "ClusterTrustBundleProjection", "PodCertificateRequest"],
+    "apis": ["certificates.k8s.io/v1beta1"],
+    "other": [
+      "Separate PostgreSQL prepared before kagent (the chart does not deploy it)",
+      "Substrate podcert controller installed as its own release",
+      "Controller namespace labelled ate.dev/api-access=true",
+      "atenetRouter.ingressAllowedSPIFFEIDs set to the controller identity",
+      "A network plugin that enforces NetworkPolicy (the chart ships none)"
+    ],
+    "sources": [
+      "https://github.com/kagent-dev/kagent/blob/v1.0.2/helm/README.md",
+      "https://github.com/kagent-dev/substrate/blob/v1.0.0/charts/substrate/README.md"
+    ]
+  },
+  "notPinned": [
+    {
+      "what": "agent-substrate/substrate v1.1.0 (upstream repository cited in issue #1)",
+      "why": "kagent v1.0.2 builds against the kagent-dev/substrate fork at v1.0.0 through a go.mod replace; the upstream release was not tested with this kagent"
+    },
+    {
+      "what": "kagent v1.1.0-rc1 and earlier v1.1.0 pre-releases",
+      "why": "pre-releases; not analysed"
+    },
+    {
+      "what": "kagent v1.0.1",
+      "why": "older stable (2026-11-12); same substrate v1.0.0 dependency; not analysed"
+    },
+    {
+      "what": "oauth2-proxy chart ~10.7.0 (optional kagent subchart)",
+      "why": "range in the upstream chart; not used by this plan because the Go gateway authenticates users"
+    }
+  ]
+}

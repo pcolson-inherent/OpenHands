@@ -1,0 +1,102 @@
+{
+  "fixtureVersion": 1,
+  "provenance": "synthetic-local-model",
+  "description": "Long-running task started, then cancelled by its owner.",
+  "sources": [
+    "kagent v1.0.2 docs/architecture/a2a-transports.md, human-in-the-loop.md",
+    "a2a-go v2.7.0 a2a/core.go (wire names)"
+  ],
+  "exchanges": [
+    {
+      "step": "a.slow_task_started",
+      "actor": "A",
+      "kind": "a2a",
+      "method": "SendStreamingMessage",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "00000000-0000-4000-8000-000000000002",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "slow work"
+              }
+            ],
+            "contextId": "00000000-0000-4000-8000-000000000003"
+          }
+        }
+      },
+      "status": 200,
+      "events": [
+        {
+          "jsonrpc": "2.0",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "task": {
+              "id": "00000000-0000-4000-8000-000000000004",
+              "contextId": "00000000-0000-4000-8000-000000000003",
+              "status": {
+                "state": "TASK_STATE_WORKING"
+              },
+              "history": [
+                {
+                  "messageId": "00000000-0000-4000-8000-000000000002",
+                  "role": "ROLE_USER",
+                  "parts": [
+                    {
+                      "text": "slow work"
+                    }
+                  ],
+                  "contextId": "00000000-0000-4000-8000-000000000003"
+                }
+              ],
+              "artifacts": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a.cancel",
+      "actor": "A",
+      "kind": "a2a",
+      "method": "CancelTask",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000005",
+        "method": "CancelTask",
+        "params": {
+          "id": "00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "status": 200,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000005",
+        "result": {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "contextId": "00000000-0000-4000-8000-000000000003",
+          "status": {
+            "state": "TASK_STATE_CANCELED"
+          },
+          "history": [
+            {
+              "messageId": "00000000-0000-4000-8000-000000000002",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "slow work"
+                }
+              ],
+              "contextId": "00000000-0000-4000-8000-000000000003"
+            }
+          ],
+          "artifacts": []
+        }
+      }
+    }
+  ]
+}

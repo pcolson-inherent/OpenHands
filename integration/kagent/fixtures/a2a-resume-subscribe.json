@@ -1,0 +1,170 @@
+{
+  "fixtureVersion": 1,
+  "provenance": "synthetic-local-model",
+  "description": "After the drop: stored task read, resubscribe to the quiescent task, new turn in the same context.",
+  "sources": [
+    "kagent v1.0.2 docs/architecture/a2a-transports.md, human-in-the-loop.md",
+    "a2a-go v2.7.0 a2a/core.go (wire names)"
+  ],
+  "exchanges": [
+    {
+      "step": "a.resume_after_disconnect",
+      "actor": "A",
+      "kind": "a2a",
+      "method": "SubscribeToTask",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "method": "SubscribeToTask",
+        "params": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "status": 200,
+      "events": [
+        {
+          "jsonrpc": "2.0",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "task": {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "contextId": "00000000-0000-4000-8000-000000000003",
+              "status": {
+                "state": "TASK_STATE_COMPLETED"
+              },
+              "history": [
+                {
+                  "messageId": "00000000-0000-4000-8000-000000000004",
+                  "role": "ROLE_USER",
+                  "parts": [
+                    {
+                      "text": "hello CANARY-7f3a-bench"
+                    }
+                  ],
+                  "contextId": "00000000-0000-4000-8000-000000000003"
+                }
+              ],
+              "artifacts": [
+                {
+                  "artifactId": "00000000-0000-4000-8000-000000000005",
+                  "parts": [
+                    {
+                      "text": "echo: hello CANARY-7f3a-bench"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a.resume_after_disconnect",
+      "actor": "A",
+      "kind": "a2a",
+      "method": "SendMessage",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000006",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "00000000-0000-4000-8000-000000000007",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "second turn"
+              }
+            ],
+            "contextId": "00000000-0000-4000-8000-000000000003"
+          }
+        }
+      },
+      "status": 200,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000006",
+        "result": {
+          "task": {
+            "id": "00000000-0000-4000-8000-000000000008",
+            "contextId": "00000000-0000-4000-8000-000000000003",
+            "status": {
+              "state": "TASK_STATE_COMPLETED"
+            },
+            "history": [
+              {
+                "messageId": "00000000-0000-4000-8000-000000000007",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "second turn"
+                  }
+                ],
+                "contextId": "00000000-0000-4000-8000-000000000003"
+              }
+            ],
+            "artifacts": [
+              {
+                "artifactId": "00000000-0000-4000-8000-000000000009",
+                "parts": [
+                  {
+                    "text": "echo: second turn"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "a.resume_after_disconnect",
+      "actor": "A",
+      "kind": "a2a",
+      "method": "GetTask",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-00000000000a",
+        "method": "GetTask",
+        "params": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "status": 200,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-00000000000a",
+        "result": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "contextId": "00000000-0000-4000-8000-000000000003",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "history": [
+            {
+              "messageId": "00000000-0000-4000-8000-000000000004",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "hello CANARY-7f3a-bench"
+                }
+              ],
+              "contextId": "00000000-0000-4000-8000-000000000003"
+            }
+          ],
+          "artifacts": [
+            {
+              "artifactId": "00000000-0000-4000-8000-000000000005",
+              "parts": [
+                {
+                  "text": "echo: hello CANARY-7f3a-bench"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

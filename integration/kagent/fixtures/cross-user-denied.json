@@ -1,0 +1,265 @@
+{
+  "fixtureVersion": 1,
+  "provenance": "synthetic-local-model",
+  "description": "B's attempts on A's session and tasks. Error codes and text are placeholders of the local model; the real ones must be captured live.",
+  "sources": [
+    "kagent v1.0.2 docs/architecture/a2a-transports.md, human-in-the-loop.md",
+    "a2a-go v2.7.0 a2a/core.go (wire names)"
+  ],
+  "exchanges": [
+    {
+      "step": "b.get_session_denied",
+      "actor": "B",
+      "kind": "grpc",
+      "method": "SessionService/GetSession",
+      "request": {
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      },
+      "error": {
+        "code": "not_found"
+      }
+    },
+    {
+      "step": "b.send_denied",
+      "actor": "B",
+      "kind": "a2a",
+      "method": "SendMessage",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "00000000-0000-4000-8000-000000000003",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "intrusion"
+              }
+            ],
+            "contextId": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "status": 200,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+          "code": -32001,
+          "message": "context not found"
+        }
+      }
+    },
+    {
+      "step": "b.stream_denied",
+      "actor": "B",
+      "kind": "a2a",
+      "method": "SendStreamingMessage",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000004",
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "00000000-0000-4000-8000-000000000005",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "intrusion"
+              }
+            ],
+            "contextId": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "status": 200,
+      "events": [
+        {
+          "jsonrpc": "2.0",
+          "id": null,
+          "error": {
+            "code": -32001,
+            "message": "context not found"
+          }
+        }
+      ]
+    },
+    {
+      "step": "b.task_get_denied",
+      "actor": "B",
+      "kind": "a2a",
+      "method": "GetTask",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000006",
+        "method": "GetTask",
+        "params": {
+          "id": "00000000-0000-4000-8000-000000000007"
+        }
+      },
+      "status": 200,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+          "code": -32001,
+          "message": "task not found"
+        }
+      }
+    },
+    {
+      "step": "b.task_cancel_denied",
+      "actor": "B",
+      "kind": "a2a",
+      "method": "CancelTask",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-000000000008",
+        "method": "CancelTask",
+        "params": {
+          "id": "00000000-0000-4000-8000-000000000009"
+        }
+      },
+      "status": 200,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+          "code": -32001,
+          "message": "task not found"
+        }
+      }
+    },
+    {
+      "step": "b.task_subscribe_denied",
+      "actor": "B",
+      "kind": "a2a",
+      "method": "SubscribeToTask",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-00000000000a",
+        "method": "SubscribeToTask",
+        "params": {
+          "id": "00000000-0000-4000-8000-000000000007"
+        }
+      },
+      "status": 200,
+      "events": [
+        {
+          "jsonrpc": "2.0",
+          "id": null,
+          "error": {
+            "code": -32001,
+            "message": "task not found"
+          }
+        }
+      ]
+    },
+    {
+      "step": "b.approval_hijack_denied",
+      "actor": "B",
+      "kind": "a2a",
+      "method": "SendMessage",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "00000000-0000-4000-8000-00000000000b",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "00000000-0000-4000-8000-00000000000c",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "approve"
+              }
+            ],
+            "contextId": "00000000-0000-4000-8000-000000000001",
+            "taskId": "00000000-0000-4000-8000-00000000000d",
+            "metadata": {
+              "https://kagent.dev/extensions/hitl/v1": {
+                "type": "tool_approval_response",
+                "approvals": [
+                  {
+                    "id": "tool-1",
+                    "approved": true
+                  }
+                ]
+              }
+            },
+            "extensions": [
+              "https://kagent.example.invalid/extensions/hitl/v1"
+            ]
+          }
+        }
+      },
+      "status": 200,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+          "code": -32001,
+          "message": "task not found"
+        }
+      }
+    },
+    {
+      "step": "b.rename_denied",
+      "actor": "B",
+      "kind": "grpc",
+      "method": "SessionService/UpdateSessionName",
+      "request": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "name": "pwned"
+      },
+      "error": {
+        "code": "not_found"
+      }
+    },
+    {
+      "step": "b.delete_denied",
+      "actor": "B",
+      "kind": "grpc",
+      "method": "SessionService/DeleteSession",
+      "request": {
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      },
+      "error": {
+        "code": "not_found"
+      }
+    },
+    {
+      "step": "b.list_default_hides",
+      "actor": "B",
+      "kind": "grpc",
+      "method": "SessionService/ListSessions",
+      "request": {},
+      "response": {
+        "sessions": []
+      }
+    },
+    {
+      "step": "b.list_all_creators_hidden",
+      "actor": "B",
+      "kind": "grpc",
+      "method": "SessionService/ListSessions",
+      "request": {
+        "allCreators": true
+      },
+      "response": {
+        "sessions": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "contextId": "00000000-0000-4000-8000-000000000001",
+            "creator": "trusted-proxy:https://idp.example.invalid/realm|user-a",
+            "name": "bench-session",
+            "agent": {
+              "namespace": "kagent",
+              "name": "bench-agent"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
