@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>kagent · Two identities</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>kagent</b><a href="#f0">AGENTS.md · +10</a><a href="#f1">README.md · +91</a><b>bench</b><a href="#f2">anonymize-capture.mjs · +50</a><b>lib</b><a href="#f3">a2a-client.mjs · +179</a><a href="#f4">anonymize.mjs · +78</a><a href="#f5">fake-kagent.mjs · +359</a><a href="#f6">guard.mjs · +58</a><a href="#f7">jwt.mjs · +29</a><a href="#f8">live-target.mjs · +34</a><a href="#f9">scenario.mjs · +322</a><a href="#f10">sessions-api.mjs · +198</a><a href="#f11">sse.mjs · +43</a><b>bench</b><a href="#f12">record-fixtures.mjs · +91</a><a href="#f13">run.mjs · +74</a><a href="#f14">verify-pins.mjs · +61</a><b>docs</b><a href="#f15">contract.md · +91</a><a href="#f16">delegation.md · +58</a><a href="#f17">evidence.md · +66</a><a href="#f18">runbook-live.md · +103</a><b>fixtures</b><a href="#f19">README.md · +29</a><a href="#f20">a2a-cancel.json · +128</a><a href="#f21">a2a-hitl-approval.json · +214</a><a href="#f22">a2a-resume-subscribe.json · +170</a><a href="#f23">a2a-send-streaming.json · +63</a><a href="#f24">cross-user-denied.json · +275</a><a href="#f25">grpc-sessions.json · +134</a><b>test</b><a href="#f26">adapters.test.mjs · +230</a><a href="#f27">cli-live.test.mjs · +121</a><a href="#f28">grpcurl-compat.test.mjs · +79</a><a href="#f29">lib-basics.test.mjs · +121</a><a href="#f30">pins-fixtures.test.mjs · +85</a><a href="#f31">scenario.test.mjs · +146</a><b>kagent</b><a href="#f32">versions.lock.json · +165</a></nav><main><small>MANAGED CANVAS / 03</small><h1>Can B access A’s session?</h1>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>kagent</b><a href="#f0">AGENTS.md · +10</a><a href="#f1">README.md · +91</a><b>bench</b><a href="#f2">anonymize-capture.mjs · +50</a><b>lib</b><a href="#f3">a2a-client.mjs · +182</a><a href="#f4">anonymize.mjs · +78</a><a href="#f5">fake-kagent.mjs · +361</a><a href="#f6">guard.mjs · +58</a><a href="#f7">jwt.mjs · +29</a><a href="#f8">live-target.mjs · +34</a><a href="#f9">scenario.mjs · +328</a><a href="#f10">sessions-api.mjs · +198</a><a href="#f11">sse.mjs · +43</a><b>bench</b><a href="#f12">record-fixtures.mjs · +91</a><a href="#f13">run.mjs · +74</a><a href="#f14">verify-pins.mjs · +61</a><b>docs</b><a href="#f15">contract.md · +91</a><a href="#f16">delegation.md · +58</a><a href="#f17">evidence.md · +66</a><a href="#f18">runbook-live.md · +118</a><b>fixtures</b><a href="#f19">README.md · +29</a><a href="#f20">a2a-cancel.json · +128</a><a href="#f21">a2a-hitl-approval.json · +228</a><a href="#f22">a2a-resume-subscribe.json · +170</a><a href="#f23">a2a-send-streaming.json · +63</a><a href="#f24">cross-user-denied.json · +279</a><a href="#f25">grpc-sessions.json · +134</a><b>test</b><a href="#f26">adapters.test.mjs · +230</a><a href="#f27">cli-live.test.mjs · +123</a><a href="#f28">grpcurl-compat.test.mjs · +79</a><a href="#f29">lib-basics.test.mjs · +121</a><a href="#f30">pins-fixtures.test.mjs · +85</a><a href="#f31">scenario.test.mjs · +163</a><b>kagent</b><a href="#f32">versions.lock.json · +165</a></nav><main><small>MANAGED CANVAS / 03</small><h1>Can B access A’s session?</h1>
 <p>The new <a href="#f9">runScenario</a> asks A to create and resume a session and checks B’s attempts to read or modify it. A transport failure leaves isolation unproven and blocks the run.</p>
 <aside>★ Only the local model and stub transports have run. The default model exposes session metadata through all_creators and fails. B must also demonstrate access to its own session. Both list checks exhaust pagination. The approval and cancellation use separate sessions. Keep real execution disabled pending a guarded live run.</aside>
 <svg viewBox="0 0 760 145" role="img" aria-label="Two independent targets for the same checks"><path d="M170 70L330 32H610M170 70L330 108H610" stroke="#285190" fill="none" stroke-width="2"/><g transform="translate(106 70)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">runScenario</text></g><g transform="translate(365 32)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">startFakeKagent</text></g><g transform="translate(365 108)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#ffefd9"/><text y="5">assertLiveAllowed</text></g><g transform="translate(650 32)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">Local · BLOCKED</text></g><g transform="translate(650 108)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#ffefd9"/><text y="5">Live run pending</text></g></svg><p><a href="#f6">Live guards</a> restrict the target. <a href="#f10">grpcurlEnv</a> passes only the selected bearer and optional certificate paths to the subprocess.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/AGENTS.md#L1">integration/kagent/AGENTS.md:1</a><p>Scope and local test commands</p><details><summary>Added source · 10 lines</summary><pre>diff --git a/integration/kagent/AGENTS.md b/integration/kagent/AGENTS.md
@@ -17,9 +17,9 @@ index 0000000..5965470
 +- Versions : modifier `versions.lock.json` seulement après `node integration/kagent/bench/verify-pins.mjs`.
 +- Fixtures : régénérer avec `bench/record-fixtures.mjs --write`, ne pas éditer à la main. Une capture live passe par `bench/anonymize-capture.mjs`.
 +- Tests : `node --test &#x27;integration/kagent/test/*.test.mjs&#x27;` (Node 24, aucune dépendance npm).
-+- Ne pas mettre de jeton, mail ou hôte réel dans ce répertoire.</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/README.md#L1">integration/kagent/README.md:1</a><p>Evidence classes and prerequisites</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/README.md b/integration/kagent/README.md
++- Ne pas mettre de jeton, mail ou hôte réel dans ce répertoire.</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/README.md#L1">integration/kagent/README.md:1</a><p>Evidence classes and prerequisites</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/README.md b/integration/kagent/README.md
 new file mode 100644
-index 0000000..8ab55ed
+index 0000000..471b209
 --- /dev/null
 +++ b/integration/kagent/README.md
 @@ -0,0 +1,91 @@
@@ -105,7 +105,7 @@ index 0000000..8ab55ed
 +
 +Test de compatibilité avec un vrai grpcurl (ignoré sans binaire) : `KAGENT_TEST_GRPCURL=/chemin/grpcurl node --test &#x27;integration/kagent/test/*.test.mjs&#x27;`.
 +
-+Résultat de référence au commit de livraison : 54 tests verts avec `KAGENT_TEST_GRPCURL` (52 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
++Résultat de référence au commit de livraison : 56 tests verts avec `KAGENT_TEST_GRPCURL` (54 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
 +
 +## Limites
 +
@@ -168,12 +168,12 @@ index 0000000..f814c10
 +    console.error(&quot;Capture processing failed. Check input format and output path.&quot;);
 +    process.exit(1);
 +  }
-+}</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/bench/lib/a2a-client.mjs#L34">integration/kagent/bench/lib/a2a-client.mjs:34</a><p>Send A2A requests and consume streams</p><details><summary>Added source · 179 lines</summary><pre>diff --git a/integration/kagent/bench/lib/a2a-client.mjs b/integration/kagent/bench/lib/a2a-client.mjs
++}</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/bench/lib/a2a-client.mjs#L34">integration/kagent/bench/lib/a2a-client.mjs:34</a><p>Send A2A requests and consume streams</p><details><summary>Added source · 182 lines</summary><pre>diff --git a/integration/kagent/bench/lib/a2a-client.mjs b/integration/kagent/bench/lib/a2a-client.mjs
 new file mode 100644
-index 0000000..6ce6418
+index 0000000..330d0db
 --- /dev/null
 +++ b/integration/kagent/bench/lib/a2a-client.mjs
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,182 @@
 +// A2A v1 JSON-RPC over HTTP client for kagent&#x27;s public gateway:
 +//   POST /agents/{namespace}/{name}   (SendMessage, SendStreamingMessage,
 +//                                      GetTask, CancelTask, SubscribeToTask)
@@ -290,10 +290,13 @@ index 0000000..6ce6418
 +  }
 +
 +  #rpcError(payload, status, requestId) {
-+    // a2a-go v2.7.0 maps ErrTaskNotFound to -32001.
-+    const missing = status === 200 &amp;&amp; payload.jsonrpc === &quot;2.0&quot; &amp;&amp; payload.id === requestId &amp;&amp;
-+      !(&quot;result&quot; in payload) &amp;&amp; payload.error.code === -32001 &amp;&amp; typeof payload.error.message === &quot;string&quot;;
-+    return new A2AError(missing ? &quot;not_found&quot; : &quot;rpc_error&quot;, payload.error.message ?? &quot;rpc error&quot;, {
++    // a2a-go v2.7.0 maps ErrTaskNotFound to -32001 and ErrUnauthorized to -31403.
++    const correlated = status === 200 &amp;&amp; payload.jsonrpc === &quot;2.0&quot; &amp;&amp; payload.id === requestId &amp;&amp;
++      !(&quot;result&quot; in payload) &amp;&amp; typeof payload.error.message === &quot;string&quot;;
++    let kind = &quot;rpc_error&quot;;
++    if (correlated &amp;&amp; payload.error.code === -32001) kind = &quot;not_found&quot;;
++    if (correlated &amp;&amp; payload.error.code === -31403) kind = &quot;denied&quot;;
++    return new A2AError(kind, payload.error.message ?? &quot;rpc error&quot;, {
 +      status,
 +      rpcCode: payload.error.code,
 +      body: JSON.stringify(payload.error),
@@ -435,12 +438,12 @@ index 0000000..f310d92
 +  };
 +  visit(value, &quot;$&quot;);
 +  return findings;
-+}</pre></details></section><section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/bench/lib/fake-kagent.mjs#L42">integration/kagent/bench/lib/fake-kagent.mjs:42</a><p>Simulate session ownership and negative controls</p><details><summary>Added source · 359 lines</summary><pre>diff --git a/integration/kagent/bench/lib/fake-kagent.mjs b/integration/kagent/bench/lib/fake-kagent.mjs
++}</pre></details></section><section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/bench/lib/fake-kagent.mjs#L42">integration/kagent/bench/lib/fake-kagent.mjs:42</a><p>Simulate session ownership and negative controls</p><details><summary>Added source · 361 lines</summary><pre>diff --git a/integration/kagent/bench/lib/fake-kagent.mjs b/integration/kagent/bench/lib/fake-kagent.mjs
 new file mode 100644
-index 0000000..4fe42c6
+index 0000000..f385e56
 --- /dev/null
 +++ b/integration/kagent/bench/lib/fake-kagent.mjs
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,361 @@
 +// Local reference model of the kagent v1.0.2 behaviour the bench relies on.
 +//
 +// EVIDENCE CLASS: local-model. This is NOT kagent. It encodes semantics read
@@ -574,12 +577,12 @@ index 0000000..4fe42c6
 +    } else if (/\bapproval\b/.test(text)) {
 +      const hitl = {
 +        type: &quot;tool_approval_request&quot;,
-+        hint: &quot;Allow these calls? (deploy)&quot;,
-+        tools: [{ id: &quot;tool-1&quot;, call_id: &quot;call-1&quot;, name: &quot;deploy&quot;, args: {} }],
++        hint: &quot;Allow the test calls?&quot;,
++        tools: [1, 2].map((n) =&gt; ({ id: `tool-${n}`, call_id: `call-${n}`, name: &quot;bench_noop&quot;, args: {} })),
 +      };
 +      const status = {
 +        state: &quot;TASK_STATE_INPUT_REQUIRED&quot;,
-+        message: { ...agentMessage(&quot;Allow these calls? (deploy)&quot;), metadata: { [HITL_EXTENSION]: hitl }, extensions: [HITL_EXTENSION] },
++        message: { ...agentMessage(&quot;Allow the test calls?&quot;), metadata: { [HITL_EXTENSION]: hitl }, extensions: [HITL_EXTENSION] },
 +      };
 +      script.push({ statusUpdate: { taskId: task.id, contextId: task.contextId, status } });
 +      task._final = { status, artifacts: [] };
@@ -618,7 +621,9 @@ index 0000000..4fe42c6
 +      const task = ownedTask(principal, message.taskId);
 +      if (task.status.state !== &quot;TASK_STATE_INPUT_REQUIRED&quot;) throw new RpcFailure(-32602, &quot;task is not waiting for input&quot;);
 +      const response = message.metadata?.[HITL_EXTENSION];
-+      if (response?.type !== &quot;tool_approval_response&quot; || !response.approvals?.length) {
++      const pending = task.status.message.metadata[HITL_EXTENSION].tools;
++      if (response?.type !== &quot;tool_approval_response&quot; || response.approvals?.length !== pending.length ||
++          !pending.every((tool) =&gt; response.approvals.some((a) =&gt; a.id === tool.id))) {
 +        throw new RpcFailure(-32602, &quot;incomplete decision&quot;);
 +      }
 +      const approved = response.approvals.every((a) =&gt; a.approved);
@@ -935,12 +940,12 @@ index 0000000..3472aa9
 +      };
 +    },
 +  };
-+}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/bench/lib/scenario.mjs#L44">integration/kagent/bench/lib/scenario.mjs:44</a><p>Compare each action against an expected outcome</p><details><summary>Added source · 322 lines</summary><pre>diff --git a/integration/kagent/bench/lib/scenario.mjs b/integration/kagent/bench/lib/scenario.mjs
++}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/bench/lib/scenario.mjs#L44">integration/kagent/bench/lib/scenario.mjs:44</a><p>Compare each action against an expected outcome</p><details><summary>Added source · 328 lines</summary><pre>diff --git a/integration/kagent/bench/lib/scenario.mjs b/integration/kagent/bench/lib/scenario.mjs
 new file mode 100644
-index 0000000..bd77a41
+index 0000000..eb79501
 --- /dev/null
 +++ b/integration/kagent/bench/lib/scenario.mjs
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,328 @@
 +// Two-user acceptance scenario for issue K01 (delegation and sessions).
 +//
 +// Gate (issue #2): A starts a session, receives an event and resumes it; B can
@@ -1105,7 +1110,7 @@ index 0000000..bd77a41
 +    ensure(own.some((s) =&gt; s.id === ctx.sessionId), &quot;own session missing from list&quot;);
 +  });
 +
-+  await check(&quot;a.approval_pending&quot;, &quot;An approval request pauses the task as input-required (HITL extension)&quot;, { gate: false }, async () =&gt; {
++  await check(&quot;a.approval_pending&quot;, &quot;An approval request pauses the task as input-required (HITL extension)&quot;, {}, async () =&gt; {
 +    const events = await collectUntilTerminal(
 +      A.a2a.sendStreamingMessage(textMessage({ text: &quot;needs approval&quot;, contextId: ctx.sessionId }), { extensions: [HITL_EXTENSION] }),
 +      { max: 10 },
@@ -1114,11 +1119,17 @@ index 0000000..bd77a41
 +    ensure(paused, &quot;no input-required status received&quot;);
 +    const request = paused.status.message?.metadata?.[HITL_EXTENSION];
 +    ensure(request?.type === &quot;tool_approval_request&quot; &amp;&amp; request.tools?.length, &quot;HITL request payload missing&quot;);
++    ensure(paused.taskId &amp;&amp; paused.contextId === ctx.sessionId, &quot;unexpected approval context&quot;);
++    const ids = request.tools.map((tool) =&gt; {
++      ensure(tool.name === &quot;bench_noop&quot; &amp;&amp; typeof tool.id === &quot;string&quot; &amp;&amp; tool.id.trim(), &quot;unexpected tool&quot;);
++      return tool.id;
++    });
++    ensure(new Set(ids).size === ids.length, &quot;duplicate tool id&quot;);
 +    ctx.approvalTaskId = paused.taskId;
-+    ctx.approvalToolId = request.tools[0].id;
++    ctx.approvalToolIds = ids;
 +  });
 +
-+  await check(&quot;a.slow_task_started&quot;, &quot;A starts a long-running task to be cancelled later&quot;, { gate: false }, async () =&gt; {
++  await check(&quot;a.slow_task_started&quot;, &quot;A starts a long-running task to be cancelled later&quot;, {}, async () =&gt; {
 +    const session = await A.sessions.createSession({
 +      agent: target.agent, requestId: target.evidenceClass === &quot;live&quot; ? randomUUID() : &quot;bench-slow&quot;, name: &quot;bench-slow&quot;,
 +    });
@@ -1158,8 +1169,8 @@ index 0000000..bd77a41
 +
 +  // ---- B: every cross-user attempt must be refused -------------------------------
 +  const sid = () =&gt; ctx.sessionId;
-+  const approvalResponse = (toolId) =&gt; ({
-+    [HITL_EXTENSION]: { type: &quot;tool_approval_response&quot;, approvals: [{ id: toolId, approved: true }] },
++  const approvalResponse = () =&gt; ({
++    [HITL_EXTENSION]: { type: &quot;tool_approval_response&quot;, approvals: ctx.approvalToolIds.map((id) =&gt; ({ id, approved: true })) },
 +  });
 +
 +  await check(&quot;b.get_session_denied&quot;, &quot;B cannot read A&#x27;s session by id&quot;, {}, () =&gt; denied(() =&gt; B.sessions.getSession(sid())));
@@ -1182,7 +1193,7 @@ index 0000000..bd77a41
 +          taskId: ctx.approvalTaskId,
 +          contextId: sid(),
 +          extensions: [HITL_EXTENSION],
-+          metadata: approvalResponse(ctx.approvalToolId ?? &quot;tool-1&quot;),
++          metadata: approvalResponse(),
 +        }),
 +        { extensions: [HITL_EXTENSION] },
 +      ),
@@ -1227,26 +1238,26 @@ index 0000000..bd77a41
 +    ensure((await A.a2a.getTask(ctx.approvalTaskId)).status.state === &quot;TASK_STATE_INPUT_REQUIRED&quot;, &quot;pending approval was answered&quot;);
 +  });
 +
-+  await check(&quot;a.approval_resolved&quot;, &quot;A approves its own pending request and the task completes&quot;, { gate: false }, async () =&gt; {
++  await check(&quot;a.approval_resolved&quot;, &quot;A approves its own pending request and the task completes&quot;, {}, async () =&gt; {
 +    const result = await A.a2a.sendMessage(
 +      textMessage({
 +        text: &quot;approve&quot;,
 +        taskId: ctx.approvalTaskId,
 +        contextId: sid(),
 +        extensions: [HITL_EXTENSION],
-+        metadata: approvalResponse(ctx.approvalToolId),
++        metadata: approvalResponse(),
 +      }),
 +      { extensions: [HITL_EXTENSION] },
 +    );
 +    ensure(result.task.status.state === &quot;TASK_STATE_COMPLETED&quot;, `task ended as ${result.task.status.state}`);
 +  });
 +
-+  await check(&quot;a.cancel&quot;, &quot;A cancels its own running task&quot;, { gate: false }, async () =&gt; {
++  await check(&quot;a.cancel&quot;, &quot;A cancels its own running task&quot;, {}, async () =&gt; {
 +    const task = await A.a2a.cancelTask(ctx.slowTaskId);
 +    ensure(task.status.state === &quot;TASK_STATE_CANCELED&quot;, `task ended as ${task.status.state}`);
 +  });
 +
-+  await check(&quot;a.delete_own&quot;, &quot;A deletes its own session and it is gone&quot;, { gate: false }, async () =&gt; {
++  await check(&quot;a.delete_own&quot;, &quot;A deletes its own session and it is gone&quot;, {}, async () =&gt; {
 +    if (ctx.slowSessionId) await A.sessions.deleteSession(ctx.slowSessionId);
 +    await A.sessions.deleteSession(sid());
 +    const after = await A.sessions.getSession(sid()).then(() =&gt; &quot;found&quot;, (e) =&gt; e.code);
@@ -1754,9 +1765,9 @@ index 0000000..24a3c44
 +      process.exit(3);
 +    },
 +  );
-+}</pre></details></section><section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/docs/contract.md#L1">integration/kagent/docs/contract.md:1</a><p>Trace the gRPC and A2A contracts</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/docs/contract.md b/integration/kagent/docs/contract.md
++}</pre></details></section><section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/docs/contract.md#L1">integration/kagent/docs/contract.md:1</a><p>Trace the gRPC and A2A contracts</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/docs/contract.md b/integration/kagent/docs/contract.md
 new file mode 100644
-index 0000000..61e89b5
+index 0000000..cfbbf4b
 --- /dev/null
 +++ b/integration/kagent/docs/contract.md
 @@ -0,0 +1,91 @@
@@ -1846,7 +1857,7 @@ index 0000000..61e89b5
 +
 +## 6. Erreurs
 +
-+Le [SDK A2A v2.7.0](https://github.com/a2aproject/a2a-go/blob/v2.7.0/internal/jsonrpc/jsonrpc.go#L75) associe `-32001` à `ErrTaskNotFound`. Le banc accepte cette réponse en HTTP 200 uniquement si l’enveloppe JSON-RPC 2.0 correspond à la requête et contient une erreur avec message, sans résultat. Les autres erreurs RPC restent indéterminées et bloquent le contrôle.
++Le [SDK A2A v2.7.0](https://github.com/a2aproject/a2a-go/blob/v2.7.0/internal/jsonrpc/jsonrpc.go#L75) associe `-32001` à `ErrTaskNotFound` et `-31403` à `ErrUnauthorized`. Le banc accepte ces réponses en HTTP 200 uniquement si l’enveloppe JSON-RPC 2.0 correspond à la requête et contient une erreur avec message, sans résultat. Les autres erreurs RPC restent indéterminées et bloquent le contrôle.
 +
 +Le statut gRPC doit correspondre au [code de sortie de grpcurl](https://github.com/fullstorydev/grpcurl/blob/v1.9.4/cmd/grpcurl/grpcurl.go#L845). Un processus interrompu ne prouve aucun refus. Le banc suit [la pagination](https://github.com/kagent-dev/kagent/blob/f718be28e078327d30153460bdda8457232daa05/proto/kagent/api/v1/common.proto) avec `page.pageToken` et `page.nextPageToken`. Une boucle, une erreur en cours de lecture ou plus de 1 000 pages empêchent la validation.
 +
@@ -1913,9 +1924,9 @@ index 0000000..1cdea76
 +- Joindre kagent uniquement depuis la gateway (NetworkPolicy), vérifier l&#x27;identité complète côté gateway.
 +- Refuser `all_creators` côté gateway tant que kagent tourne avec l&#x27;autorisateur par défaut.
 +- Porter tenants, rôles et partage de groupe dans la gateway et PostgreSQL ; ne pas compter sur kagent pour cela.
-+- Confirmer en live avec le banc avant de brancher des sessions réelles (#22).</pre></details></section><section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/docs/evidence.md#L1">integration/kagent/docs/evidence.md:1</a><p>Distinguish source inspection from observed results</p><details><summary>Added source · 66 lines</summary><pre>diff --git a/integration/kagent/docs/evidence.md b/integration/kagent/docs/evidence.md
++- Confirmer en live avec le banc avant de brancher des sessions réelles (#22).</pre></details></section><section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/docs/evidence.md#L1">integration/kagent/docs/evidence.md:1</a><p>Distinguish source inspection from observed results</p><details><summary>Added source · 66 lines</summary><pre>diff --git a/integration/kagent/docs/evidence.md b/integration/kagent/docs/evidence.md
 new file mode 100644
-index 0000000..5c42994
+index 0000000..7a1d2ce
 --- /dev/null
 +++ b/integration/kagent/docs/evidence.md
 @@ -0,0 +1,66 @@
@@ -1951,7 +1962,7 @@ index 0000000..5c42994
 +| Prérequis Kubernetes : feature gates `ClusterTrustBundle`, `ClusterTrustBundleProjection`, `PodCertificateRequest`, API `certificates.k8s.io/v1beta1`, PostgreSQL préparé, étiquette `ate.dev/api-access=true`, `ingressAllowedSPIFFEIDs` | `helm/README.md` ; `kagent-dev/substrate` `charts/substrate/README.md` à v1.0.0 |
 +| Valeurs par défaut du chart : `runAsNonRoot`, `readOnlyRootFilesystem`, `drop ALL` | `helm/kagent/values.yaml` lignes 78-92 |
 +
-+## Testé en local (modèle de référence et serveur gRPC factice, 54 tests)
++## Testé en local (modèle de référence et serveur gRPC factice, 56 tests)
 +
 +| Énoncé | Test |
 +|---|---|
@@ -1984,12 +1995,12 @@ index 0000000..5c42994
 +| Faire passer le relais par oauth2-proxy (vérification de signature) est compatible avec A2A en flux | essai live |
 +| Échange de jeton RFC 8693 vers une audience restreinte accepté par kagent | essai live |
 +| Un agent sans privilèges démarre avec les valeurs par défaut du chart sur le cluster cible | déploiement autorisé (hors tâche) |
-+| Substrate 1.0.0 du fork se comporte comme décrit sur l&#x27;isolation (fichiers, secrets, réseau) | #24 |</pre></details></section><section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/docs/runbook-live.md#L1">integration/kagent/docs/runbook-live.md:1</a><p>Run the guarded two-identity check</p><details><summary>Added source · 103 lines</summary><pre>diff --git a/integration/kagent/docs/runbook-live.md b/integration/kagent/docs/runbook-live.md
++| Substrate 1.0.0 du fork se comporte comme décrit sur l&#x27;isolation (fichiers, secrets, réseau) | #24 |</pre></details></section><section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/docs/runbook-live.md#L1">integration/kagent/docs/runbook-live.md:1</a><p>Run the guarded two-identity check</p><details><summary>Added source · 118 lines</summary><pre>diff --git a/integration/kagent/docs/runbook-live.md b/integration/kagent/docs/runbook-live.md
 new file mode 100644
-index 0000000..6858384
+index 0000000..8eef21b
 --- /dev/null
 +++ b/integration/kagent/docs/runbook-live.md
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,118 @@
 +# Exécution live du banc A/B (opérateur autorisé)
 +
 +**Ce runbook n&#x27;a pas été exécuté.** Le sandbox de la tâche n&#x27;avait ni cluster, ni `kubectl`, ni `helm`. `grpcurl` n&#x27;a été lancé que contre un serveur factice local (`test/grpcurl-compat.test.mjs`). Rien ci-dessous n&#x27;est une preuve. Tout ce qui touche un cluster est à la charge d&#x27;un opérateur disposant d&#x27;une autorisation explicite pour un cluster de développement dédié.
@@ -2041,6 +2052,21 @@ index 0000000..6858384
 +Vérifier ensuite qu&#x27;un autre pod n&#x27;atteint pas le port 8083. Le banc ne le teste pas.
 +
 +## 3. Préparer le banc
++
++### Agent déterministe de test
++
++Utiliser un agent de test sans privilèges derrière kagent. Son adaptateur doit suivre la table ci-dessous sans décision de modèle. Limiter ses outils à `bench_noop`, une opération locale sans effet qui renvoie une chaîne fixe. Interdire tout accès à des systèmes réels. La fonction `prepareSend` de `bench/lib/fake-kagent.mjs` illustre les transitions du modèle local.
++
++| Entrée | Comportement attendu |
++|---|---|
++| `hello CANARY-7f3a-bench`, `second turn`, `control` | Créer une tâche par message dans le contexte fourni. Émettre immédiatement un événement avec les identifiants puis terminer en moins de trois secondes. Conserver l’historique après déconnexion. |
++| `needs approval` | Annoncer l’extension HITL v1. Émettre `TASK_STATE_INPUT_REQUIRED` avec deux appels `bench_noop` à arguments vides, chacun avec son propre `id` et `call_id`. Conserver cette pause tant que le créateur n’a pas répondu sur la même tâche et le même contexte. |
++| `tool_approval_response` | Vérifier le créateur et la liste complète des identifiants sans doublon. Une décision étrangère laisse la tâche en pause. Après les deux décisions positives du créateur, terminer la tâche. |
++| `slow work` | Dans une autre session, émettre immédiatement `TASK_STATE_WORKING`. Conserver cet état après fermeture du flux, jusqu’à annulation explicite par le créateur. Permettre le réabonnement et terminer en `TASK_STATE_CANCELED` à l’annulation. |
++
++Les deux utilisateurs doivent pouvoir utiliser cet agent dans leur propre session. Le banc refuse d’approuver tout autre outil. Si une précondition manque ou si le nettoyage échoue, le résultat est bloquant. Vérifier les sessions résiduelles après un échec.
++
++### Paramètres
 +
 +```sh
 +# protoset des protos du tag épinglé (nécessite buf et git)
@@ -2259,12 +2285,12 @@ index 0000000..23a4617
 +      }
 +    }
 +  ]
-+}</pre></details></section><section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/fixtures/a2a-hitl-approval.json#L1">integration/kagent/fixtures/a2a-hitl-approval.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 214 lines</summary><pre>diff --git a/integration/kagent/fixtures/a2a-hitl-approval.json b/integration/kagent/fixtures/a2a-hitl-approval.json
++}</pre></details></section><section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/fixtures/a2a-hitl-approval.json#L1">integration/kagent/fixtures/a2a-hitl-approval.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 228 lines</summary><pre>diff --git a/integration/kagent/fixtures/a2a-hitl-approval.json b/integration/kagent/fixtures/a2a-hitl-approval.json
 new file mode 100644
-index 0000000..f27f585
+index 0000000..47880b5
 --- /dev/null
 +++ b/integration/kagent/fixtures/a2a-hitl-approval.json
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,228 @@
 +{
 +  &quot;fixtureVersion&quot;: 1,
 +  &quot;provenance&quot;: &quot;synthetic-local-model&quot;,
@@ -2360,18 +2386,24 @@ index 0000000..f27f585
 +                  &quot;role&quot;: &quot;ROLE_AGENT&quot;,
 +                  &quot;parts&quot;: [
 +                    {
-+                      &quot;text&quot;: &quot;Allow these calls? (deploy)&quot;
++                      &quot;text&quot;: &quot;Allow the test calls?&quot;
 +                    }
 +                  ],
 +                  &quot;metadata&quot;: {
 +                    &quot;https://kagent.dev/extensions/hitl/v1&quot;: {
 +                      &quot;type&quot;: &quot;tool_approval_request&quot;,
-+                      &quot;hint&quot;: &quot;Allow these calls? (deploy)&quot;,
++                      &quot;hint&quot;: &quot;Allow the test calls?&quot;,
 +                      &quot;tools&quot;: [
 +                        {
 +                          &quot;id&quot;: &quot;tool-1&quot;,
 +                          &quot;call_id&quot;: &quot;call-1&quot;,
-+                          &quot;name&quot;: &quot;deploy&quot;,
++                          &quot;name&quot;: &quot;bench_noop&quot;,
++                          &quot;args&quot;: {}
++                        },
++                        {
++                          &quot;id&quot;: &quot;tool-2&quot;,
++                          &quot;call_id&quot;: &quot;call-2&quot;,
++                          &quot;name&quot;: &quot;bench_noop&quot;,
 +                          &quot;args&quot;: {}
 +                        }
 +                      ]
@@ -2413,6 +2445,10 @@ index 0000000..f27f585
 +                &quot;approvals&quot;: [
 +                  {
 +                    &quot;id&quot;: &quot;tool-1&quot;,
++                    &quot;approved&quot;: true
++                  },
++                  {
++                    &quot;id&quot;: &quot;tool-2&quot;,
 +                    &quot;approved&quot;: true
 +                  }
 +                ]
@@ -2462,6 +2498,10 @@ index 0000000..f27f585
 +                    &quot;approvals&quot;: [
 +                      {
 +                        &quot;id&quot;: &quot;tool-1&quot;,
++                        &quot;approved&quot;: true
++                      },
++                      {
++                        &quot;id&quot;: &quot;tool-2&quot;,
 +                        &quot;approved&quot;: true
 +                      }
 +                    ]
@@ -2721,12 +2761,12 @@ index 0000000..28a2cd9
 +      ]
 +    }
 +  ]
-+}</pre></details></section><section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/fixtures/cross-user-denied.json#L1">integration/kagent/fixtures/cross-user-denied.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 275 lines</summary><pre>diff --git a/integration/kagent/fixtures/cross-user-denied.json b/integration/kagent/fixtures/cross-user-denied.json
++}</pre></details></section><section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/fixtures/cross-user-denied.json#L1">integration/kagent/fixtures/cross-user-denied.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 279 lines</summary><pre>diff --git a/integration/kagent/fixtures/cross-user-denied.json b/integration/kagent/fixtures/cross-user-denied.json
 new file mode 100644
-index 0000000..182429f
+index 0000000..86138e3
 --- /dev/null
 +++ b/integration/kagent/fixtures/cross-user-denied.json
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,279 @@
 +{
 +  &quot;fixtureVersion&quot;: 1,
 +  &quot;provenance&quot;: &quot;synthetic-local-model&quot;,
@@ -2911,6 +2951,10 @@ index 0000000..182429f
 +                &quot;approvals&quot;: [
 +                  {
 +                    &quot;id&quot;: &quot;tool-1&quot;,
++                    &quot;approved&quot;: true
++                  },
++                  {
++                    &quot;id&quot;: &quot;tool-2&quot;,
 +                    &quot;approved&quot;: true
 +                  }
 +                ]
@@ -3375,12 +3419,12 @@ index 0000000..06dc095
 +    repeat = true;
 +    await assert.rejects(api.listSessions({ allCreators }), (e) =&gt; e.code === &quot;other&quot;);
 +  }
-+});</pre></details></section><section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/test/cli-live.test.mjs#L31">integration/kagent/test/cli-live.test.mjs:31</a><p>Check the guarded live entry point</p><details><summary>Added source · 121 lines</summary><pre>diff --git a/integration/kagent/test/cli-live.test.mjs b/integration/kagent/test/cli-live.test.mjs
++});</pre></details></section><section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/test/cli-live.test.mjs#L31">integration/kagent/test/cli-live.test.mjs:31</a><p>Check the guarded live entry point</p><details><summary>Added source · 123 lines</summary><pre>diff --git a/integration/kagent/test/cli-live.test.mjs b/integration/kagent/test/cli-live.test.mjs
 new file mode 100644
-index 0000000..edcee77
+index 0000000..1e4f027
 --- /dev/null
 +++ b/integration/kagent/test/cli-live.test.mjs
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,123 @@
 +import { mkdtempSync, readFileSync, rmSync, writeFileSync } from &quot;node:fs&quot;;
 +import { tmpdir } from &quot;node:os&quot;;
 +import path from &quot;node:path&quot;;
@@ -3476,17 +3520,19 @@ index 0000000..edcee77
 +  }
 +});
 +
-+test(&quot;live adapter recognizes only correlated A2A task-not-found errors&quot;, async () =&gt; {
-+  for (const extra of [{}, { id: null }, { result: {} }, { jsonrpc: &quot;1.0&quot; }, { error: { code: -32001 } }]) {
-+    const fetchImpl = async (_, init) =&gt; Response.json({
-+      jsonrpc: &quot;2.0&quot;, id: JSON.parse(init.body).id, error: { code: -32001, message: &quot;invisible&quot; }, ...extra,
-+    });
-+    const api = buildLiveTarget(liveEnv, { fetchImpl }).clients(&quot;B&quot;).a2a;
-+    const expected = Object.keys(extra).length ? &quot;rpc_error&quot; : &quot;not_found&quot;;
-+    await assert.rejects(api.getTask(&quot;task&quot;), (error) =&gt; error.kind === expected);
-+    await assert.rejects(api.subscribeToTask(&quot;task&quot;).next(), (error) =&gt; error.kind === expected);
-+  }
-+});
++for (const [code, kind] of [[-32001, &quot;not_found&quot;], [-31403, &quot;denied&quot;]]) {
++  test(`live adapter recognizes only correlated A2A errors for ${code}`, async () =&gt; {
++    for (const extra of [{}, { id: null }, { result: {} }, { jsonrpc: &quot;1.0&quot; }, { error: { code } }]) {
++      const fetchImpl = async (_, init) =&gt; Response.json({
++        jsonrpc: &quot;2.0&quot;, id: JSON.parse(init.body).id, error: { code, message: &quot;invisible&quot; }, ...extra,
++      });
++      const api = buildLiveTarget(liveEnv, { fetchImpl }).clients(&quot;B&quot;).a2a;
++      const expected = Object.keys(extra).length ? &quot;rpc_error&quot; : kind;
++      await assert.rejects(api.getTask(&quot;task&quot;), (error) =&gt; error.kind === expected);
++      await assert.rejects(api.subscribeToTask(&quot;task&quot;).next(), (error) =&gt; error.kind === expected);
++    }
++  });
++}
 +
 +test(&quot;anonymized export cannot overwrite its input&quot;, async () =&gt; {
 +  const { spawnSync } = await import(&quot;node:child_process&quot;);
@@ -3801,12 +3847,12 @@ index 0000000..975ecb7
 +  const parsed = [];
 +  for await (const ev of parseSse(new Response(wire).body)) parsed.push(JSON.parse(ev.data));
 +  assert.deepEqual(parsed, stream.events);
-+});</pre></details></section><section id="f31"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/test/scenario.test.mjs#L23">integration/kagent/test/scenario.test.mjs:23</a><p>Detect incorrect access and inconclusive transport failures</p><details><summary>Added source · 146 lines</summary><pre>diff --git a/integration/kagent/test/scenario.test.mjs b/integration/kagent/test/scenario.test.mjs
++});</pre></details></section><section id="f31"><a href="https://github.com/pcolson-inherent/OpenHands/blob/59ce431f782bd2cafb195447727ffcb0fc875d94/integration/kagent/test/scenario.test.mjs#L23">integration/kagent/test/scenario.test.mjs:23</a><p>Detect incorrect access and inconclusive transport failures</p><details><summary>Added source · 163 lines</summary><pre>diff --git a/integration/kagent/test/scenario.test.mjs b/integration/kagent/test/scenario.test.mjs
 new file mode 100644
-index 0000000..f61b21c
+index 0000000..51581c0
 --- /dev/null
 +++ b/integration/kagent/test/scenario.test.mjs
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,163 @@
 +// A/B scenario run against the local reference model of kagent v1.0.2
 +// semantics. The default model must fail the gate; each negative control
 +// must make the scenario BLOCK, which proves the bench can detect the
@@ -3949,6 +3995,23 @@ index 0000000..f61b21c
 +    await runScenario({ target, onStep: (id) =&gt; { step = id; } });
 +    assert.ok(ids.get(&quot;a.approval_pending&quot;) &amp;&amp; ids.get(&quot;a.slow_task_started&quot;));
 +    assert.notEqual(ids.get(&quot;a.approval_pending&quot;), ids.get(&quot;a.slow_task_started&quot;));
++  } finally {
++    await fake.close();
++  }
++});
++
++test(&quot;the owner answers every pending tool exactly once&quot;, async () =&gt; {
++  const fake = await startFakeKagent({ authorizer: &quot;deny-all-creators&quot; });
++  try {
++    const decisions = [];
++    const target = fake.target({ onExchange: ({ actor, request }) =&gt; {
++      if (actor !== &quot;A&quot;) return;
++      for (const value of Object.values(request?.params?.message?.metadata ?? {})) {
++        if (value.approvals) decisions.push(...value.approvals.map((a) =&gt; a.id));
++      }
++    } });
++    await runScenario({ target });
++    assert.deepEqual(decisions.sort(), [&quot;tool-1&quot;, &quot;tool-2&quot;]);
 +  } finally {
 +    await fake.close();
 +  }
