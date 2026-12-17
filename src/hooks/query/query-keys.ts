@@ -12,6 +12,13 @@ export const QUERY_KEYS = {
   MAIN_APP_COOKIE_AUTH: ["main-app-cookie-auth"] as const,
 } as const;
 
+/** Managed mode: the gateway session and the spaces the account may open. */
+export const GATEWAY_QUERY_KEYS = {
+  all: ["gateway"] as const,
+  session: ["gateway", "session"] as const,
+  tenants: ["gateway", "tenants"] as const,
+} as const;
+
 export const CONVERSATION_CONFIGURATION_QUERY_KEYS = {
   modelRouterAll: ["conversation-configuration-model-router"] as const,
   llmSessionRuntimeAll: ["conversation-llm-session-runtime"] as const,

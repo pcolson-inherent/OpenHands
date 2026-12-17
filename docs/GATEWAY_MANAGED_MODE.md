@@ -1,0 +1,54 @@
+# Managed mode (tenant gateway)
+
+Managed mode is a separate way of running Canvas for deployments where every
+execution goes through kagent behind the tenant gateway. It is **off by
+default** and is selected only at build time:
+
+```bash
+VITE_GATEWAY_ENABLED=true npm run build
+```
+
+Any other value (unset, `false`, `1`, `TRUE`) keeps the local and Cloud Canvas
+exactly as before. Managed mode never turns on by itself and never falls back to
+the local mode: when the gateway is down or the session is gone, the screen says
+so and nothing runs.
+
+## What it serves
+
+It replaces the local Canvas app with the gateway screens. It starts no local
+backend probe, onboarding, pairing, DigitalOcean bridge, model lookup or
+analytics.
+
+| URL | Screen |
+|---|---|
+| `/` or `/spaces` | Redirects to the first space the gateway lists (the personal one) |
+| `/spaces/:tenantId` | The space, or "unavailable" when the account cannot open it |
+
+The URL is the only place the selected space lives. A reload, or a second tab,
+restores exactly the space in its own URL and nothing is stored in
+`localStorage` or `sessionStorage`. Each tab therefore keeps its own selection.
+
+A space the account cannot open (removed, archived, never granted, malformed id)
+gets one screen that shows no name, role or history. The same goes for an
+expired session, which offers sign in and returns to the same URL.
+
+## Gateway contract used
+
+All calls are same origin, with the session cookie, at the origin root (they are
+not prefixed by `VITE_BASE_PATH`). The serving reverse proxy must route
+`/auth/*` and `/v1/*` to the gateway.
+
+| Call | Use |
+|---|---|
+| `GET /auth/session` | Identity, `expires_at` and `csrf_token`; 401 means signed out |
+| `GET /auth/login?return_to=<local path>` | Browser navigation to sign in |
+| `POST /auth/logout` with `X-CSRF-Token` | Ends the session; 204, or 200 `{ "redirect": url }` to follow |
+| `GET /v1/tenants` | `{ "tenants": [{ id, kind, name, role }] }`, personal space first |
+
+A personal space has `name: null`; Canvas shows its own translated label. A
+response that does not match the contract is treated as "gateway unavailable".
+
+## Not included yet
+
+No kagent session exists at this stage: a space shows that execution is not
+connected, and offers nothing to run.

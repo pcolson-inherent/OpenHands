@@ -11,6 +11,7 @@ import {
   AgentServerUIProviders,
   DEFAULT_AGENT_SERVER_ANALYTICS,
 } from "./components/providers";
+import { isGatewayEnabled } from "./api/gateway/gateway-config";
 import { installMarsWebBridge } from "./api/mars/mars-web-bridge";
 import { redeemPairingLink } from "./api/mars/pairing";
 import { buildAgentCanvasPath } from "./utils/base-path";
@@ -26,10 +27,14 @@ if (slashedUrl) {
 }
 
 async function prepareApp() {
+  // Managed mode has no local backend to pair with and no DigitalOcean bridge:
+  // it only talks to the gateway on this origin.
+  const managedMode = isGatewayEnabled();
+
   // A pairing link (`<base path>/pair#…`) from a device that is already in:
   // redeem it, then start over so everything reads the saved key from the
   // beginning.
-  if (await redeemPairingLink()) {
+  if (!managedMode && (await redeemPairingLink())) {
     window.location.replace(buildAgentCanvasPath("/"));
     await new Promise<never>(() => {});
   }
@@ -37,7 +42,10 @@ async function prepareApp() {
   // DigitalOcean Managed Agents in the browser: present only when the server
   // this page came from hosts the MARS bridge (scripts/mars-web-bridge.mjs).
   // Must settle before render — the UI reads `window.marsBridge` synchronously.
-  await Promise.all([waitForI18n(), installMarsWebBridge()]);
+  await Promise.all([
+    waitForI18n(),
+    managedMode ? Promise.resolve() : installMarsWebBridge(),
+  ]);
 
   if (shouldStartMockWorker()) {
     const { worker } = await import("./mocks/browser");
@@ -60,7 +68,9 @@ prepareApp().then(() =>
       document,
       <StrictMode>
         <AgentServerUIProviders
-          analytics={DEFAULT_AGENT_SERVER_ANALYTICS}
+          analytics={
+            isGatewayEnabled() ? false : DEFAULT_AGENT_SERVER_ANALYTICS
+          }
           withStyleRoot={false}
         >
           <HydratedRouter />

@@ -50,6 +50,7 @@ import { useRestoreMarsTunnels } from "#/hooks/use-mars-tunnel-backend";
 import { QUERY_KEYS } from "#/hooks/query/query-keys";
 import { AgentServerUIRoot } from "#/components/providers";
 import { TelemetryConsentBanner } from "#/components/features/analytics/telemetry-consent-banner";
+import { isGatewayEnabled } from "#/api/gateway/gateway-config";
 import { buildAgentCanvasPath } from "#/utils/base-path";
 import { useOnboardingCompletion } from "#/components/features/onboarding/use-onboarding-completion";
 import {
@@ -77,6 +78,10 @@ const ManageBackendsModal = React.lazy(() =>
     default: m.ManageBackendsModal,
   })),
 );
+
+// Managed mode (VITE_GATEWAY_ENABLED=true) replaces the whole local Canvas app;
+// keep it out of the local bundle's eager graph.
+const GatewayRoute = React.lazy(() => import("#/routes/gateway-app"));
 
 // Rendered when the backend returns 401 (public mode — user must paste key).
 const ApiKeyEntryScreen = React.lazy(
@@ -331,7 +336,23 @@ export const meta: MetaFunction = () => [
   { name: "description", content: "Let's Start Building!" },
 ];
 
+/**
+ * The separate managed mode serves only the gateway screens: the local
+ * backend registry, onboarding and Outlet below are never reached from it, and
+ * it never turns on by itself when it is disabled or the gateway is down.
+ */
 export default function App() {
+  if (isGatewayEnabled()) {
+    return (
+      <React.Suspense fallback={<AgentServerBootstrapLoading />}>
+        <GatewayRoute />
+      </React.Suspense>
+    );
+  }
+  return <CanvasApp />;
+}
+
+function CanvasApp() {
   // Flag-based gate: in public mode (VITE_AUTH_REQUIRED=true) with no
   // session key yet, show the auth screen immediately — no network
   // round-trip needed.
