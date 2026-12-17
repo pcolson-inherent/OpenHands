@@ -1,0 +1,2839 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Repeated refusals</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Repeated refusals</b><a href="#f0">gateway/README.md · +20 −10</a><a href="#f1">api/openapi.json · +4 −2</a><a href="#f2">gateway/audit_test.go · +101 −0</a><a href="#f3">gateway/managed.go · +49 −6</a><a href="#f4">gateway/postgres_test.go · +1 −1</a><a href="#f5">audit/README.md · +60 −5</a><a href="#f6">httpaudit/denial_test.go · +205 −0</a><a href="#f7">httpaudit/doc.go · +20 −7</a><a href="#f8">httpaudit/handler.go · +29 −5</a><a href="#f9">httpaudit/handler_test.go · +11 −5</a><a href="#f10">httpaudit/harness_test.go · +30 −3</a><a href="#f11">audit/logger.go · +17 −3</a><a href="#f12">audit/logger_test.go · +42 −0</a><a href="#f13">audit/metrics.go · +68 −0</a><a href="#f14">pgstore/denial.go · +162 −0</a><a href="#f15">pgstore/denial_migration_test.go · +217 −0</a><a href="#f16">pgstore/denial_test.go · +562 −0</a><a href="#f17">pgstore/doc.go · +16 −0</a><a href="#f18">pgstore/errors.go · +1 −0</a><a href="#f19">pgstore/postgres_test.go · +4 −2</a><a href="#f20">pgstore/query_test.go · +1 −0</a><a href="#f21">pgstore/retention_test.go · +2 −0</a><a href="#f22">pgstore/store.go · +26 −14</a><a href="#f23">audit/types.go · +11 −0</a><a href="#f24">memberships/README.md · +12 −8</a><a href="#f25">memberships/journal_audit.go · +39 −18</a><a href="#f26">memberships/journal_audit_test.go · +159 −6</a><a href="#f27">migrations/README.md · +26 −0</a><a href="#f28">sql/0046_audit_denial_aggregation.down.sql · +12 −0</a><a href="#f29">sql/0046_audit_denial_aggregation.up.sql · +145 −0</a></nav><main><h1>One hour of repeated refusals</h1><p>Previously each request wrote a separate journal event. A <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/denial.go#L97">single PostgreSQL statement</a> now groups denied requests by tenant, account, operation and reason. Each authorized mutation keeps its own event.</p>
+<svg viewBox="0 0 760 194" role="img" aria-label="Three pools issue 300 matching denials in one window. The journal stores one event plus 299 repeats."><g stroke="currentColor" fill="none" stroke-width="2"><path d="M170 32L250 97L170 160 M170 97H250 M475 97L551 54 M475 97L551 140"/></g><g fill="#285777"><rect x="4" y="9" width="166" height="46"/><rect x="4" y="74" width="166" height="46"/><rect x="4" y="137" width="166" height="46"/><rect x="250" y="63" width="225" height="68"/></g><g fill="#18654c"><rect x="551" y="25" width="205" height="58"/><rect x="551" y="111" width="205" height="58"/></g><g text-anchor="middle" fill="white" font-size="16"><text x="87" y="38">Pool A</text><text x="87" y="103">Pool B</text><text x="87" y="166">Pool C</text><text x="362" y="103">300 matching denials</text><text x="653" y="60">1 immutable event</text><text x="653" y="146">299 repeats</text></g></svg>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/denial_test.go#L65">concurrency test</a> uses three independent pools. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/denial_test.go#L519">collision test</a> checks that a losing writer leaves no counter. A failed write is reported separately from an aggregated refusal.</p>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/migrations/sql/0046_audit_denial_aggregation.up.sql#L140">purge trigger</a> removes counters with their original event. Individual repeat targets and correlations are discarded. Requests for distinct tenant IDs require an ingress rate limit.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +20 −10</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index 8bf51de..7c4d129 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -82,7 +82,7 @@ With `GATEWAY_AUTH_ENABLED=true`, set the following values before startup.
+ | `GATEWAY_LOGIN_STARTS_TOTAL` | no | Per-minute limit at least as large as the peer limit, default 800. |
+
+ Apply migrations 0001 and 0003 before startup. For `groups` or `both`, also
+-apply 0002 and 0027 after 0001. Existing session tables can stay in place. The gateway checks for the
++apply 0002, 0027 and 0046 after 0001 (0046 after 0027). Existing session tables can stay in place. The gateway checks for the
+ required tables, column names and types. It never runs migrations or validates
+ every database constraint. Terminate TLS at the
+ ingress and keep the HTTP listener private. Register the public origin plus
+@@ -155,13 +155,24 @@ GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -rac
+
+ ## Group membership audit
+
+-Apply migration `0027_audit` before starting managed mode with policy
+-`groups` or `both`. Grant the gateway role SELECT and INSERT on audit_events.
+-Apply `0028_audit_purge_minimum_retention` after it (see Periodic audit
+-purge below). Keep purge privileges on a separate platform role. Allowed changes and
+-their audit entries commit together. Access denials are logged after rollback.
+-If the journal is unavailable, the gateway rejects changes and still denies
+-unauthorized requests. Personal-only deployments do not require this migration.
++Apply migrations `0027_audit` and `0046_audit_denial_aggregation` before
++starting managed mode with policy `groups` or `both`. Grant the gateway role
++SELECT and INSERT on audit_events, and SELECT, INSERT and UPDATE on
++audit_denial_windows (no DELETE). Keep purge privileges on a separate platform
++role. Allowed changes and their audit entries commit together. Access denials
++are logged after rollback. If the journal is unavailable, the gateway rejects
++changes and still denies unauthorized requests. Personal-only deployments do not
++require these migrations.
++
++Repeated refusals are bounded: for one account, tenant, operation and reason, the
++first refusal of each one-hour window is an audit event and the repeats only
++increment a counter shown as `repeat_count` on that event. PostgreSQL serializes updates across
++replicas. Authorized changes and reads keep one event each.
++The gateway logs `audit journal counters` every minute while they change, with
++refusals written, refusals counted and failed writes (level WARN) as separate
++numbers. Migration 0046 does not replace the purge function: it can be applied
++before or after 0028, and its counters leave with the events they count when the
++purge runs.
+
+ ## Optional OIDC group synchronization
+
+@@ -192,8 +203,7 @@ groups, personal spaces and unrelated accounts receive the same 403.
+ Set `GATEWAY_AUDIT_RETENTION_DAYS` to an integer from 30 to 3650. The default
+ is 365. The API hides older events immediately. Physical deletion is done by
+ the separate `audit-purge` job described below, with the same retention
+-period. No deletion job runs inside the gateway. Rate-limit this endpoint at the ingress because denied
+-reads also generate journal entries.
++period. No deletion job runs inside the gateway. Keep an ingress rate limit because a caller can vary the tenant identifier to start new counters.
+
+ ### Periodic audit purge</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +4 −2</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+index 4db051d..e3b8fad 100644
+--- a/gateway/api/openapi.json
++++ b/gateway/api/openapi.json
+@@ -172,7 +172,7 @@
+         ],
+         &quot;responses&quot;: {
+           &quot;200&quot;: {
+-            &quot;description&quot;: &quot;Most recent events first. Reuse next_cursor with the same filters.&quot;,
++            &quot;description&quot;: &quot;Most recent events first. Reuse next_cursor with the same filters. Repeated refusals of one account are written once per time window and counted (repeat_count); each authorized read and each change keeps its own event.&quot;,
+             &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/AuditPage&quot; } } }
+           },
+           &quot;400&quot;: {
+@@ -479,7 +479,9 @@
+                 &quot;reason&quot;: { &quot;type&quot;: &quot;string&quot; },
+                 &quot;resource&quot;: { &quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;type&quot;], &quot;properties&quot;: { &quot;type&quot;: { &quot;type&quot;: &quot;string&quot; }, &quot;id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; } } },
+                 &quot;previous_role&quot;: { &quot;type&quot;: &quot;string&quot; },
+-                &quot;new_role&quot;: { &quot;type&quot;: &quot;string&quot; }
++                &quot;new_role&quot;: { &quot;type&quot;: &quot;string&quot; },
++                &quot;repeat_count&quot;: { &quot;type&quot;: &quot;integer&quot;, &quot;minimum&quot;: 1, &quot;description&quot;: &quot;Only on the first refusal of a time window that the same account repeated for the same operation and reason: how many identical refusals were counted after it instead of being written. The window holds 1 + repeat_count refusals.&quot; },
++                &quot;last_repeat_at&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date-time&quot;, &quot;description&quot;: &quot;Time of the latest counted repeat. Present with repeat_count.&quot; }
+               }
+             }
+           }</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/cmd/gateway/audit_test.go#L15">gateway/cmd/gateway/audit_test.go:15</a><details><summary>Source changes · +101 −0</summary><pre>diff --git a/gateway/cmd/gateway/audit_test.go b/gateway/cmd/gateway/audit_test.go
+index c8adec7..bf41dad 100644
+--- a/gateway/cmd/gateway/audit_test.go
++++ b/gateway/cmd/gateway/audit_test.go
+@@ -1,10 +1,15 @@
+ package main
+
+ import (
++&#9;&quot;bytes&quot;
+ &#9;&quot;encoding/json&quot;
++&#9;&quot;log/slog&quot;
+ &#9;&quot;net/http&quot;
+ &#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
+ &#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
+ )
+
+ func TestManagedAuditIsolation(t *testing.T) {
+@@ -84,3 +89,99 @@ func TestManagedAuditIsolation(t *testing.T) {
+ &#9;&#9;}
+ &#9;}
+ }
++
++// Through the whole managed stack: a burst of refused reads by one account is
++// one event and an exact count, the refusal is the same bytes for a group, a
++// stranger&#x27;s group and a tenant that does not exist, and the group&#x27;s own
++// administrator verifies the count in the journal.
++func TestManagedRepeatedRefusedAuditReadsAreBoundedAndCounted(t *testing.T) {
++&#9;db, p := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: p, db: db, configure: func(env map[string]string) {
++&#9;&#9;env[&quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;] = &quot;90&quot;
++&#9;}})
++&#9;owner, stranger := g.browser(), g.browser()
++&#9;g.login(owner)
++&#9;p.loginAs(&quot;user-2&quot;)
++&#9;g.login(stranger)
++&#9;var team string
++&#9;if err := db.DB.QueryRow(`WITH team AS (INSERT INTO tenants(kind,name) VALUES (&#x27;group&#x27;,&#x27;Audit&#x27;) RETURNING id)
++ INSERT INTO memberships(tenant_id,user_id,role) SELECT team.id,user_id,&#x27;owner&#x27; FROM team,external_references WHERE subject=&#x27;user-1&#x27; RETURNING tenant_id`).Scan(&amp;team); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;const ghost = &quot;12121212-3434-4565-8787-989898989898&quot;
++&#9;type answer struct {
++&#9;&#9;status int
++&#9;&#9;body   string
++&#9;}
++&#9;ask := func(c *http.Client, id string) answer {
++&#9;&#9;resp, body := g.do(c, &quot;GET&quot;, &quot;/v1/tenants/&quot;+id+&quot;/audit&quot;, nil)
++&#9;&#9;var p struct {
++&#9;&#9;&#9;RequestID string `json:&quot;request_id&quot;`
++&#9;&#9;}
++&#9;&#9;if json.Unmarshal([]byte(body), &amp;p) == nil &amp;&amp; p.RequestID != &quot;&quot; {
++&#9;&#9;&#9;body = strings.ReplaceAll(body, p.RequestID, &quot;&quot;)
++&#9;&#9;}
++&#9;&#9;return answer{resp.StatusCode, body}
++&#9;}
++
++&#9;const n = 25
++&#9;answers := make([]answer, n)
++&#9;var wg sync.WaitGroup
++&#9;for i := 0; i &lt; n; i++ {
++&#9;&#9;wg.Add(1)
++&#9;&#9;go func() { defer wg.Done(); answers[i] = ask(stranger, team) }()
++&#9;}
++&#9;wg.Wait()
++&#9;for i, a := range answers {
++&#9;&#9;if a != answers[0] || a.status != http.StatusForbidden {
++&#9;&#9;&#9;t.Fatalf(&quot;answer %d = %+v, want the same 403 as the first %+v&quot;, i, a, answers[0])
++&#9;&#9;}
++&#9;}
++&#9;if got := ask(stranger, ghost); got != answers[0] {
++&#9;&#9;t.Fatalf(&quot;an unknown tenant answers differently: %+v vs %+v&quot;, got, answers[0])
++&#9;}
++
++&#9;if got := db.count(t, `SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND outcome = &#x27;deny&#x27;`, team); got != 1 {
++&#9;&#9;t.Fatalf(&quot;%d refusal events for %d refused reads, want 1&quot;, got, n)
++&#9;}
++&#9;if got := db.count(t, `SELECT occurrences FROM audit_denial_windows WHERE tenant_id = $1`, team); got != n {
++&#9;&#9;t.Fatalf(&quot;occurrences = %d, want %d&quot;, got, n)
++&#9;}
++
++&#9;_, body := g.do(owner, &quot;GET&quot;, &quot;/v1/tenants/&quot;+team+&quot;/audit?outcome=deny&quot;, nil)
++&#9;var page struct {
++&#9;&#9;Events []struct {
++&#9;&#9;&#9;Outcome     string `json:&quot;outcome&quot;`
++&#9;&#9;&#9;RepeatCount int64  `json:&quot;repeat_count&quot;`
++&#9;&#9;} `json:&quot;events&quot;`
++&#9;}
++&#9;if err := json.Unmarshal([]byte(body), &amp;page); err != nil || len(page.Events) != 1 || page.Events[0].RepeatCount != n-1 {
++&#9;&#9;t.Fatalf(&quot;the administrator reads %s (%v), want one refusal with repeat_count %d&quot;, body, err, n-1)
++&#9;}
++}
++
++func TestAuditCountersAreLoggedOnlyWhenTheyChange(t *testing.T) {
++&#9;var out bytes.Buffer
++&#9;m := &amp;managedStack{logger: slog.New(slog.NewTextHandler(&amp;out, nil))}
++&#9;m.logAuditCounters()
++&#9;if out.Len() != 0 {
++&#9;&#9;t.Fatalf(&quot;an idle journal logged %q&quot;, out.String())
++&#9;}
++&#9;m.auditCounts.DenialRecorded()
++&#9;m.auditCounts.DenialAggregated()
++&#9;m.auditCounts.DenialAggregated()
++&#9;m.logAuditCounters()
++&#9;m.logAuditCounters()
++&#9;line := out.String()
++&#9;if strings.Count(line, &quot;audit journal counters&quot;) != 1 || !strings.Contains(line, &quot;denials_recorded=1&quot;) ||
++&#9;&#9;!strings.Contains(line, &quot;denials_aggregated=2&quot;) || !strings.Contains(line, &quot;write_failures_deny=0&quot;) || !strings.Contains(line, &quot;level=INFO&quot;) {
++&#9;&#9;t.Fatalf(&quot;log = %q&quot;, line)
++&#9;}
++
++&#9;out.Reset()
++&#9;m.auditCounts.WriteFailed(audit.OutcomeDeny)
++&#9;m.logAuditCounters()
++&#9;if line := out.String(); !strings.Contains(line, &quot;level=WARN&quot;) || !strings.Contains(line, &quot;write_failures_deny=1&quot;) || !strings.Contains(line, &quot;write_failures_allow=0&quot;) {
++&#9;&#9;t.Fatalf(&quot;a failed write must be visible apart from the folded refusals: %q&quot;, line)
++&#9;}
++}</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/cmd/gateway/managed.go#L89">gateway/cmd/gateway/managed.go:89</a><details><summary>Source changes · +49 −6</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index 3905de8..3186175 100644
+--- a/gateway/cmd/gateway/managed.go
++++ b/gateway/cmd/gateway/managed.go
+@@ -42,6 +42,8 @@ const (
+ &#9;purgeTimeout = 30 * time.Second
+
+ &#9;defaultTransactionPurgeInterval = time.Minute
++&#9;// auditCountersInterval is how often changed journal counters are logged.
++&#9;auditCountersInterval = time.Minute
+ )
+
+ // Required columns from migrations 0001 through 0003. Later migrations may
+@@ -67,6 +69,8 @@ type managedStack struct {
+
+ &#9;groups       *groups.Handler
+ &#9;auditLog     http.Handler
++&#9;auditCounts  audit.Counters
++&#9;auditLogged  audit.CounterSnapshot
+ &#9;spaces       http.Handler
+ &#9;members      http.Handler
+ &#9;sessions     *session.Manager
+@@ -193,14 +197,14 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;auditMAC.Write([]byte(&quot;gateway/audit-cursor/v1&quot;))
+ &#9;m.auditLog, err = httpaudit.NewPostgres(httpaudit.Config{
+ &#9;&#9;DB: m.db, Sessions: m.sessions, Policy: cfg.Policy, GroupSync: cfg.GroupMappings != nil,
+-&#9;&#9;Retention: retention, CursorKey: auditMAC.Sum(nil), Logger: m.logger,
++&#9;&#9;Retention: retention, CursorKey: auditMAC.Sum(nil), Logger: m.logger, Metrics: &amp;m.auditCounts,
+ &#9;})
+ &#9;if err != nil {
+ &#9;&#9;return nil, err
+ &#9;}
+ &#9;var journal memberships.Journal
+ &#9;if cfg.Policy != provision.PolicyPersonal {
+-&#9;&#9;journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger})
++&#9;&#9;journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger, Metrics: &amp;m.auditCounts})
+ &#9;}
+ &#9;m.members, err = memberships.NewPostgresHandler(memberships.Config{
+ &#9;&#9;GroupSync: cfg.GroupMappings != nil,
+@@ -317,11 +321,15 @@ func (m *managedStack) Check(ctx context.Context) error {
+ &#9;return m.db.PingContext(ctx)
+ }
+
+-// startBackground runs the session sweeper and purger and the login
+-// transaction purge until ctx is done. Add to wg is done here so the caller can
+-// wait for both loops before the pool closes.
++// startBackground runs the session sweeper and purger, the login transaction
++// purge and the audit counter report until ctx is done. Add to wg is done here
++// so the caller can wait for the loops before the pool closes.
+ func (m *managedStack) startBackground(ctx context.Context, wg *sync.WaitGroup) {
+-&#9;wg.Add(2)
++&#9;wg.Add(3)
++&#9;go func() {
++&#9;&#9;defer wg.Done()
++&#9;&#9;m.reportAuditCounters(ctx, auditCountersInterval)
++&#9;}()
+ &#9;go func() {
+ &#9;&#9;defer wg.Done()
+ &#9;&#9;m.sessions.Run(ctx)
+@@ -332,6 +340,41 @@ func (m *managedStack) startBackground(ctx context.Context, wg *sync.WaitGroup)
+ &#9;}()
+ }
+
++// reportAuditCounters logs the audit journal counters whenever they changed,
++// and once more when ctx ends. The four numbers are cumulative since start and
++// never carry an account, a tenant or an entry. A write failure is a journal
++// outage; a folded refusal is the journal limiting a burst on purpose.
++func (m *managedStack) reportAuditCounters(ctx context.Context, every time.Duration) {
++&#9;tick := time.NewTicker(every)
++&#9;defer tick.Stop()
++&#9;for {
++&#9;&#9;select {
++&#9;&#9;case &lt;-ctx.Done():
++&#9;&#9;&#9;m.logAuditCounters()
++&#9;&#9;&#9;return
++&#9;&#9;case &lt;-tick.C:
++&#9;&#9;&#9;m.logAuditCounters()
++&#9;&#9;}
++&#9;}
++}
++
++func (m *managedStack) logAuditCounters() {
++&#9;cur := m.auditCounts.Snapshot()
++&#9;if cur == m.auditLogged {
++&#9;&#9;return
++&#9;}
++&#9;m.auditLogged = cur
++&#9;level := slog.LevelInfo
++&#9;if cur.WriteFailuresAllow+cur.WriteFailuresDeny &gt; 0 {
++&#9;&#9;level = slog.LevelWarn
++&#9;}
++&#9;m.logger.LogAttrs(context.Background(), level, &quot;audit journal counters&quot;,
++&#9;&#9;slog.Uint64(&quot;denials_recorded&quot;, cur.DenialsRecorded),
++&#9;&#9;slog.Uint64(&quot;denials_aggregated&quot;, cur.DenialsAggregated),
++&#9;&#9;slog.Uint64(&quot;write_failures_allow&quot;, cur.WriteFailuresAllow),
++&#9;&#9;slog.Uint64(&quot;write_failures_deny&quot;, cur.WriteFailuresDeny))
++}
++
+ func (m *managedStack) purgeTransactions(ctx context.Context) {
+ &#9;tick := time.NewTicker(m.purgeEvery)
+ &#9;defer tick.Stop()</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/cmd/gateway/postgres_test.go#L39">gateway/cmd/gateway/postgres_test.go:39</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/cmd/gateway/postgres_test.go b/gateway/cmd/gateway/postgres_test.go
+index 99d454e..ef50de4 100644
+--- a/gateway/cmd/gateway/postgres_test.go
++++ b/gateway/cmd/gateway/postgres_test.go
+@@ -166,7 +166,7 @@ func newDatabase(t *testing.T, migrate bool) testDatabase {
+ &#9;}
+ &#9;t.Cleanup(func() { db.Close() })
+ &#9;if migrate {
+-&#9;&#9;for _, m := range []string{&quot;0001_identity_tenancy.up.sql&quot;, &quot;0002_groups.up.sql&quot;, &quot;0003_sessions.up.sql&quot;, &quot;0027_audit.up.sql&quot;} {
++&#9;&#9;for _, m := range []string{&quot;0001_identity_tenancy.up.sql&quot;, &quot;0002_groups.up.sql&quot;, &quot;0003_sessions.up.sql&quot;, &quot;0027_audit.up.sql&quot;, &quot;0046_audit_denial_aggregation.up.sql&quot;} {
+ &#9;&#9;&#9;if _, err := db.ExecContext(ctx, readMigration(t, m)); err != nil {
+ &#9;&#9;&#9;&#9;t.Fatalf(&quot;apply %s: %v&quot;, m, err)
+ &#9;&#9;&#9;}</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/README.md#L1">gateway/internal/audit/README.md:1</a><details><summary>Source changes · +60 −5</summary><pre>diff --git a/gateway/internal/audit/README.md b/gateway/internal/audit/README.md
+index 6cae53a..c079c72 100644
+--- a/gateway/internal/audit/README.md
++++ b/gateway/internal/audit/README.md
+@@ -38,6 +38,52 @@ agir sans trace (changement de rôle) appelle `Record` avant l&#x27;action et
+ s&#x27;arrête sur erreur. Si le journal ne peut pas être écrit, l&#x27;erreur est
+ `ErrUnavailable` ; la cause est transmise à `OnError`, pas à l&#x27;appelant.
+
++## Refus répétés : un événement, puis un décompte (#46)
++
++Un compte qui répète un refus ne remplit pas le journal. Pour un même
++**(tenant, compte, opération, raison)**, dans une **fenêtre fixe** (une heure par
++défaut, alignée sur l&#x27;époque Unix donc identique sur chaque réplica) :
++
++- le **premier refus** est écrit comme un événement ordinaire, immuable ;
++- chaque **répétition** n&#x27;écrit aucune ligne du journal : elle incrémente un
++  compteur (`audit_denial_windows`, migration 0046) rattaché à ce premier
++  événement ;
++- la fenêtre contient donc `1 + repeats` refus. La lecture du journal renvoie
++  `repeat_count` (= `Event.Repeats`) et `last_repeat_at` sur le premier refus, ce
++  qui rend le décompte vérifiable par l&#x27;administrateur du tenant. Les événements
++  autorisés n&#x27;ont jamais de décompte.
++
++La décision est une seule instruction SQL (`pgstore.DenialAppender`) qui insère
++ou incrémente la ligne du compteur sur sa clé primaire : des refus simultanés,
++du même processus ou de plusieurs réplicas, produisent exactement un événement
++et un décompte exact, sans lecture suivie d&#x27;une écriture. L&#x27;événement et le
++compteur sont écrits ensemble : un compteur n&#x27;existe jamais sans son premier
++événement.
++
++La clé contient le tenant **et** le compte : le trafic d&#x27;un compte ne masque le
++premier refus d&#x27;aucun autre compte, ni du même compte dans un autre tenant, ni
++d&#x27;une autre opération ou raison. La cible, les rôles et la corrélation ne font
++pas partie de la clé et ne sont conservés que sur le premier événement.
++
++- Mutations autorisées et lectures autorisées : une ligne chacune, dans la
++  transaction de l&#x27;appelant, jamais agrégées.
++- Le journal reste immuable : aucune ligne n&#x27;est modifiée, seul le compteur
++  progresse (un déclencheur refuse toute baisse ou tout changement de clé). La
++  réponse à un refus est la même, que le journal fonctionne, que le refus soit
++  le premier ou le centième, ou que le stockage soit en panne.
++- **Métriques** (`audit.Metrics`, `audit.Counters`) : `DenialRecorded` (premier
++  refus écrit), `DenialAggregated` (répétition comptée) et `WriteFailed(allow|deny)`
++  (écriture impossible) sont trois compteurs distincts : un refus agrégé est le
++  journal qui limite une rafale, une écriture échouée est une panne. Aucune
++  métrique ne porte de compte, de tenant ni de champ d&#x27;entrée. La gateway les
++  journalise (« audit journal counters », cumulés depuis le démarrage, niveau
++  `WARN` si une écriture a échoué) ; elle ne monte aucun point de terminaison.
++- Rétention : le compteur vit et disparaît avec le premier événement qu&#x27;il
++  compte (déclencheur `AFTER DELETE` de `audit_events`, voir la migration 0046),
++  sans toucher à `audit_purge_before()`. Les répétitions sont datées par leur
++  fenêtre : elles partent au plus une fenêtre (une heure par défaut) avant que
++  leur propre âge n&#x27;atteigne la période de rétention.
++
+ ## Lire
+
+ `Reader.List(ctx, actor, Query)` répond pour un seul tenant :
+@@ -73,14 +119,17 @@ Une période unique pour la plateforme, en jours entiers.
+
+ ## Stockage PostgreSQL
+
+-Appliquer la migration 0027 dans le schéma `public` et la migration 0001 pour
+-la lecture des adhésions. Pour modifier un rôle, créer `pgstore.NewAppender(tx)`
++Appliquer la migration 0027 dans le schéma `public`, la migration 0046 (compteurs
++des refus répétés, après 0027) et la migration 0001 pour la lecture des
++adhésions. 0046 est indépendante de 0028 (plancher de 30 jours de la purge) : les
++deux s&#x27;appliquent dans n&#x27;importe quel ordre. Pour modifier un rôle, créer `pgstore.NewAppender(tx)`
+ dans la transaction de la modification. Ne valider la transaction que si
+ l’écriture du journal réussit. La table accepte uniquement les opérations
+ et motifs énumérés dans la migration. Toute extension de ces listes devra
+ être appliquée en base avant son utilisation par la gateway.
+
+-Accorder au rôle applicatif uniquement INSERT et SELECT sur `audit_events`.
++Accorder au rôle applicatif uniquement INSERT et SELECT sur `audit_events`, et
++SELECT, INSERT et UPDATE sur `audit_denial_windows` (jamais DELETE ni TRUNCATE).
+ Réserver EXECUTE sur `audit_purge_before(timestamptz)` au rôle de maintenance.
+ Le retour arrière supprime les événements stockés.
+
+@@ -91,8 +140,14 @@ avec Docker pour vérifier le contrat du stockage et le cloisonnement des lectur
+
+ - Les identifiants de ressource doivent être des UUID. Les identifiants
+   kagent qui n&#x27;en sont pas ne peuvent pas être consignés tels quels.
+-- Pas de protection contre l&#x27;inondation du journal d&#x27;un tenant par des refus
+-  répétés (limitation de débit à prévoir au raccordement).
++- Les refus répétés sont bornés par clé (tenant, compte, opération, raison) et
++  par fenêtre, pas globalement : un compte qui varie le tenant visé (identifiants
++  aléatoires, sans journal lisible) ou, à tenant fixe, l&#x27;opération et la raison,
++  obtient un premier événement par combinaison et par fenêtre. Le nombre de
++  combinaisons d&#x27;opérations et de raisons est fini ; celui des tenants ne l&#x27;est
++  pas, d&#x27;où la limitation de débit à l&#x27;entrée, toujours nécessaire.
++- Les répétitions comptées n&#x27;ont ni heure, ni corrélation, ni cible propres :
++  seuls leur nombre et l&#x27;heure de la dernière sont conservés.
+ - La rétention est globale, pas par tenant. Pas de signature ni de chaînage des
+   événements : l&#x27;intégrité repose sur l&#x27;absence d&#x27;API de modification et sur les
+   droits de la base.</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/httpaudit/denial_test.go#L15">gateway/internal/audit/httpaudit/denial_test.go:15</a><details><summary>Source changes · +205 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/denial_test.go b/gateway/internal/audit/httpaudit/denial_test.go
+new file mode 100644
+index 0000000..d4149c5
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/denial_test.go
+@@ -0,0 +1,205 @@
++package httpaudit_test
++
++import (
++&#9;&quot;net/http&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++)
++
++// Refused reads are bounded: one event per account, tenant and reason in a
++// window, and a count that the journal itself shows to its administrators.
++
++// sameAnswer compares two answers with its request id blanked, so two answers compare.
++func sameAnswer(a, b response, idA, idB string) bool {
++&#9;norm := func(r response, id string) string {
++&#9;&#9;return strings.ReplaceAll(string(r.body), id, &quot;&quot;) + &quot;|&quot; + r.header.Get(&quot;Content-Type&quot;) + &quot;|&quot; + http.StatusText(r.status)
++&#9;}
++&#9;return a.status == b.status &amp;&amp; norm(a, idA) == norm(b, idB)
++}
++
++func TestABurstOfRefusedReadsIsBoundedAndCountedExactly(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;const n = 120
++&#9;var wg sync.WaitGroup
++&#9;statuses := make([]int, n)
++&#9;for i := 0; i &lt; n; i++ {
++&#9;&#9;wg.Add(1)
++&#9;&#9;go func() { defer wg.Done(); statuses[i] = e.get(path(tenantA, &quot;limit=5&quot;), carol).status }()
++&#9;}
++&#9;wg.Wait()
++&#9;for i, s := range statuses {
++&#9;&#9;if s != http.StatusForbidden {
++&#9;&#9;&#9;t.Fatalf(&quot;request %d: %d, want 403&quot;, i, s)
++&#9;&#9;}
++&#9;}
++&#9;if got := len(e.journal(tenantA)); got != 1 {
++&#9;&#9;t.Fatalf(&quot;a burst of %d refusals wrote %d events, want 1&quot;, n, got)
++&#9;}
++&#9;if got := e.refusals(tenantA); got != n {
++&#9;&#9;t.Fatalf(&quot;refusals written or counted = %d, want %d&quot;, got, n)
++&#9;}
++&#9;if s := e.metrics.Snapshot(); s.DenialsRecorded != 1 || s.DenialsAggregated != n-1 || s.WriteFailuresDeny != 0 || s.WriteFailuresAllow != 0 {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v&quot;, s)
++&#9;}
++
++&#9;// The administrator verifies the count through the route itself.
++&#9;l := e.list(e.get(path(tenantA, &quot;operation=audit.read&amp;outcome=deny&amp;actor=&quot;+carol), bob))
++&#9;var denied []eventJSON
++&#9;for _, ev := range l.Events {
++&#9;&#9;if ev.Outcome == &quot;deny&quot; {
++&#9;&#9;&#9;denied = append(denied, ev)
++&#9;&#9;}
++&#9;}
++&#9;if len(denied) != 1 || 1+denied[0].RepeatCount != n || denied[0].LastRepeatAt == &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;denied events = %+v, want one with repeat_count %d&quot;, denied, n-1)
++&#9;}
++&#9;if _, err := time.Parse(time.RFC3339Nano, denied[0].LastRepeatAt); err != nil {
++&#9;&#9;t.Fatalf(&quot;last_repeat_at: %v&quot;, err)
++&#9;}
++&#9;// Allowed reads (bob&#x27;s) never carry a count.
++&#9;for _, ev := range e.list(e.get(path(tenantA, &quot;outcome=allow&quot;), bob)).Events {
++&#9;&#9;if ev.RepeatCount != 0 || ev.LastRepeatAt != &quot;&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;an allowed event carries a count: %+v&quot;, ev)
++&#9;&#9;}
++&#9;}
++}
++
++func TestOneAccountsRefusalsDoNotDepriveOthersOfTheirTrace(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;for i := 0; i &lt; 40; i++ {
++&#9;&#9;if r := e.get(path(tenantA, &quot;&quot;), carol); r.status != 403 {
++&#9;&#9;&#9;t.Fatal(r.status)
++&#9;&#9;}
++&#9;}
++&#9;// Another account of the same tenant, the same account in another tenant,
++&#9;// and a stranger: each still gets the trace of its first refusal.
++&#9;for _, c := range []struct{ tenant, as string }{{tenantA, dave}, {tenantB, carol}, {tenantA, erin}} {
++&#9;&#9;before := e.refusals(c.tenant)
++&#9;&#9;eventsBefore := len(e.journal(c.tenant))
++&#9;&#9;if r := e.get(path(c.tenant, &quot;&quot;), c.as); r.status != 403 {
++&#9;&#9;&#9;t.Fatalf(&quot;%v: %d&quot;, c, r.status)
++&#9;&#9;}
++&#9;&#9;if len(e.journal(c.tenant)) != eventsBefore+1 || e.refusals(c.tenant) != before+1 {
++&#9;&#9;&#9;t.Errorf(&quot;%v: the first refusal of this account was not written&quot;, c)
++&#9;&#9;}
++&#9;}
++}
++
++func TestAnotherWindowWritesAnotherFirstRefusal(t *testing.T) {
++&#9;e := newEnv(t, func(o *options) { o.window = time.Minute })
++&#9;e.world()
++&#9;e.get(path(tenantA, &quot;&quot;), carol)
++&#9;e.get(path(tenantA, &quot;&quot;), carol)
++&#9;e.clock.advance(2 * time.Minute)
++&#9;e.get(path(tenantA, &quot;&quot;), carol)
++&#9;if got := len(e.journal(tenantA)); got != 2 {
++&#9;&#9;t.Fatalf(&quot;events = %d, want one per window&quot;, got)
++&#9;}
++&#9;if got := e.refusals(tenantA); got != 3 {
++&#9;&#9;t.Fatalf(&quot;refusals = %d, want 3&quot;, got)
++&#9;}
++}
++
++// The answer to a refusal does not depend on the journal, on the tenant being
++// unknown, or on the refusal being the first or the hundredth.
++func TestTheRefusalIsTheSameWhateverHappensToTheJournal(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;ask := func(tenant, as string) (response, string) {
++&#9;&#9;r := e.get(path(tenant, &quot;&quot;), as)
++&#9;&#9;if r.status != http.StatusForbidden {
++&#9;&#9;&#9;t.Fatalf(&quot;%s as %s: %d %s&quot;, tenant, as, r.status, r.body)
++&#9;&#9;}
++&#9;&#9;return r, e.problem(r).RequestID
++&#9;}
++&#9;ref, refID := ask(tenantA, carol) // a first, written refusal
++&#9;for name, c := range map[string]struct{ tenant, as string }{
++&#9;&#9;&quot;repeated, counted&quot;: {tenantA, carol},
++&#9;&#9;&quot;unknown tenant&quot;:    {ghostT, carol},
++&#9;&#9;&quot;another group&quot;:     {tenantB, carol},
++&#9;&#9;&quot;personal space&quot;:    {tenantP, bob},
++&#9;&#9;&quot;outsider, new key&quot;: {tenantA, erin},
++&#9;&#9;&quot;reader&quot;:            {tenantA, dave},
++&#9;} {
++&#9;&#9;got, id := ask(c.tenant, c.as)
++&#9;&#9;if !sameAnswer(ref, got, refID, id) {
++&#9;&#9;&#9;t.Errorf(&quot;%s: the answer differs:\n%s\n%s&quot;, name, ref.body, got.body)
++&#9;&#9;}
++&#9;}
++
++&#9;// The journal is down for writes: counters and events.
++&#9;for _, outage := range []struct{ name, stmt string }{
++&#9;&#9;{&quot;counters not writable&quot;, `REVOKE UPDATE ON audit_denial_windows FROM ` + e.dbRole},
++&#9;&#9;{&quot;events not writable&quot;, `REVOKE INSERT ON audit_events FROM ` + e.dbRole},
++&#9;&#9;{&quot;counters gone&quot;, `ALTER TABLE audit_denial_windows RENAME TO audit_denial_windows_gone`},
++&#9;} {
++&#9;&#9;name, stmt := outage.name, outage.stmt
++&#9;&#9;mustExec(t, e.admin, stmt)
++&#9;&#9;for _, c := range []struct{ tenant, as string }{{tenantA, carol}, {ghostT, carol}, {tenantA, erin}} {
++&#9;&#9;&#9;got, id := ask(c.tenant, c.as)
++&#9;&#9;&#9;if !sameAnswer(ref, got, refID, id) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s (%s as %s): the answer differs:\n%s\n%s&quot;, name, c.tenant, c.as, ref.body, got.body)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;}
++&#9;s := e.metrics.Snapshot()
++&#9;if s.WriteFailuresDeny == 0 {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v: failed writes were not counted&quot;, s)
++&#9;}
++&#9;if s.DenialsAggregated != 1 || s.DenialsRecorded == 0 {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v: refusals counted while the journal was up must stay what they were&quot;, s)
++&#9;}
++}
++
++// A journal that cannot be written yields failed writes, not aggregated
++// refusals, and the other way round.
++func TestFailedWritesAndAggregatedRefusalsAreDistinctMetrics(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;for i := 0; i &lt; 5; i++ {
++&#9;&#9;e.get(path(tenantA, &quot;&quot;), carol)
++&#9;}
++&#9;if s := e.metrics.Snapshot(); s.DenialsRecorded != 1 || s.DenialsAggregated != 4 || s.WriteFailuresDeny != 0 {
++&#9;&#9;t.Fatalf(&quot;while the journal works: %+v&quot;, s)
++&#9;}
++&#9;mustExec(t, e.admin, `REVOKE UPDATE ON audit_denial_windows FROM `+e.dbRole)
++&#9;for i := 0; i &lt; 3; i++ {
++&#9;&#9;e.get(path(tenantA, &quot;&quot;), carol)
++&#9;}
++&#9;if s := e.metrics.Snapshot(); s.DenialsRecorded != 1 || s.DenialsAggregated != 4 || s.WriteFailuresDeny != 3 {
++&#9;&#9;t.Fatalf(&quot;while it cannot be written: %+v&quot;, s)
++&#9;}
++&#9;// An authorized read that cannot be traced is a failed write of an allowed
++&#9;// event, and a 503 as before.
++&#9;mustExec(t, e.admin, `REVOKE INSERT ON audit_events FROM `+e.dbRole)
++&#9;if r := e.get(path(tenantA, &quot;&quot;), bob); r.status != 503 {
++&#9;&#9;t.Fatalf(&quot;status = %d&quot;, r.status)
++&#9;}
++&#9;if s := e.metrics.Snapshot(); s.WriteFailuresAllow != 1 {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v&quot;, s)
++&#9;}
++}
++
++// Authorized reads keep one trace each.
++func TestAuthorizedReadsKeepAnIndividualTrace(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;for i := 0; i &lt; 10; i++ {
++&#9;&#9;if r := e.get(path(tenantA, &quot;limit=1&quot;), bob); r.status != 200 {
++&#9;&#9;&#9;t.Fatal(r.status)
++&#9;&#9;}
++&#9;}
++&#9;n := 0
++&#9;for _, s := range e.journal(tenantA) {
++&#9;&#9;if s.Op == &quot;audit.read&quot; &amp;&amp; s.Outcome == &quot;allow&quot; &amp;&amp; s.Actor == bob {
++&#9;&#9;&#9;n++
++&#9;&#9;}
++&#9;}
++&#9;if n != 10 {
++&#9;&#9;t.Fatalf(&quot;authorized reads traced = %d, want 10&quot;, n)
++&#9;}
++}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/httpaudit/doc.go#L1">gateway/internal/audit/httpaudit/doc.go:1</a><details><summary>Source changes · +20 −7</summary><pre>diff --git a/gateway/internal/audit/httpaudit/doc.go b/gateway/internal/audit/httpaudit/doc.go
+index ec0a6a3..0f6288c 100644
+--- a/gateway/internal/audit/httpaudit/doc.go
++++ b/gateway/internal/audit/httpaudit/doc.go
+@@ -50,6 +50,17 @@
+ // and is not traced. A refusal stays a refusal when its trace cannot be
+ // written.
+ //
++// # Repeated refusals
++//
++// A refusal is traced once per account, operation and reason in a time window
++// (Config.DenialWindow, one hour by default); the repeats only raise a counter.
++// The first refusal comes back in the journal with repeat_count and
++// last_repeat_at, so the 1 + repeat_count refusals of the window can be
++// verified. Authorized reads keep one event each. The answer to a refusal is the
++// same 403 whether the refusal is the first or a counted one, and whether the
++// journal can be written or not. Config.Metrics counts the refusals written, the
++// refusals counted and the writes that failed, apart from each other.
++//
+ // # Pagination
+ //
+ // next_cursor is &quot;v1.&quot; + the store cursor + &quot;.&quot; + an HMAC-SHA256 over a domain
+@@ -71,10 +82,11 @@
+ //
+ // # Database role
+ //
+-// The handler needs SELECT on external_references, tenants and memberships and
+-// SELECT and INSERT on audit_events. Sync also requires migration 0011 and
+-// SELECT on effective_memberships. Tests verify the restricted role cannot
+-// modify existing events or purge them. Apply 0001, 0002 and 0027 first.
++// The handler needs SELECT on external_references, tenants and memberships,
++// SELECT and INSERT on audit_events and SELECT, INSERT and UPDATE on
++// audit_denial_windows. Sync also requires migration 0011 and SELECT on
++// effective_memberships. Tests verify the restricted role cannot modify
++// existing events or purge them. Apply 0001, 0002, 0027 and 0046 first.
+ //
+ // # Tests
+ //
+@@ -88,9 +100,10 @@
+ // # Limits
+ //
+ //   - Tenant and role share one SQL snapshot. Changes after authorization apply on the next request.
+-//   - A refusal on an unknown tenant id is written in a journal nobody can read;
+-//     there is no rate limit, so an authenticated account can fill the journal
+-//     with refusals (see the audit package). A limit belongs in front of the route.
++//   - A refusal on an unknown tenant id is written in a journal nobody can read.
++//     The refusals of one account for one tenant are bounded (one event and a
++//     count per window), but an account that varies the tenant id still gets a
++//     first event for each. A rate limit belongs in front of the route.
+ //   - The route does not depend on kagent, like Reader.
+ //   - A single signing key, no rotation: changing it invalidates cursors in flight.
+ //   - Only GET is served (no HEAD).</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/httpaudit/handler.go#L76">gateway/internal/audit/httpaudit/handler.go:76</a><details><summary>Source changes · +29 −5</summary><pre>diff --git a/gateway/internal/audit/httpaudit/handler.go b/gateway/internal/audit/httpaudit/handler.go
+index c0b9dd4..fe1410b 100644
+--- a/gateway/internal/audit/httpaudit/handler.go
++++ b/gateway/internal/audit/httpaudit/handler.go
+@@ -28,9 +28,11 @@ import (
+ // real PostgreSQL schema. Every field except Clock and Logger is required.
+ type Config struct {
+ &#9;// DB is the gateway pool, with migrations 0001 (identity and tenancy), 0002
+-&#9;// (groups, archived_at) and 0027 (audit) applied. Its role needs SELECT on
+-&#9;// external_references, tenants and memberships, and SELECT and INSERT on
+-&#9;// audit_events: nothing else, and in particular no UPDATE, DELETE or
++&#9;// (groups, archived_at), 0027 (audit) and 0046 (audit denial aggregation)
++&#9;// applied. Its role needs SELECT on external_references, tenants and
++&#9;// memberships, SELECT and INSERT on audit_events, and SELECT, INSERT and
++&#9;// UPDATE on audit_denial_windows: nothing else, and in particular no
++&#9;// UPDATE or DELETE on audit_events, no DELETE on the counters and no
+ &#9;// EXECUTE on audit_purge_before.
+ &#9;DB *sql.DB
+ &#9;// Sessions is the server-side session layer (the session Manager, as an
+@@ -56,6 +58,13 @@ type Config struct {
+ &#9;// Logger receives one line per request and the causes of failures. It never
+ &#9;// receives a cursor, an identity or an event. Optional.
+ &#9;Logger *slog.Logger
++&#9;// Metrics counts the refusals written, the refusals folded into a counter
++&#9;// and the journal writes that failed, apart from each other. Optional.
++&#9;Metrics audit.Metrics
++&#9;// DenialWindow is the window in which repeated refusals of one account for
++&#9;// one operation and reason in one tenant are written once and counted
++&#9;// (pgstore.DenialAppender). Default one hour.
++&#9;DenialWindow time.Duration
+ }
+
+ // Pattern is the net/http ServeMux pattern (method-less, Go 1.22 wildcard
+@@ -102,7 +111,13 @@ func NewPostgres(cfg Config) (http.Handler, error) {
+ &#9;if err != nil {
+ &#9;&#9;return nil, err
+ &#9;}
+-&#9;logger, err := audit.NewLogger(store, audit.LoggerOptions{Clock: clock, OnError: report})
++&#9;// Allowed reads are written one by one. A refusal is written once per
++&#9;// window and account and counted after that (migration 0046).
++&#9;denials, err := pgstore.NewDenialAppender(cfg.DB, pgstore.DenialOptions{Window: cfg.DenialWindow, Metrics: cfg.Metrics})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;logger, err := audit.NewLogger(denials, audit.LoggerOptions{Clock: clock, OnError: report, Metrics: cfg.Metrics})
+ &#9;if err != nil {
+ &#9;&#9;return nil, err
+ &#9;}
+@@ -365,15 +380,24 @@ type eventBody struct {
+ &#9;Resource      resourceBody `json:&quot;resource&quot;`
+ &#9;PreviousRole  string       `json:&quot;previous_role,omitempty&quot;`
+ &#9;NewRole       string       `json:&quot;new_role,omitempty&quot;`
++&#9;// RepeatCount and LastRepeatAt appear on the first refusal of a window
++&#9;// that was repeated: the number of identical refusals counted after it and
++&#9;// the time of the latest one. The refusals of the window are 1 + RepeatCount.
++&#9;RepeatCount  int64  `json:&quot;repeat_count,omitempty&quot;`
++&#9;LastRepeatAt string `json:&quot;last_repeat_at,omitempty&quot;`
+ }
+
+ func bodyOf(e audit.Event) eventBody {
+-&#9;return eventBody{
++&#9;b := eventBody{
+ &#9;&#9;ID: e.ID, Time: e.Time.UTC().Format(time.RFC3339Nano), CorrelationID: e.Correlation.String(),
+ &#9;&#9;ActorID: e.Actor.String(), Operation: string(e.Operation), Outcome: string(e.Outcome), Reason: string(e.Reason),
+ &#9;&#9;Resource:     resourceBody{Type: string(e.Resource.Type), ID: e.Resource.ID},
+ &#9;&#9;PreviousRole: string(e.PreviousRole), NewRole: string(e.NewRole),
+ &#9;}
++&#9;if e.Repeats &gt; 0 {
++&#9;&#9;b.RepeatCount, b.LastRepeatAt = e.Repeats, e.LastRepeat.UTC().Format(time.RFC3339Nano)
++&#9;}
++&#9;return b
+ }
+
+ var problemTitles = map[string]string{</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/httpaudit/handler_test.go#L20">gateway/internal/audit/httpaudit/handler_test.go:20</a><details><summary>Source changes · +11 −5</summary><pre>diff --git a/gateway/internal/audit/httpaudit/handler_test.go b/gateway/internal/audit/httpaudit/handler_test.go
+index 024a839..2591ad8 100644
+--- a/gateway/internal/audit/httpaudit/handler_test.go
++++ b/gateway/internal/audit/httpaudit/handler_test.go
+@@ -494,7 +494,7 @@ func TestQueryParametersAreStrict(t *testing.T) {
+ &#9;&#9;&quot;actor=&quot; + strings.ToUpper(bob), &quot;actor=not-a-uuid&quot;, &quot;operation=drop&quot;, &quot;operation=&quot;, &quot;outcome=maybe&quot;, &quot;outcome=ALLOW&quot;,
+ &#9;&#9;&quot;%zz=1&quot;, &quot;a=1;b=2&quot;, &quot;operation=audit.read&amp;operation=audit.read&quot;,
+ &#9;}
+-&#9;total := e.total()
++&#9;total := e.refusals(&quot;&quot;)
+ &#9;for _, q := range bad {
+ &#9;&#9;r := e.get(path(tenantA, q), bob)
+ &#9;&#9;if r.status != 400 || e.problem(r).Code != &quot;invalid_query&quot; {
+@@ -505,8 +505,9 @@ func TestQueryParametersAreStrict(t *testing.T) {
+ &#9;&#9;&#9;t.Errorf(&quot;%q as a member: %d&quot;, q, r.status)
+ &#9;&#9;}
+ &#9;}
+-&#9;if got, want := e.total(), total+len(bad); got != want { // only the refusals are traced
+-&#9;&#9;t.Errorf(&quot;events = %d, want %d: a refused read must be traced and an invalid query must not be&quot;, got, want)
++&#9;// Only the refusals are traced, written or counted: one per request.
++&#9;if got, want := e.refusals(&quot;&quot;), total+len(bad); got != want {
++&#9;&#9;t.Errorf(&quot;refusals = %d, want %d: a refused read must be traced and an invalid query must not be&quot;, got, want)
+ &#9;}
+ &#9;for _, q := range []string{&quot;limit=1&quot;, &quot;limit=500&quot;, &quot;since=2026-05-30T12:00:00%2B02:00&quot;, &quot;until=2026-07-01T00:00:00.123456Z&quot;, &quot;operation=audit.read&quot;, &quot;outcome=deny&quot;, &quot;actor=&quot; + alice} {
+ &#9;&#9;if r := e.get(path(tenantA, q), bob); r.status != 200 {
+@@ -677,6 +678,8 @@ func TestConcurrentReadsAndRefusals(t *testing.T) {
+ &#9;&#9;&#9;t.Fatalf(&quot;request %d: %d, want %d&quot;, i, s, want)
+ &#9;&#9;}
+ &#9;}
++&#9;// Every authorized read keeps its own trace. The refusals of the one
++&#9;// account are one event and a count, whatever the interleaving.
+ &#9;allow, deny := 0, 0
+ &#9;for _, s := range e.journal(tenantA) {
+ &#9;&#9;if s.Op == &quot;audit.read&quot; &amp;&amp; s.Outcome == &quot;allow&quot; {
+@@ -686,8 +689,11 @@ func TestConcurrentReadsAndRefusals(t *testing.T) {
+ &#9;&#9;&#9;deny++
+ &#9;&#9;}
+ &#9;}
+-&#9;if allow != n || deny != n {
+-&#9;&#9;t.Fatalf(&quot;traces: %d allowed, %d refused, want %d each&quot;, allow, deny, n)
++&#9;if allow != n || deny != 1 {
++&#9;&#9;t.Fatalf(&quot;traces: %d allowed, %d refusal events, want %d and 1&quot;, allow, deny, n)
++&#9;}
++&#9;if got := e.refusals(tenantA); got != n {
++&#9;&#9;t.Fatalf(&quot;refusals written or counted = %d, want %d&quot;, got, n)
+ &#9;}
+ }</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/httpaudit/harness_test.go#L52">gateway/internal/audit/httpaudit/harness_test.go:52</a><details><summary>Source changes · +30 −3</summary><pre>diff --git a/gateway/internal/audit/httpaudit/harness_test.go b/gateway/internal/audit/httpaudit/harness_test.go
+index 8bcbbd5..d2bed35 100644
+--- a/gateway/internal/audit/httpaudit/harness_test.go
++++ b/gateway/internal/audit/httpaudit/harness_test.go
+@@ -190,6 +190,12 @@ func (c *fakeClock) Now() time.Time {
+ &#9;return c.t
+ }
+
++func (c *fakeClock) advance(d time.Duration) {
++&#9;c.mu.Lock()
++&#9;c.t = c.t.Add(d)
++&#9;c.mu.Unlock()
++}
++
+ // sessions is the stand-in for the session layer. The session is named by a
+ // header the test sets; the handler under test never reads it.
+ type sessions struct {
+@@ -217,6 +223,7 @@ type options struct {
+ &#9;policy    provision.Policy
+ &#9;retention int // days
+ &#9;key       []byte
++&#9;window    time.Duration // denial window, default one hour
+ }
+
+ type env struct {
+@@ -227,6 +234,7 @@ type env struct {
+ &#9;h        http.Handler
+ &#9;clock    *fakeClock
+ &#9;sessions *sessions
++&#9;metrics  *audit.Counters
+ &#9;seq      atomic.Int64
+ }
+
+@@ -264,20 +272,21 @@ func newEnv(t *testing.T, mods ...func(*options)) *env {
+ &#9;&#9;t.Fatal(err)
+ &#9;}
+ &#9;admin.SetMaxOpenConns(4)
+-&#9;for _, m := range []string{&quot;0001_identity_tenancy.up.sql&quot;, &quot;0002_groups.up.sql&quot;, &quot;0027_audit.up.sql&quot;} {
++&#9;for _, m := range []string{&quot;0001_identity_tenancy.up.sql&quot;, &quot;0002_groups.up.sql&quot;, &quot;0027_audit.up.sql&quot;, &quot;0046_audit_denial_aggregation.up.sql&quot;} {
+ &#9;&#9;mustExec(t, admin, readMigration(t, m))
+ &#9;}
+ &#9;// The least privilege the route needs, and nothing else.
+ &#9;mustExec(t, admin, `GRANT USAGE ON SCHEMA public TO `+role+`;
+ &#9;&#9;GRANT SELECT ON external_references, tenants, memberships TO `+role+`;
+-&#9;&#9;GRANT SELECT, INSERT ON audit_events TO `+role)
++&#9;&#9;GRANT SELECT, INSERT ON audit_events TO `+role+`;
++&#9;&#9;GRANT SELECT, INSERT, UPDATE ON audit_denial_windows TO `+role)
+ &#9;app, err := sql.Open(&quot;pgx&quot;, dsn(role, rolePass, name))
+ &#9;if err != nil {
+ &#9;&#9;t.Fatal(err)
+ &#9;}
+ &#9;app.SetMaxOpenConns(8)
+
+-&#9;e := &amp;env{t: t, admin: admin, app: app, dbRole: role, clock: &amp;fakeClock{t: t0}, sessions: &amp;sessions{}}
++&#9;e := &amp;env{t: t, admin: admin, app: app, dbRole: role, clock: &amp;fakeClock{t: t0}, sessions: &amp;sessions{}, metrics: &amp;audit.Counters{}}
+ &#9;t.Cleanup(func() {
+ &#9;&#9;app.Close()
+ &#9;&#9;admin.Close()
+@@ -295,6 +304,7 @@ func newEnv(t *testing.T, mods ...func(*options)) *env {
+ &#9;}
+ &#9;e.h, err = httpaudit.NewPostgres(httpaudit.Config{
+ &#9;&#9;DB: app, Sessions: e.sessions, Policy: o.policy, Retention: ret, CursorKey: o.key, Clock: e.clock.Now,
++&#9;&#9;Metrics: e.metrics, DenialWindow: o.window,
+ &#9;})
+ &#9;if err != nil {
+ &#9;&#9;t.Fatal(err)
+@@ -441,6 +451,8 @@ type eventJSON struct {
+ &#9;} `json:&quot;resource&quot;`
+ &#9;PreviousRole string `json:&quot;previous_role&quot;`
+ &#9;NewRole      string `json:&quot;new_role&quot;`
++&#9;RepeatCount  int64  `json:&quot;repeat_count&quot;`
++&#9;LastRepeatAt string `json:&quot;last_repeat_at&quot;`
+ }
+
+ type listJSON struct {
+@@ -517,6 +529,21 @@ func (e *env) journal(tenantID string) []stored {
+ &#9;return out
+ }
+
++// refusals counts the refusals of the journal of tenantID, written or counted:
++// the denied events plus the repeats folded into their counters. &quot;&quot; means every
++// tenant.
++func (e *env) refusals(tenantID string) int {
++&#9;e.t.Helper()
++&#9;var n int
++&#9;if err := e.admin.QueryRow(`SELECT
++&#9;&#9;(SELECT count(*) FROM audit_events WHERE outcome = &#x27;deny&#x27; AND ($1 = &#x27;&#x27; OR tenant_id::text = $1))
++&#9;&#9;+ (SELECT coalesce(sum(occurrences - 1), 0) FROM audit_denial_windows WHERE $1 = &#x27;&#x27; OR tenant_id::text = $1)`,
++&#9;&#9;tenantID).Scan(&amp;n); err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;return n
++}
++
+ func (e *env) total() int {
+ &#9;var n int
+ &#9;if err := e.admin.QueryRow(`SELECT count(*) FROM audit_events`).Scan(&amp;n); err != nil {</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/logger.go#L32">gateway/internal/audit/logger.go:32</a><details><summary>Source changes · +17 −3</summary><pre>diff --git a/gateway/internal/audit/logger.go b/gateway/internal/audit/logger.go
+index 9d43311..4565afa 100644
+--- a/gateway/internal/audit/logger.go
++++ b/gateway/internal/audit/logger.go
+@@ -17,6 +17,9 @@ type LoggerOptions struct {
+ &#9;// OnError receives the cause of a store failure, which Record does not
+ &#9;// return to its caller because a driver error may quote data.
+ &#9;OnError func(error)
++&#9;// Metrics counts the entries whose write failed (WriteFailed). Optional.
++&#9;// A store that folds repeated refusals reports those itself.
++&#9;Metrics Metrics
+ }
+
+ // Logger turns entries into events and appends them.
+@@ -53,16 +56,27 @@ func (l *Logger) Record(ctx context.Context, e Entry) (Event, error) {
+ &#9;}
+ &#9;id, err := l.opt.NewID()
+ &#9;if err != nil {
+-&#9;&#9;return Event{}, l.fail(err)
++&#9;&#9;return Event{}, l.fail(n.Outcome, err)
+ &#9;}
+ &#9;ev := Event{ID: id, Time: l.opt.Clock().UTC().Truncate(time.Microsecond), Entry: n}
+ &#9;if err := l.store.Append(ctx, ev); err != nil {
+-&#9;&#9;return Event{}, l.fail(err)
++&#9;&#9;if errors.Is(err, ErrInvalidEntry) {
++&#9;&#9;&#9;// The entry did not fit its type: the store is not at fault.
++&#9;&#9;&#9;return Event{}, l.report(err)
++&#9;&#9;}
++&#9;&#9;return Event{}, l.fail(n.Outcome, err)
+ &#9;}
+ &#9;return ev, nil
+ }
+
+-func (l *Logger) fail(cause error) error {
++func (l *Logger) fail(o Outcome, cause error) error {
++&#9;if l.opt.Metrics != nil {
++&#9;&#9;l.opt.Metrics.WriteFailed(o)
++&#9;}
++&#9;return l.report(cause)
++}
++
++func (l *Logger) report(cause error) error {
+ &#9;if l.opt.OnError != nil {
+ &#9;&#9;l.opt.OnError(cause)
+ &#9;}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/logger_test.go#L16">gateway/internal/audit/logger_test.go:16</a><details><summary>Source changes · +42 −0</summary><pre>diff --git a/gateway/internal/audit/logger_test.go b/gateway/internal/audit/logger_test.go
+index 101ab12..82a29c1 100644
+--- a/gateway/internal/audit/logger_test.go
++++ b/gateway/internal/audit/logger_test.go
+@@ -203,3 +203,45 @@ func TestEntryFromDecisionAttributesACrossTenantRefusalToTheOwningTenant(t *test
+ &#9;&#9;t.Fatalf(&quot;recorded under %v, want the authoritative resource tenant %v&quot;, e.Tenant, f.tB)
+ &#9;}
+ }
++
++func TestLoggerCountsFailedWritesByOutcomeAndNothingElse(t *testing.T) {
++&#9;m := &amp;audit.Counters{}
++&#9;f := newFx(t)
++&#9;boom := errors.New(&quot;disk on fire&quot;)
++&#9;failing, err := audit.NewLogger(failingAppender{boom}, audit.LoggerOptions{Metrics: m})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;e := f.entry(f.tA)
++&#9;if _, err := failing.Record(context.Background(), e); !errors.Is(err, audit.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;}
++&#9;e.Outcome, e.Reason = audit.OutcomeAllow, access.ReasonAllowed
++&#9;if _, err := failing.Record(context.Background(), e); !errors.Is(err, audit.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;}
++&#9;e.Reason = &quot;Bearer abc.def&quot; // does not fit its type: not a store failure
++&#9;if _, err := failing.Record(context.Background(), e); !errors.Is(err, audit.ErrInvalidEntry) {
++&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;}
++&#9;// A store that rejects an entry for its shape is not an outage either.
++&#9;shape, err := audit.NewLogger(failingAppender{audit.ErrInvalidEntry}, audit.LoggerOptions{Metrics: m})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := shape.Record(context.Background(), f.entry(f.tA)); !errors.Is(err, audit.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;}
++&#9;want := audit.CounterSnapshot{WriteFailuresDeny: 1, WriteFailuresAllow: 1}
++&#9;if got := m.Snapshot(); got != want {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v, want %+v&quot;, got, want)
++&#9;}
++
++&#9;// A write that succeeds counts nothing: the store reports its own refusals.
++&#9;if _, err := f.logger.Record(context.Background(), f.entry(f.tA)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if got := m.Snapshot(); got != want {
++&#9;&#9;t.Fatalf(&quot;metrics moved on a success: %+v&quot;, got)
++&#9;}
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/metrics.go#L33">gateway/internal/audit/metrics.go:33</a><details><summary>Source changes · +68 −0</summary><pre>diff --git a/gateway/internal/audit/metrics.go b/gateway/internal/audit/metrics.go
+new file mode 100644
+index 0000000..e2bf0e5
+--- /dev/null
++++ b/gateway/internal/audit/metrics.go
+@@ -0,0 +1,68 @@
++package audit
++
++import &quot;sync/atomic&quot;
++
++// Metrics counts what happens to the entries the journal is given, so that a
++// refusal that was folded into a counter and a write that failed are never
++// mixed up: the first is the journal working as designed under a burst, the
++// second is the journal not working.
++//
++// An implementation must be safe for concurrent use, cheap and free of
++// labels: a metric never carries an account, a tenant or any entry field.
++type Metrics interface {
++&#9;// DenialRecorded reports the first refusal of a window, written as an
++&#9;// event.
++&#9;DenialRecorded()
++&#9;// DenialAggregated reports a repeated refusal folded into the counter of
++&#9;// the first one. Nothing else was written for it.
++&#9;DenialAggregated()
++&#9;// WriteFailed reports an entry the store could not take (the store was
++&#9;// unavailable). o is the outcome of the entry, allow or deny. An entry
++&#9;// refused for its own shape (ErrInvalidEntry) is not a failed write.
++&#9;WriteFailed(o Outcome)
++}
++
++// Counters is an in-process Metrics. The zero value is ready.
++type Counters struct {
++&#9;recorded, aggregated, failedAllow, failedDeny atomic.Uint64
++}
++
++var _ Metrics = (*Counters)(nil)
++
++// DenialRecorded implements Metrics.
++func (c *Counters) DenialRecorded() { c.recorded.Add(1) }
++
++// DenialAggregated implements Metrics.
++func (c *Counters) DenialAggregated() { c.aggregated.Add(1) }
++
++// WriteFailed implements Metrics.
++func (c *Counters) WriteFailed(o Outcome) {
++&#9;if o == OutcomeDeny {
++&#9;&#9;c.failedDeny.Add(1)
++&#9;&#9;return
++&#9;}
++&#9;c.failedAllow.Add(1)
++}
++
++// CounterSnapshot is a reading of Counters. The fields are independent
++// counters: a reading taken during a burst is not a transaction.
++type CounterSnapshot struct {
++&#9;// DenialsRecorded counts the refusals written as events (the first of each
++&#9;// window).
++&#9;DenialsRecorded uint64
++&#9;// DenialsAggregated counts the refusals folded into a counter.
++&#9;DenialsAggregated uint64
++&#9;// WriteFailuresAllow and WriteFailuresDeny count the entries the store
++&#9;// could not take, by outcome.
++&#9;WriteFailuresAllow, WriteFailuresDeny uint64
++}
++
++// Snapshot returns the current values.
++func (c *Counters) Snapshot() CounterSnapshot {
++&#9;return CounterSnapshot{
++&#9;&#9;DenialsRecorded:    c.recorded.Load(),
++&#9;&#9;DenialsAggregated:  c.aggregated.Load(),
++&#9;&#9;WriteFailuresAllow: c.failedAllow.Load(),
++&#9;&#9;WriteFailuresDeny:  c.failedDeny.Load(),
++&#9;}
++}</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/denial.go#L71">gateway/internal/audit/pgstore/denial.go:71</a><details><summary>Source changes · +162 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/denial.go b/gateway/internal/audit/pgstore/denial.go
+new file mode 100644
+index 0000000..9a047aa
+--- /dev/null
++++ b/gateway/internal/audit/pgstore/denial.go
+@@ -0,0 +1,162 @@
++package pgstore
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++)
++
++// RowExecer is what DenialAppender needs: *sql.DB, *sql.Tx and *sql.Conn all
++// provide it.
++type RowExecer interface {
++&#9;Execer
++&#9;QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
++}
++
++// Bounds of the aggregation window.
++const (
++&#9;// DefaultDenialWindow is the window of a DenialAppender with no Window.
++&#9;DefaultDenialWindow = time.Hour
++&#9;// MinDenialWindow and MaxDenialWindow bound DenialOptions.Window.
++&#9;MinDenialWindow = time.Minute
++&#9;MaxDenialWindow = 24 * time.Hour
++)
++
++// DenialOptions tunes a DenialAppender. The zero value is production ready.
++type DenialOptions struct {
++&#9;// Window is the length of the fixed time windows, aligned on the Unix epoch
++&#9;// so that every replica cuts them at the same instants. In one window a
++&#9;// tenant, an account, an operation and a reason write at most one event,
++&#9;// however many refusals there are. Default DefaultDenialWindow.
++&#9;Window time.Duration
++&#9;// Metrics receives DenialRecorded and DenialAggregated. Failed writes are
++&#9;// the Logger&#x27;s to count. Optional.
++&#9;Metrics audit.Metrics
++}
++
++// DenialAppender is an audit.Appender that bounds the volume of refusals.
++//
++// An allowed event is written exactly as Appender does, one row, in the
++// caller&#x27;s transaction when x is a *sql.Tx. A refusal is written once per
++// (tenant, account, operation, reason, window): the first one is a normal,
++// immutable audit_events row, and each repeat of the window only raises the
++// counter of audit_denial_windows (migration 0046) that points at it. The
++// decision is made by one SQL statement on the primary key of the counter, so
++// concurrent refusals, from one process or from several replicas, produce one
++// event and an exact count: there is no read followed by a write.
++//
++// The key holds the tenant AND the account: the refusals of an account neither
++// hide nor consume those of another account, or of the same account in another
++// tenant. What the key leaves out (the target of the operation, the roles, the
++// correlation id) is kept on the first event only. The counter stores no
++// field of an entry other than the key and the id of the first event.
++//
++// Append returns nil for a counted refusal: it is accounted for, durably. A
++// failure (storage unavailable, counter table missing or not writable) is an
++// error like any other, so the Logger fails closed and counts it as a failed
++// write, which is not the same thing as a counted refusal.
++type DenialAppender struct {
++&#9;x      RowExecer
++&#9;window time.Duration
++&#9;m      audit.Metrics
++}
++
++var _ audit.Appender = (*DenialAppender)(nil)
++
++// NewDenialAppender returns a DenialAppender writing through x.
++func NewDenialAppender(x RowExecer, o DenialOptions) (*DenialAppender, error) {
++&#9;if x == nil {
++&#9;&#9;return nil, errors.New(&quot;pgstore: nil executor&quot;)
++&#9;}
++&#9;if o.Window == 0 {
++&#9;&#9;o.Window = DefaultDenialWindow
++&#9;}
++&#9;if o.Window &lt; MinDenialWindow || o.Window &gt; MaxDenialWindow {
++&#9;&#9;return nil, fmt.Errorf(&quot;pgstore: the denial window must be between %s and %s&quot;, MinDenialWindow, MaxDenialWindow)
++&#9;}
++&#9;return &amp;DenialAppender{x: x, window: o.Window, m: o.Metrics}, nil
++}
++
++// Window returns the length of the aggregation window.
++func (a *DenialAppender) Window() time.Duration { return a.window }
++
++// denialStatement is the whole decision, in one statement. The counter row is
++// inserted or incremented first (its primary key serializes concurrent callers
++// on the same key); the event is inserted only for the call that created the
++// counter, in the same statement, so a counter never exists without its first
++// event. $1 to $12 are the columns of insertEvent and $13 the window start.
++//
++// The first INSERT is guarded against an event id that is already stored: such
++// a call changes nothing and reports a duplicate, as Appender does.
++// A concurrent event ID collision must abort the entire statement so that
++// the newly created window cannot point at a different writer&#x27;s event.
++const denialStatement = `
++WITH bump AS (
++    INSERT INTO audit_denial_windows AS w
++        (tenant_id, actor_id, operation, reason, window_start, first_event_id, first_seen_at, last_seen_at, occurrences)
++    SELECT $3::uuid, $4::uuid, $6, $8, $13::timestamptz, $1::uuid, $2::timestamptz, $2::timestamptz, 1
++    WHERE NOT EXISTS (SELECT 1 FROM audit_events WHERE id = $1::uuid)
++    ON CONFLICT (tenant_id, actor_id, operation, reason, window_start) DO UPDATE
++        SET occurrences = w.occurrences + 1,
++            last_seen_at = GREATEST(w.last_seen_at, EXCLUDED.last_seen_at)
++    RETURNING w.occurrences
++), ev AS (
++    INSERT INTO audit_events
++        (id, occurred_at, tenant_id, actor_id, correlation_id, operation, outcome, reason,
++         resource_type, resource_id, previous_role, new_role)
++    SELECT $1::uuid, $2::timestamptz, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10::uuid, $11, $12
++    FROM bump WHERE bump.occurrences = 1
++)
++SELECT occurrences FROM bump`
++
++// Append implements audit.Appender.
++func (a *DenialAppender) Append(ctx context.Context, e audit.Event) error {
++&#9;if e.Outcome != audit.OutcomeDeny {
++&#9;&#9;return appendEvent(ctx, a.x, e)
++&#9;}
++&#9;if err := check(e); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;at := e.Time.UTC().Truncate(time.Microsecond)
++&#9;var occurrences int64
++&#9;err := a.x.QueryRowContext(ctx, denialStatement,
++&#9;&#9;e.ID, at, e.Tenant.String(), e.Actor.String(), e.Correlation.String(),
++&#9;&#9;string(e.Operation), string(e.Outcome), string(e.Reason), string(e.Resource.Type),
++&#9;&#9;nullable(e.Resource.ID), nullable(e.PreviousRole), nullable(e.NewRole),
++&#9;&#9;windowStart(at, a.window)).Scan(&amp;occurrences)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows), err != nil &amp;&amp; sqlState(err) == sqlUniqueViolation:
++&#9;&#9;return audit.ErrDuplicate
++&#9;case err != nil &amp;&amp; rejectedByTheSchema(err):
++&#9;&#9;// The driver text may quote the row: say only what happened.
++&#9;&#9;return invalidEntry(&quot;refused by the schema&quot;)
++&#9;case err != nil:
++&#9;&#9;return fmt.Errorf(&quot;pgstore: append denial: %w&quot;, err)
++&#9;case occurrences == 1:
++&#9;&#9;if a.m != nil {
++&#9;&#9;&#9;a.m.DenialRecorded()
++&#9;&#9;}
++&#9;default:
++&#9;&#9;if a.m != nil {
++&#9;&#9;&#9;a.m.DenialAggregated()
++&#9;&#9;}
++&#9;}
++&#9;return nil
++}
++
++// windowStart is the start of the window of length w that holds t, counted
++// from the Unix epoch. Microseconds keep every date the journal accepts
++// (years 1 to 9999) in range.
++func windowStart(t time.Time, w time.Duration) time.Time {
++&#9;us := t.UnixMicro()
++&#9;step := w.Microseconds()
++&#9;start := us - us%step
++&#9;if us%step &lt; 0 {
++&#9;&#9;start -= step
++&#9;}
++&#9;return time.UnixMicro(start).UTC()
++}</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/denial_migration_test.go#L17">gateway/internal/audit/pgstore/denial_migration_test.go:17</a><details><summary>Source changes · +217 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/denial_migration_test.go b/gateway/internal/audit/pgstore/denial_migration_test.go
+new file mode 100644
+index 0000000..257237e
+--- /dev/null
++++ b/gateway/internal/audit/pgstore/denial_migration_test.go
+@@ -0,0 +1,217 @@
++package pgstore_test
++
++import (
++&#9;&quot;database/sql&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/pgstore&quot;
++)
++
++const (
++&#9;denialUp   = &quot;0046_audit_denial_aggregation.up.sql&quot;
++&#9;denialDown = &quot;0046_audit_denial_aggregation.down.sql&quot;
++)
++
++func TestDenialMigrationIsReversibleAndIdempotentToRollBack(t *testing.T) {
++&#9;db := emptyDB(t, 4)
++&#9;mustExec(t, db, readMigration(t, &quot;0027_audit.up.sql&quot;))
++&#9;journal := catalog(t, db)
++
++&#9;mustExec(t, db, readMigration(t, denialUp))
++&#9;with := catalog(t, db)
++&#9;if reflect.DeepEqual(journal, with) {
++&#9;&#9;t.Fatal(&quot;the migration created nothing&quot;)
++&#9;}
++
++&#9;// With rows: the events must outlive the rollback of the counters.
++&#9;app, err := pgstore.NewDenialAppender(db, pgstore.DenialOptions{})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;for i := 0; i &lt; 3; i++ {
++&#9;&#9;if err := app.Append(ctx, event(t, tenantAID, aliceID, time.Now().Add(time.Duration(i)*time.Second))); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;mustExec(t, db, readMigration(t, denialDown))
++&#9;if got := catalog(t, db); !reflect.DeepEqual(journal, got) {
++&#9;&#9;t.Fatalf(&quot;the rollback left a trace.\nbefore: %v\nafter:  %v&quot;, journal, got)
++&#9;}
++&#9;if n := count(t, db, &quot;audit_events&quot;); n != 1 {
++&#9;&#9;t.Fatalf(&quot;the rollback touched the journal: %d events&quot;, n)
++&#9;}
++&#9;mustExec(t, db, readMigration(t, denialDown)) // nothing left: no error
++
++&#9;mustExec(t, db, readMigration(t, denialUp))
++&#9;if got := catalog(t, db); !reflect.DeepEqual(with, got) {
++&#9;&#9;t.Fatalf(&quot;the reapplied schema differs.\nfirst: %v\nagain: %v&quot;, with, got)
++&#9;}
++&#9;// The purge still works with and without the counters.
++&#9;mustExec(t, db, readMigration(t, denialDown))
++&#9;mustExec(t, db, `SELECT audit_purge_before(now() + interval &#x27;1 day&#x27;)`)
++&#9;if n := count(t, db, &quot;audit_events&quot;); n != 0 {
++&#9;&#9;t.Fatalf(&quot;the purge left %d events after the counters were removed&quot;, n)
++&#9;}
++}
++
++func TestDenialMigrationRequiresTheJournalAndIsAtomic(t *testing.T) {
++&#9;db := emptyDB(t, 2)
++&#9;before := catalog(t, db)
++&#9;if _, err := db.Exec(readMigration(t, denialUp)); err == nil {
++&#9;&#9;t.Fatal(&quot;the migration applied without 0027&quot;)
++&#9;}
++&#9;if got := catalog(t, db); !reflect.DeepEqual(before, got) {
++&#9;&#9;t.Fatalf(&quot;a refused migration left objects: %v&quot;, got)
++&#9;}
++
++&#9;// A name clash half way leaves nothing behind either.
++&#9;mustExec(t, db, readMigration(t, &quot;0027_audit.up.sql&quot;))
++&#9;mustExec(t, db, `CREATE FUNCTION audit_denial_windows_purge() RETURNS trigger LANGUAGE plpgsql AS &#x27;BEGIN RETURN NULL; END&#x27;`)
++&#9;before = catalog(t, db)
++&#9;if _, err := db.Exec(readMigration(t, denialUp)); err == nil {
++&#9;&#9;t.Fatal(&quot;the migration applied over a clashing object&quot;)
++&#9;}
++&#9;if got := catalog(t, db); !reflect.DeepEqual(before, got) {
++&#9;&#9;t.Fatalf(&quot;a failed migration left objects.\nbefore: %v\nafter:  %v&quot;, before, got)
++&#9;}
++}
++
++func TestRollingBackTheJournalFirstLeavesNothingToRollBack(t *testing.T) {
++&#9;db := emptyDB(t, 2)
++&#9;mustExec(t, db, readMigration(t, &quot;0027_audit.up.sql&quot;))
++&#9;mustExec(t, db, readMigration(t, denialUp))
++&#9;mustExec(t, db, readMigration(t, &quot;0027_audit.down.sql&quot;))
++&#9;mustExec(t, db, readMigration(t, denialDown))
++&#9;if got := catalog(t, db); len(got) != 0 {
++&#9;&#9;t.Fatalf(&quot;objects left: %v&quot;, got)
++&#9;}
++}
++
++// 0046 does not rewrite audit_purge_before and does not depend on its text, so
++// the floor of 0028 and the purge of the counters both hold in either order.
++func TestDenialMigrationComposesWithThePurgeFloorInAnyOrder(t *testing.T) {
++&#9;orders := map[string][]string{
++&#9;&#9;&quot;0027, 0028, 0046&quot;: {&quot;floor&quot;, &quot;denial&quot;},
++&#9;&#9;&quot;0027, 0046, 0028&quot;: {&quot;denial&quot;, &quot;floor&quot;},
++&#9;}
++&#9;for name, steps := range orders {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;db := emptyDB(t, 4)
++&#9;&#9;&#9;mustExec(t, db, readMigration(t, &quot;0027_audit.up.sql&quot;))
++&#9;&#9;&#9;for _, s := range steps {
++&#9;&#9;&#9;&#9;if s == &quot;floor&quot; {
++&#9;&#9;&#9;&#9;&#9;mustExec(t, db, readMigration(t, up28))
++&#9;&#9;&#9;&#9;} else {
++&#9;&#9;&#9;&#9;&#9;mustExec(t, db, readMigration(t, denialUp))
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;&#9;now := time.Now().UTC()
++&#9;&#9;&#9;old := now.Add(-40 * 24 * time.Hour)
++&#9;&#9;&#9;recent := now.Add(-2 * 24 * time.Hour)
++&#9;&#9;&#9;app, err := pgstore.NewDenialAppender(db, pgstore.DenialOptions{Window: time.Hour})
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;// An old window with 3 refusals, a recent one with 3.
++&#9;&#9;&#9;for _, at := range []time.Time{old, old.Add(time.Second), old.Add(2 * time.Second), recent, recent.Add(time.Second), recent.Add(2 * time.Second)} {
++&#9;&#9;&#9;&#9;if err := app.Append(ctx, event(t, tenantAID, aliceID, at)); err != nil {
++&#9;&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if count(t, db, &quot;audit_events&quot;) != 2 || count(t, db, &quot;audit_denial_windows&quot;) != 2 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;setup: %d events, %d counters&quot;, count(t, db, &quot;audit_events&quot;), count(t, db, &quot;audit_denial_windows&quot;))
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;// The floor of 0028 still refuses a cutoff younger than 30 days, and a
++&#9;&#9;&#9;// refused purge removes neither an event nor a counter.
++&#9;&#9;&#9;if _, err := db.Exec(`SELECT audit_purge_before($1)`, now.Add(-24*time.Hour)); err == nil {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;the 30 day floor of the purge is gone&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if count(t, db, &quot;audit_events&quot;) != 2 || count(t, db, &quot;audit_denial_windows&quot;) != 2 {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;a refused purge removed rows&quot;)
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;// An allowed purge removes the old event and its counter, only.
++&#9;&#9;&#9;var n int
++&#9;&#9;&#9;scanArgs(t, db, `SELECT audit_purge_before($1)`, []any{now.Add(-31 * 24 * time.Hour)}, &amp;n)
++&#9;&#9;&#9;if n != 1 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;purged %d events, want 1&quot;, n)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if got := count(t, db, &quot;audit_events&quot;); got != 1 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;events left = %d&quot;, got)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;var occ int
++&#9;&#9;&#9;var last time.Time
++&#9;&#9;&#9;mustScan(t, db, `SELECT occurrences, last_seen_at FROM audit_denial_windows`, &amp;occ, &amp;last)
++&#9;&#9;&#9;if occ != 3 || last.Before(recent) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;the surviving counter is not the recent one: occurrences=%d last=%v&quot;, occ, last)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++// A counter lives and dies with the first event it counts: whatever the cutoff,
++// the purge removes the counters of the events it removes and no other, and
++// leaves none behind.
++func TestCountersAreRemovedWithTheirFirstEventOnly(t *testing.T) {
++&#9;db := openDB(t, 4)
++&#9;now := time.Now().UTC()
++&#9;cutoff := now.Add(-10 * 24 * time.Hour)
++&#9;app, err := pgstore.NewDenialAppender(db, pgstore.DenialOptions{Window: 24 * time.Hour})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;old := cutoff.Add(-5 * 24 * time.Hour)
++&#9;young := cutoff.Add(3 * 24 * time.Hour)
++&#9;for _, c := range []struct {
++&#9;&#9;ten, actor string
++&#9;&#9;at         time.Time
++&#9;}{
++&#9;&#9;{tenantAID, aliceID, old}, {tenantAID, aliceID, old.Add(time.Second)}, // expired, one repeat
++&#9;&#9;{tenantBID, bobID, old},                                               // expired, no repeat
++&#9;&#9;{tenantAID, bobID, young}, {tenantAID, bobID, young.Add(time.Second)}, // kept, one repeat
++&#9;} {
++&#9;&#9;if err := app.Append(ctx, event(t, c.ten, c.actor, c.at)); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if count(t, db, &quot;audit_events&quot;) != 3 || count(t, db, &quot;audit_denial_windows&quot;) != 3 {
++&#9;&#9;t.Fatalf(&quot;setup: %d events, %d counters&quot;, count(t, db, &quot;audit_events&quot;), count(t, db, &quot;audit_denial_windows&quot;))
++&#9;}
++
++&#9;var n int
++&#9;scanArgs(t, db, `SELECT audit_purge_before($1)`, []any{cutoff}, &amp;n)
++&#9;if n != 2 {
++&#9;&#9;t.Fatalf(&quot;purged %d events, want 2&quot;, n)
++&#9;}
++&#9;var orphans, kept, occ int
++&#9;mustScan(t, db, `SELECT count(*) FROM audit_denial_windows w WHERE NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.id = w.first_event_id)`, &amp;orphans)
++&#9;mustScan(t, db, `SELECT count(*), coalesce(max(occurrences), 0) FROM audit_denial_windows`, &amp;kept, &amp;occ)
++&#9;if orphans != 0 || kept != 1 || occ != 2 {
++&#9;&#9;t.Fatalf(&quot;orphan counters=%d, counters left=%d (occurrences %d), want 0 and 1 counter of 2&quot;, orphans, kept, occ)
++&#9;}
++}
++
++func TestAnEmptyPurgeLeavesTheCountersAlone(t *testing.T) {
++&#9;db := openDB(t, 4)
++&#9;app, _ := pgstore.NewDenialAppender(db, pgstore.DenialOptions{})
++&#9;for i := 0; i &lt; 3; i++ {
++&#9;&#9;if err := app.Append(ctx, event(t, tenantAID, aliceID, base.Add(time.Duration(i)*time.Second))); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;var n int
++&#9;scanArgs(t, db, `SELECT audit_purge_before($1)`, []any{base.Add(-time.Hour)}, &amp;n)
++&#9;if n != 0 || count(t, db, &quot;audit_denial_windows&quot;) != 1 || count(t, db, &quot;audit_events&quot;) != 1 {
++&#9;&#9;t.Fatalf(&quot;purged %d, %d counters, %d events&quot;, n, count(t, db, &quot;audit_denial_windows&quot;), count(t, db, &quot;audit_events&quot;))
++&#9;}
++}
++
++func scanArgs(t testing.TB, db *sql.DB, q string, args []any, dst ...any) {
++&#9;t.Helper()
++&#9;if err := db.QueryRow(q, args...).Scan(dst...); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/denial_test.go#L29">gateway/internal/audit/pgstore/denial_test.go:29</a><details><summary>Source changes · +562 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/denial_test.go b/gateway/internal/audit/pgstore/denial_test.go
+new file mode 100644
+index 0000000..dd7d4c0
+--- /dev/null
++++ b/gateway/internal/audit/pgstore/denial_test.go
+@@ -0,0 +1,562 @@
++package pgstore_test
++
++import (
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/pgstore&quot;
++)
++
++// The refusals of the journal are bounded: the first refusal of an account for
++// an operation and a reason in a tenant, in a window, is an event; the others
++// raise a counter (migration 0046).
++
++const win = 10 * time.Minute
++
++type denialEnv struct {
++&#9;db      *sql.DB
++&#9;store   *pgstore.Store
++&#9;metrics *audit.Counters
++&#9;app     *pgstore.DenialAppender
++}
++
++func newDenialEnv(t testing.TB) denialEnv {
++&#9;t.Helper()
++&#9;db := openDB(t, 40)
++&#9;store, err := pgstore.New(db)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;m := &amp;audit.Counters{}
++&#9;app, err := pgstore.NewDenialAppender(db, pgstore.DenialOptions{Window: win, Metrics: m})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return denialEnv{db: db, store: store, metrics: m, app: app}
++}
++
++// deny builds a denied session read of actor in ten at time at.
++func deny(t testing.TB, ten, actor string, at time.Time) audit.Event {
++&#9;t.Helper()
++&#9;return event(t, ten, actor, at)
++}
++
++func (d denialEnv) rows(t testing.TB, table string) int { return count(t, d.db, table) }
++
++func (d denialEnv) page(t testing.TB, ten string, q audit.Query) []audit.Event {
++&#9;t.Helper()
++&#9;q.Tenant = mustTenant(t, ten)
++&#9;if q.Limit == 0 {
++&#9;&#9;q.Limit = 500
++&#9;}
++&#9;p, err := d.store.Query(ctx, q)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return p.Events
++}
++
++func TestABurstOfRefusalsIsOneEventAndAnExactCount(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;// Three &quot;replicas&quot;: separate pools on the same database. Nothing is shared
++&#9;// between them but PostgreSQL.
++&#9;var replicas []*pgstore.DenialAppender
++&#9;for i := 0; i &lt; 3; i++ {
++&#9;&#9;pool, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, pgPassword, dbName(t, d.db)))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;pool.SetMaxOpenConns(10)
++&#9;&#9;t.Cleanup(func() { pool.Close() })
++&#9;&#9;a, err := pgstore.NewDenialAppender(pool, pgstore.DenialOptions{Window: win, Metrics: d.metrics})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;replicas = append(replicas, a)
++&#9;}
++
++&#9;const n = 300
++&#9;start := base.Add(time.Hour + 17*time.Second) // inside one window
++&#9;var wg sync.WaitGroup
++&#9;errs := make(chan error, n)
++&#9;for i := 0; i &lt; n; i++ {
++&#9;&#9;wg.Add(1)
++&#9;&#9;go func() {
++&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;e := deny(t, tenantAID, aliceID, start.Add(time.Duration(i)*time.Millisecond))
++&#9;&#9;&#9;errs &lt;- replicas[i%len(replicas)].Append(ctx, e)
++&#9;&#9;}()
++&#9;}
++&#9;wg.Wait()
++&#9;close(errs)
++&#9;for err := range errs {
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;a refusal was not accounted for: %v&quot;, err)
++&#9;&#9;}
++&#9;}
++
++&#9;if got := d.rows(t, &quot;audit_events&quot;); got != 1 {
++&#9;&#9;t.Fatalf(&quot;a burst of %d identical refusals wrote %d events, want 1&quot;, n, got)
++&#9;}
++&#9;events := d.page(t, tenantAID, audit.Query{})
++&#9;if len(events) != 1 {
++&#9;&#9;t.Fatalf(&quot;events = %d&quot;, len(events))
++&#9;}
++&#9;// The count is verifiable from the journal itself: 1 + repeats.
++&#9;if got := 1 + events[0].Repeats; got != n {
++&#9;&#9;t.Fatalf(&quot;1 + repeats = %d, want %d&quot;, got, n)
++&#9;}
++&#9;if events[0].LastRepeat.Before(events[0].Time) || events[0].LastRepeat.After(start.Add(n*time.Millisecond)) {
++&#9;&#9;t.Fatalf(&quot;last repeat %v outside [%v, %v]&quot;, events[0].LastRepeat, events[0].Time, start.Add(n*time.Millisecond))
++&#9;}
++&#9;snap := d.metrics.Snapshot()
++&#9;if snap.DenialsRecorded != 1 || snap.DenialsAggregated != n-1 || snap.WriteFailuresDeny != 0 || snap.WriteFailuresAllow != 0 {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v, want 1 recorded and %d aggregated&quot;, snap, n-1)
++&#9;}
++}
++
++func dbName(t testing.TB, db *sql.DB) string {
++&#9;t.Helper()
++&#9;var name string
++&#9;if err := db.QueryRow(`SELECT current_database()`).Scan(&amp;name); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return name
++}
++
++// The key holds the tenant and the account, then what was attempted: one
++// account&#x27;s traffic never hides the first refusal of anyone else, of the same
++// account elsewhere or of another operation or reason.
++func TestOneAccountsRefusalsNeverHideAnotherTrace(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;at := base.Add(time.Hour)
++&#9;for i := 0; i &lt; 50; i++ {
++&#9;&#9;if err := d.app.Append(ctx, deny(t, tenantAID, aliceID, at.Add(time.Duration(i)*time.Second))); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++
++&#9;other := []struct {
++&#9;&#9;name string
++&#9;&#9;e    audit.Event
++&#9;}{
++&#9;&#9;{&quot;another account, same tenant&quot;, deny(t, tenantAID, bobID, at.Add(time.Minute))},
++&#9;&#9;{&quot;same account, another tenant&quot;, deny(t, tenantBID, aliceID, at.Add(time.Minute))},
++&#9;}
++&#9;op := deny(t, tenantAID, aliceID, at.Add(time.Minute))
++&#9;op.Operation = audit.Operation(access.ActionSessionSendMessage)
++&#9;other = append(other, struct {
++&#9;&#9;name string
++&#9;&#9;e    audit.Event
++&#9;}{&quot;another operation&quot;, op})
++&#9;rs := deny(t, tenantAID, aliceID, at.Add(time.Minute))
++&#9;rs.Reason = access.ReasonCreatorOnly
++&#9;other = append(other, struct {
++&#9;&#9;name string
++&#9;&#9;e    audit.Event
++&#9;}{&quot;another reason&quot;, rs})
++
++&#9;for _, o := range other {
++&#9;&#9;if err := d.app.Append(ctx, o.e); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: %v&quot;, o.name, err)
++&#9;&#9;}
++&#9;}
++&#9;if got := d.rows(t, &quot;audit_events&quot;); got != 5 {
++&#9;&#9;t.Fatalf(&quot;events = %d, want the flood&#x27;s first and one for each of the 4 others&quot;, got)
++&#9;}
++&#9;for _, o := range other {
++&#9;&#9;found := false
++&#9;&#9;for _, e := range d.page(t, string(o.e.Tenant.String()), audit.Query{}) {
++&#9;&#9;&#9;found = found || e.ID == o.e.ID
++&#9;&#9;}
++&#9;&#9;if !found {
++&#9;&#9;&#9;t.Errorf(&quot;%s: its first refusal is not in the journal&quot;, o.name)
++&#9;&#9;}
++&#9;}
++&#9;if snap := d.metrics.Snapshot(); snap.DenialsRecorded != 5 || snap.DenialsAggregated != 49 {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v&quot;, snap)
++&#9;}
++}
++
++func TestANewWindowWritesANewFirstRefusal(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;t0 := base.Add(time.Hour) // a multiple of the window since the epoch
++&#9;for _, at := range []time.Time{
++&#9;&#9;t0, t0.Add(win - time.Microsecond), // one window
++&#9;&#9;t0.Add(win), t0.Add(2*win - time.Microsecond), // the next
++&#9;&#9;t0.Add(5 * win), // a later one
++&#9;} {
++&#9;&#9;if err := d.app.Append(ctx, deny(t, tenantAID, aliceID, at)); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;events := d.page(t, tenantAID, audit.Query{})
++&#9;if len(events) != 3 {
++&#9;&#9;t.Fatalf(&quot;events = %d, want 3 windows&quot;, len(events))
++&#9;}
++&#9;// Newest first: 1, 1 repeat, 1 repeat.
++&#9;if events[0].Repeats != 0 || events[1].Repeats != 1 || events[2].Repeats != 1 {
++&#9;&#9;t.Fatalf(&quot;repeats = %d, %d, %d&quot;, events[0].Repeats, events[1].Repeats, events[2].Repeats)
++&#9;}
++}
++
++// An allowed event is a row of its own, in the caller&#x27;s transaction, and never
++// touches a counter.
++func TestAllowedEventsKeepAnIndividualTransactionalTrace(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;allow := func(at time.Time) audit.Event {
++&#9;&#9;e := deny(t, tenantAID, aliceID, at)
++&#9;&#9;e.Outcome, e.Reason = audit.OutcomeAllow, access.ReasonAllowed
++&#9;&#9;return e
++&#9;}
++&#9;for i := 0; i &lt; 20; i++ {
++&#9;&#9;if err := d.app.Append(ctx, allow(base.Add(time.Duration(i)*time.Second))); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;if d.rows(t, &quot;audit_events&quot;) != 20 || d.rows(t, &quot;audit_denial_windows&quot;) != 0 {
++&#9;&#9;t.Fatalf(&quot;events=%d counters=%d, want 20 and 0&quot;, d.rows(t, &quot;audit_events&quot;), d.rows(t, &quot;audit_denial_windows&quot;))
++&#9;}
++
++&#9;// In a transaction the event follows the caller: rolled back, it is gone.
++&#9;tx, err := d.db.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;a, err := pgstore.NewDenialAppender(tx, pgstore.DenialOptions{Window: win})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := a.Append(ctx, allow(base.Add(time.Hour))); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := a.Append(ctx, deny(t, tenantAID, bobID, base.Add(time.Hour))); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := tx.Rollback(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if d.rows(t, &quot;audit_events&quot;) != 20 || d.rows(t, &quot;audit_denial_windows&quot;) != 0 {
++&#9;&#9;t.Fatal(&quot;a rolled back transaction left an event or a counter&quot;)
++&#9;}
++&#9;// The refusal of the rolled back transaction left no counter behind that
++&#9;// would swallow the next one.
++&#9;if err := d.app.Append(ctx, deny(t, tenantAID, bobID, base.Add(time.Hour))); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if d.rows(t, &quot;audit_events&quot;) != 21 {
++&#9;&#9;t.Fatal(&quot;the first refusal after a rollback was not written&quot;)
++&#9;}
++}
++
++// A counter never exists without the event it counts: when the event cannot be
++// written the counter is not either, so the next refusal is a first one.
++func TestACounterNeverOutlivesAFailedFirstEvent(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;mustExec(t, d.db, `CREATE FUNCTION refuse_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION &#x27;SECRET-DRIVER-TEXT&#x27;; END $$`)
++&#9;mustExec(t, d.db, `CREATE TRIGGER refuse_event BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION refuse_event()`)
++
++&#9;err := d.app.Append(ctx, deny(t, tenantAID, aliceID, base))
++&#9;if err == nil || errors.Is(err, audit.ErrInvalidEntry) || errors.Is(err, audit.ErrDuplicate) {
++&#9;&#9;t.Fatalf(&quot;a storage failure must be reported as such, got %v&quot;, err)
++&#9;}
++&#9;if d.rows(t, &quot;audit_denial_windows&quot;) != 0 || d.rows(t, &quot;audit_events&quot;) != 0 {
++&#9;&#9;t.Fatal(&quot;a failed write left a counter or an event&quot;)
++&#9;}
++&#9;if snap := d.metrics.Snapshot(); snap.DenialsRecorded != 0 || snap.DenialsAggregated != 0 {
++&#9;&#9;t.Fatalf(&quot;a failed write was counted as a refusal: %+v&quot;, snap)
++&#9;}
++
++&#9;mustExec(t, d.db, `DROP TRIGGER refuse_event ON audit_events`)
++&#9;if err := d.app.Append(ctx, deny(t, tenantAID, aliceID, base)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if d.rows(t, &quot;audit_events&quot;) != 1 {
++&#9;&#9;t.Fatal(&quot;the refusal after the outage was swallowed by a counter&quot;)
++&#9;}
++}
++
++// Failed writes are told apart from refusals folded into a counter.
++func TestFailedWritesAreNotAggregatedRefusals(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;m := &amp;audit.Counters{}
++&#9;logger, err := audit.NewLogger(d.app, audit.LoggerOptions{Metrics: m, Clock: func() time.Time { return base.Add(time.Hour) }})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;entry := deny(t, tenantAID, aliceID, base).Entry
++
++&#9;for i := 0; i &lt; 3; i++ {
++&#9;&#9;if _, err := logger.Record(ctx, entry); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;mustExec(t, d.db, `ALTER TABLE audit_denial_windows RENAME TO audit_denial_windows_gone`)
++&#9;for i := 0; i &lt; 2; i++ {
++&#9;&#9;if _, err := logger.Record(ctx, entry); !errors.Is(err, audit.ErrUnavailable) {
++&#9;&#9;&#9;t.Fatalf(&quot;an unavailable journal must fail closed, got %v&quot;, err)
++&#9;&#9;}
++&#9;}
++&#9;allow := entry
++&#9;allow.Outcome, allow.Reason = audit.OutcomeAllow, access.ReasonAllowed
++&#9;mustExec(t, d.db, `ALTER TABLE audit_events RENAME TO audit_events_gone`)
++&#9;if _, err := logger.Record(ctx, allow); !errors.Is(err, audit.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;}
++&#9;// An entry that does not fit its type is not a failed write.
++&#9;bad := entry
++&#9;bad.Reason = &quot;Bearer abc&quot;
++&#9;if _, err := logger.Record(ctx, bad); !errors.Is(err, audit.ErrInvalidEntry) {
++&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;}
++
++&#9;// The aggregator reports to d.metrics, the logger&#x27;s failures to m: both
++&#9;// views are separate counters.
++&#9;if s := d.metrics.Snapshot(); s.DenialsRecorded != 1 || s.DenialsAggregated != 2 || s.WriteFailuresDeny != 0 {
++&#9;&#9;t.Fatalf(&quot;store metrics = %+v&quot;, s)
++&#9;}
++&#9;if s := m.Snapshot(); s.WriteFailuresDeny != 2 || s.WriteFailuresAllow != 1 || s.DenialsRecorded != 0 || s.DenialsAggregated != 0 {
++&#9;&#9;t.Fatalf(&quot;logger metrics = %+v, want 2 failed refusals and 1 failed allow, nothing aggregated&quot;, s)
++&#9;}
++}
++
++func TestADuplicateEventIDIsReportedAndNotCounted(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;e := deny(t, tenantAID, aliceID, base.Add(time.Hour))
++&#9;if err := d.app.Append(ctx, e); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;again := e
++&#9;again.Time = e.Time.Add(time.Second)
++&#9;if err := d.app.Append(ctx, again); !errors.Is(err, audit.ErrDuplicate) {
++&#9;&#9;t.Fatalf(&quot;got %v, want ErrDuplicate&quot;, err)
++&#9;}
++&#9;var occ int
++&#9;mustScan(t, d.db, `SELECT occurrences FROM audit_denial_windows`, &amp;occ)
++&#9;if occ != 1 {
++&#9;&#9;t.Fatalf(&quot;occurrences = %d: a replayed id was counted as a repeat&quot;, occ)
++&#9;}
++}
++
++func mustScan(t testing.TB, db *sql.DB, q string, dst ...any) {
++&#9;t.Helper()
++&#9;if err := db.QueryRow(q).Scan(dst...); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func TestADenialThatDoesNotFitItsTypeTouchesNothing(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;bad := deny(t, tenantAID, aliceID, base)
++&#9;bad.Reason = &quot;Bearer abc.def&quot;
++&#9;if err := d.app.Append(ctx, bad); !errors.Is(err, audit.ErrInvalidEntry) {
++&#9;&#9;t.Fatalf(&quot;got %v&quot;, err)
++&#9;}
++&#9;if d.rows(t, &quot;audit_events&quot;) != 0 || d.rows(t, &quot;audit_denial_windows&quot;) != 0 {
++&#9;&#9;t.Fatal(&quot;an invalid entry wrote something&quot;)
++&#9;}
++}
++
++// The counters hold typed values and nothing a prompt or a token could ride on,
++// whoever writes them.
++func TestCountersHaveNowhereToHoldFreeText(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;rows, err := d.db.Query(`SELECT column_name, data_type FROM information_schema.columns WHERE table_name = &#x27;audit_denial_windows&#x27;`)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer rows.Close()
++&#9;free := map[string]bool{}
++&#9;for rows.Next() {
++&#9;&#9;var name, typ string
++&#9;&#9;if err := rows.Scan(&amp;name, &amp;typ); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;switch typ {
++&#9;&#9;case &quot;uuid&quot;, &quot;bigint&quot;, &quot;timestamp with time zone&quot;:
++&#9;&#9;case &quot;text&quot;:
++&#9;&#9;&#9;free[name] = true
++&#9;&#9;default:
++&#9;&#9;&#9;t.Errorf(&quot;column %s has type %s&quot;, name, typ)
++&#9;&#9;}
++&#9;}
++&#9;if len(free) != 2 || !free[&quot;operation&quot;] || !free[&quot;reason&quot;] {
++&#9;&#9;t.Fatalf(&quot;text columns = %v, want operation and reason only&quot;, free)
++&#9;}
++&#9;insert := `INSERT INTO audit_denial_windows (tenant_id, actor_id, operation, reason, window_start, first_event_id, first_seen_at, last_seen_at, occurrences)
++&#9;&#9;VALUES ($1, $2, $3, $4, $5, gen_random_uuid(), $5, $5, 1)`
++&#9;for name, args := range map[string][]any{
++&#9;&#9;&quot;a token as the reason&quot;:   {tenantAID, aliceID, &quot;session.read&quot;, &quot;Bearer eyJhbGciOi&quot;, base},
++&#9;&#9;&quot;a sentence as operation&quot;: {tenantAID, aliceID, &quot;please summarize the prompt&quot;, &quot;session_private&quot;, base},
++&#9;&#9;&quot;a very long reason&quot;:      {tenantAID, aliceID, &quot;session.read&quot;, strings.Repeat(&quot;a&quot;, 200), base},
++&#9;&#9;&quot;the nil tenant&quot;:          {&quot;00000000-0000-0000-0000-000000000000&quot;, aliceID, &quot;session.read&quot;, &quot;session_private&quot;, base},
++&#9;} {
++&#9;&#9;if _, err := d.db.Exec(insert, args...); err == nil {
++&#9;&#9;&#9;t.Errorf(&quot;%s was accepted&quot;, name)
++&#9;&#9;}
++&#9;}
++&#9;if _, err := d.db.Exec(`INSERT INTO audit_denial_windows (tenant_id, actor_id, operation, reason, window_start, first_event_id, first_seen_at, last_seen_at, occurrences)
++&#9;&#9;VALUES ($1, $2, &#x27;session.read&#x27;, &#x27;x&#x27;, $3, gen_random_uuid(), $3, $3, 0)`, tenantAID, aliceID, base); err == nil {
++&#9;&#9;t.Error(&quot;a counter of zero was accepted&quot;)
++&#9;}
++}
++
++// The counters only count up; only the retention purge removes them.
++func TestCountersOnlyGrowAndAreNotDeletableOutsideThePurge(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;for i := 0; i &lt; 3; i++ {
++&#9;&#9;if err := d.app.Append(ctx, deny(t, tenantAID, aliceID, base.Add(time.Duration(i)*time.Second))); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;for name, stmt := range map[string]string{
++&#9;&#9;&quot;lower the count&quot;:                      `UPDATE audit_denial_windows SET occurrences = 1`,
++&#9;&#9;&quot;reset the count&quot;:                      `UPDATE audit_denial_windows SET occurrences = 0`,
++&#9;&#9;&quot;move to another tenant&quot;:               `UPDATE audit_denial_windows SET tenant_id = &#x27;` + tenantBID + `&#x27;`,
++&#9;&#9;&quot;move to another actor&quot;:                `UPDATE audit_denial_windows SET actor_id = &#x27;` + bobID + `&#x27;`,
++&#9;&#9;&quot;rewrite the reason&quot;:                   `UPDATE audit_denial_windows SET reason = &#x27;other&#x27;`,
++&#9;&#9;&quot;point at another event&quot;:               `UPDATE audit_denial_windows SET first_event_id = gen_random_uuid()`,
++&#9;&#9;&quot;move the first sighting&quot;:              `UPDATE audit_denial_windows SET first_seen_at = first_seen_at + interval &#x27;1 second&#x27;`,
++&#9;&#9;&quot;move last seen back&quot;:                  `UPDATE audit_denial_windows SET last_seen_at = last_seen_at - interval &#x27;1 hour&#x27;`,
++&#9;&#9;&quot;delete&quot;:                               `DELETE FROM audit_denial_windows`,
++&#9;&#9;&quot;truncate&quot;:                             `TRUNCATE audit_denial_windows`,
++&#9;&#9;&quot;a flag set by the caller on a update&quot;: `BEGIN; SET LOCAL audit.purge = &#x27;on&#x27;; UPDATE audit_denial_windows SET occurrences = 1; COMMIT`,
++&#9;} {
++&#9;&#9;if _, err := d.db.Exec(stmt); err == nil {
++&#9;&#9;&#9;t.Errorf(&quot;%s was accepted&quot;, name)
++&#9;&#9;}
++&#9;}
++&#9;var occ int
++&#9;mustScan(t, d.db, `SELECT occurrences FROM audit_denial_windows`, &amp;occ)
++&#9;if occ != 3 {
++&#9;&#9;t.Fatalf(&quot;occurrences = %d, want 3&quot;, occ)
++&#9;}
++&#9;// Counting up is what it is for.
++&#9;mustExec(t, d.db, `UPDATE audit_denial_windows SET occurrences = occurrences + 1, last_seen_at = last_seen_at + interval &#x27;1 second&#x27;`)
++}
++
++// The journal stays immutable: counting never rewrites the first event.
++func TestTheFirstEventIsNeverRewrittenByItsCounter(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;first := deny(t, tenantAID, aliceID, base.Add(time.Hour))
++&#9;if err := d.app.Append(ctx, first); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;var before string
++&#9;mustScan(t, d.db, `SELECT row(e.*)::text FROM audit_events e`, &amp;before)
++&#9;for i := 1; i &lt;= 10; i++ {
++&#9;&#9;if err := d.app.Append(ctx, deny(t, tenantAID, aliceID, base.Add(time.Hour+time.Duration(i)*time.Second))); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;var after string
++&#9;mustScan(t, d.db, `SELECT row(e.*)::text FROM audit_events e`, &amp;after)
++&#9;if before != after {
++&#9;&#9;t.Fatalf(&quot;the first event changed:\n%s\n%s&quot;, before, after)
++&#9;}
++&#9;// And it is still protected by its own guard.
++&#9;if _, err := d.db.Exec(`UPDATE audit_events SET reason = &#x27;other&#x27;`); err == nil {
++&#9;&#9;t.Fatal(&quot;the journal accepted an update&quot;)
++&#9;}
++}
++
++// A counter cannot be attached to an event of another tenant.
++func TestACounterOnlyJoinsTheEventOfItsOwnTenant(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;e := deny(t, tenantAID, aliceID, base.Add(time.Hour))
++&#9;if err := d.app.Append(ctx, e); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;mustExec(t, d.db, `ALTER TABLE audit_denial_windows DISABLE TRIGGER ALL`)
++&#9;mustExec(t, d.db, `UPDATE audit_denial_windows SET tenant_id = $1, occurrences = 99`, tenantBID)
++&#9;if got := d.page(t, tenantAID, audit.Query{}); len(got) != 1 || got[0].Repeats != 0 {
++&#9;&#9;t.Fatalf(&quot;a counter of tenant B decorates an event of tenant A: %+v&quot;, got)
++&#9;}
++}
++
++func TestDenialWindowOptionIsBounded(t *testing.T) {
++&#9;db := openDB(t, 2)
++&#9;for _, w := range []time.Duration{-time.Second, time.Second, 25 * time.Hour} {
++&#9;&#9;if _, err := pgstore.NewDenialAppender(db, pgstore.DenialOptions{Window: w}); err == nil {
++&#9;&#9;&#9;t.Errorf(&quot;window %s accepted&quot;, w)
++&#9;&#9;}
++&#9;}
++&#9;if a, err := pgstore.NewDenialAppender(db, pgstore.DenialOptions{}); err != nil || a.Window() != pgstore.DefaultDenialWindow {
++&#9;&#9;t.Fatalf(&quot;default window: %v, %v&quot;, a, err)
++&#9;}
++&#9;if _, err := pgstore.NewDenialAppender(nil, pgstore.DenialOptions{}); err == nil {
++&#9;&#9;t.Fatal(&quot;nil executor accepted&quot;)
++&#9;}
++}
++
++func TestStoreQueryFilterEventsStillWorkWithCounters(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;for i := 0; i &lt; 4; i++ {
++&#9;&#9;if err := d.app.Append(ctx, deny(t, tenantAID, aliceID, base.Add(time.Hour+time.Duration(i)*time.Second))); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;e := deny(t, tenantAID, bobID, base.Add(2*time.Hour))
++&#9;e.Outcome, e.Reason = audit.OutcomeAllow, access.ReasonAllowed
++&#9;if err := d.app.Append(ctx, e); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;got := d.page(t, tenantAID, audit.Query{Outcome: audit.OutcomeDeny, Actor: mustUser(t, aliceID), Operation: audit.Operation(access.ActionSessionRead)})
++&#9;if len(got) != 1 || got[0].Repeats != 3 {
++&#9;&#9;t.Fatalf(&quot;got %+v&quot;, got)
++&#9;}
++&#9;if all := d.page(t, tenantAID, audit.Query{Limit: 1}); len(all) != 1 || all[0].Repeats != 0 {
++&#9;&#9;t.Fatalf(&quot;an allowed event carries a count: %+v&quot;, all)
++&#9;}
++}
++
++// An event inserted concurrently can be invisible to the initial duplicate
++// check but still conflict when the journal insert reaches its unique index.
++func TestConcurrentDuplicateDoesNotLeaveADenialWindow(t *testing.T) {
++&#9;d := newDenialEnv(t)
++&#9;e := deny(t, tenantAID, aliceID, base)
++&#9;tx, err := d.db.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;first, err := pgstore.NewAppender(tx)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := first.Append(ctx, e); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;done := make(chan error, 1)
++&#9;go func() { done &lt;- d.app.Append(ctx, e) }()
++&#9;deadline := time.Now().Add(5 * time.Second)
++&#9;for {
++&#9;&#9;var blocked bool
++&#9;&#9;if err := tx.QueryRow(`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&amp;blocked); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if blocked {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;t.Fatal(&quot;second writer never waited on the event ID&quot;)
++&#9;&#9;}
++&#9;&#9;time.Sleep(5 * time.Millisecond)
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := &lt;-done; !errors.Is(err, audit.ErrDuplicate) {
++&#9;&#9;t.Fatalf(&quot;expected duplicate, got %v&quot;, err)
++&#9;}
++&#9;if d.rows(t, &quot;audit_denial_windows&quot;) != 0 {
++&#9;&#9;t.Fatal(&quot;duplicate append committed a counter for another writer&#x27;s event&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/doc.go#L1">gateway/internal/audit/pgstore/doc.go:1</a><details><summary>Source changes · +16 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/doc.go b/gateway/internal/audit/pgstore/doc.go
+index ddc1a6c..9dfc4d7 100644
+--- a/gateway/internal/audit/pgstore/doc.go
++++ b/gateway/internal/audit/pgstore/doc.go
+@@ -30,8 +30,23 @@
+ // over a *sql.Tx it is durable when the caller commits, which is the caller&#x27;s
+ // to check.
+ //
++// # Bounded refusals
++//
++// DenialAppender is the Appender the gateway uses for the journal it serves
++// (migration 0046). An allowed event is written as above. A refusal is written
++// once per (tenant, account, operation, reason, window): the first one is an
++// ordinary immutable row, and the repeats of the window raise one counter row
++// of audit_denial_windows that points at it, in the same single statement, so
++// concurrent refusals of one process or of several replicas give one event and
++// an exact count. Query returns the count with the first event (Event.Repeats,
++// Event.LastRepeat), joined on the event id and the tenant. The counters are
++// removed with the first event they count, by a trigger on audit_events that
++// does not touch audit_purge_before().
++//
+ // # Reading
+ //
++// Query needs 0046 as well as 0027.
++//
+ // Query always filters on the tenant, orders by (occurred_at, id) descending
+ // and pages by keyset: the cursor is &quot;&lt;microseconds&gt;.&lt;id&gt;&quot; of the last event
+ // returned, so a page boundary in a tie neither repeats nor skips an event and
+@@ -54,6 +69,7 @@
+ // migration.
+ //
+ //&#9;GRANT INSERT, SELECT ON audit_events TO gateway_app;
++//&#9;GRANT INSERT, SELECT, UPDATE ON audit_denial_windows TO gateway_app;
+ //&#9;GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO gateway_platform;
+ //
+ // The retention period and its bounds are those of audit.Retention and</pre></details></section>
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/errors.go#L18">gateway/internal/audit/pgstore/errors.go:18</a><details><summary>Source changes · +1 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/errors.go b/gateway/internal/audit/pgstore/errors.go
+index 760e494..172eac5 100644
+--- a/gateway/internal/audit/pgstore/errors.go
++++ b/gateway/internal/audit/pgstore/errors.go
+@@ -5,6 +5,7 @@ import &quot;errors&quot;
+ // SQLSTATE classes this package maps to audit sentinels.
+ const (
+ &#9;sqlNotNullViolation = &quot;23502&quot;
++&#9;sqlUniqueViolation  = &quot;23505&quot;
+ &#9;sqlCheckViolation   = &quot;23514&quot;
+ &#9;// sqlInvalidParameterValue is what audit_purge_before() raises for a
+ &#9;// cutoff younger than the minimum retention (migration 0028).</pre></details></section>
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/postgres_test.go#L42">gateway/internal/audit/pgstore/postgres_test.go:42</a><details><summary>Source changes · +4 −2</summary><pre>diff --git a/gateway/internal/audit/pgstore/postgres_test.go b/gateway/internal/audit/pgstore/postgres_test.go
+index 291b549..3e2fa84 100644
+--- a/gateway/internal/audit/pgstore/postgres_test.go
++++ b/gateway/internal/audit/pgstore/postgres_test.go
+@@ -181,11 +181,12 @@ func emptyDB(t testing.TB, maxConns int) *sql.DB {
+ &#9;return db
+ }
+
+-// openDB returns a pool on a new database with 0027_audit applied alone: the
+-// migration does not depend on the identity schema.
++// openDB returns a pool on a new database with 0027_audit and 0046 applied:
++// neither depends on the identity schema.
+ func openDB(t testing.TB, maxConns int) *sql.DB {
+ &#9;db := emptyDB(t, maxConns)
+ &#9;mustExec(t, db, readMigration(t, &quot;0027_audit.up.sql&quot;))
++&#9;mustExec(t, db, readMigration(t, &quot;0046_audit_denial_aggregation.up.sql&quot;))
+ &#9;return db
+ }
+
+@@ -195,6 +196,7 @@ func openIdentityDB(t testing.TB, maxConns int) *sql.DB {
+ &#9;db := emptyDB(t, maxConns)
+ &#9;mustExec(t, db, readMigration(t, &quot;0001_identity_tenancy.up.sql&quot;))
+ &#9;mustExec(t, db, readMigration(t, &quot;0027_audit.up.sql&quot;))
++&#9;mustExec(t, db, readMigration(t, &quot;0046_audit_denial_aggregation.up.sql&quot;))
+ &#9;return db
+ }</pre></details></section>
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/query_test.go#L21">gateway/internal/audit/pgstore/query_test.go:21</a><details><summary>Source changes · +1 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/query_test.go b/gateway/internal/audit/pgstore/query_test.go
+index 278a86f..852d74e 100644
+--- a/gateway/internal/audit/pgstore/query_test.go
++++ b/gateway/internal/audit/pgstore/query_test.go
+@@ -193,6 +193,7 @@ func TestPaginationIsStableAcrossTies(t *testing.T) {
+ func TestTieOrderDoesNotDependOnThePlan(t *testing.T) {
+ &#9;name, setup := newDatabase(t, 2)
+ &#9;mustExec(t, setup, readMigration(t, &quot;0027_audit.up.sql&quot;))
++&#9;mustExec(t, setup, readMigration(t, &quot;0046_audit_denial_aggregation.up.sql&quot;))
+ &#9;mustExec(t, setup, `ALTER DATABASE `+name+` SET enable_indexscan = off`)
+ &#9;mustExec(t, setup, `ALTER DATABASE `+name+` SET enable_bitmapscan = off`)
+ &#9;mustExec(t, setup, `ALTER DATABASE `+name+` SET enable_indexonlyscan = off`)</pre></details></section>
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/retention_test.go#L16">gateway/internal/audit/pgstore/retention_test.go:16</a><details><summary>Source changes · +2 −0</summary><pre>diff --git a/gateway/internal/audit/pgstore/retention_test.go b/gateway/internal/audit/pgstore/retention_test.go
+index 9816e74..6150817 100644
+--- a/gateway/internal/audit/pgstore/retention_test.go
++++ b/gateway/internal/audit/pgstore/retention_test.go
+@@ -131,6 +131,7 @@ func rolePool(t *testing.T, database, role string) *sql.DB {
+ func TestOnlyThePlatformRoleCanPurge(t *testing.T) {
+ &#9;name, admin := newDatabase(t, 4)
+ &#9;mustExec(t, admin, readMigration(t, &quot;0027_audit.up.sql&quot;))
++&#9;mustExec(t, admin, readMigration(t, &quot;0046_audit_denial_aggregation.up.sql&quot;))
+
+ &#9;suffix := strings.ReplaceAll(name, &quot;auditstore_&quot;, &quot;&quot;)
+ &#9;app, platform := &quot;audit_app_&quot;+suffix, &quot;audit_platform_&quot;+suffix
+@@ -145,6 +146,7 @@ func TestOnlyThePlatformRoleCanPurge(t *testing.T) {
+ &#9;&#9;})
+ &#9;}
+ &#9;mustExec(t, admin, fmt.Sprintf(`GRANT INSERT, SELECT ON audit_events TO %s`, app))
++&#9;mustExec(t, admin, fmt.Sprintf(`GRANT SELECT, INSERT, UPDATE ON audit_denial_windows TO %s`, app))
+ &#9;mustExec(t, admin, fmt.Sprintf(`GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO %s`, platform))
+
+ &#9;appStore, _ := pgstore.New(rolePool(t, name, app))</pre></details></section>
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/pgstore/store.go#L31">gateway/internal/audit/pgstore/store.go:31</a><details><summary>Source changes · +26 −14</summary><pre>diff --git a/gateway/internal/audit/pgstore/store.go b/gateway/internal/audit/pgstore/store.go
+index 27c9cb2..564a7d2 100644
+--- a/gateway/internal/audit/pgstore/store.go
++++ b/gateway/internal/audit/pgstore/store.go
+@@ -142,10 +142,15 @@ func parseCursor(c string) (time.Time, string, error) {
+ &#9;return time.UnixMicro(n).UTC(), id, nil
+ }
+
++// selectEvents reads an event with the count of the repeats folded into it, if
++// any (migration 0046). The counter is joined on the event it counts and on its
++// tenant, so a counter can never attach to an event of another tenant.
+ const selectEvents = `
+-SELECT id::text, occurred_at, tenant_id::text, actor_id::text, correlation_id, operation, outcome, reason,
+-       resource_type, resource_id::text, previous_role, new_role
+-FROM audit_events`
++SELECT e.id::text, e.occurred_at, e.tenant_id::text, e.actor_id::text, e.correlation_id, e.operation, e.outcome,
++       e.reason, e.resource_type, e.resource_id::text, e.previous_role, e.new_role,
++       w.occurrences - 1, w.last_seen_at
++FROM audit_events e
++LEFT JOIN audit_denial_windows w ON w.first_event_id = e.id AND w.tenant_id = e.tenant_id`
+
+ // Query implements audit.Querier: the events of q.Tenant, newest first, one
+ // page at a time.
+@@ -163,35 +168,35 @@ func (s *Store) Query(ctx context.Context, q audit.Query) (audit.Page, error) {
+ &#9;&#9;return audit.Page{}, invalidQuery(&quot;time out of range&quot;)
+ &#9;}
+
+-&#9;where := []string{&quot;tenant_id = $1::uuid&quot;}
++&#9;where := []string{&quot;e.tenant_id = $1::uuid&quot;}
+ &#9;args := []any{q.Tenant.String()}
+ &#9;arg := func(v any) string { args = append(args, v); return &quot;$&quot; + strconv.Itoa(len(args)) }
+
+ &#9;if !q.Since.IsZero() {
+-&#9;&#9;where = append(where, &quot;occurred_at &gt;= &quot;+arg(q.Since.UTC())+&quot;::timestamptz&quot;)
++&#9;&#9;where = append(where, &quot;e.occurred_at &gt;= &quot;+arg(q.Since.UTC())+&quot;::timestamptz&quot;)
+ &#9;}
+ &#9;if !q.Until.IsZero() {
+-&#9;&#9;where = append(where, &quot;occurred_at &lt; &quot;+arg(q.Until.UTC())+&quot;::timestamptz&quot;)
++&#9;&#9;where = append(where, &quot;e.occurred_at &lt; &quot;+arg(q.Until.UTC())+&quot;::timestamptz&quot;)
+ &#9;}
+ &#9;if q.Actor.String() != &quot;&quot; {
+-&#9;&#9;where = append(where, &quot;actor_id = &quot;+arg(q.Actor.String())+&quot;::uuid&quot;)
++&#9;&#9;where = append(where, &quot;e.actor_id = &quot;+arg(q.Actor.String())+&quot;::uuid&quot;)
+ &#9;}
+ &#9;if q.Operation != &quot;&quot; {
+-&#9;&#9;where = append(where, &quot;operation = &quot;+arg(string(q.Operation)))
++&#9;&#9;where = append(where, &quot;e.operation = &quot;+arg(string(q.Operation)))
+ &#9;}
+ &#9;if q.Outcome != &quot;&quot; {
+-&#9;&#9;where = append(where, &quot;outcome = &quot;+arg(string(q.Outcome)))
++&#9;&#9;where = append(where, &quot;e.outcome = &quot;+arg(string(q.Outcome)))
+ &#9;}
+ &#9;if q.Cursor != &quot;&quot; {
+ &#9;&#9;at, id, err := parseCursor(q.Cursor)
+ &#9;&#9;if err != nil {
+ &#9;&#9;&#9;return audit.Page{}, err
+ &#9;&#9;}
+-&#9;&#9;where = append(where, &quot;(occurred_at, id) &lt; (&quot;+arg(at)+&quot;::timestamptz, &quot;+arg(id)+&quot;::uuid)&quot;)
++&#9;&#9;where = append(where, &quot;(e.occurred_at, e.id) &lt; (&quot;+arg(at)+&quot;::timestamptz, &quot;+arg(id)+&quot;::uuid)&quot;)
+ &#9;}
+ &#9;// One more row than asked tells whether another page exists.
+ &#9;query := selectEvents + &quot; WHERE &quot; + strings.Join(where, &quot; AND &quot;) +
+-&#9;&#9;&quot; ORDER BY occurred_at DESC, id DESC LIMIT &quot; + arg(q.Limit+1)
++&#9;&#9;&quot; ORDER BY e.occurred_at DESC, e.id DESC LIMIT &quot; + arg(q.Limit+1)
+
+ &#9;rows, err := s.db.QueryContext(ctx, query, args...)
+ &#9;if err != nil {
+@@ -225,8 +230,11 @@ func scanEvent(rows *sql.Rows) (audit.Event, error) {
+ &#9;&#9;id, ten, actor, corr, op, outcome, reason, resType string
+ &#9;&#9;at                                                 time.Time
+ &#9;&#9;resID, prev, next                                  sql.NullString
++&#9;&#9;repeats                                            sql.NullInt64
++&#9;&#9;lastRepeat                                         sql.NullTime
+ &#9;)
+-&#9;if err := rows.Scan(&amp;id, &amp;at, &amp;ten, &amp;actor, &amp;corr, &amp;op, &amp;outcome, &amp;reason, &amp;resType, &amp;resID, &amp;prev, &amp;next); err != nil {
++&#9;if err := rows.Scan(&amp;id, &amp;at, &amp;ten, &amp;actor, &amp;corr, &amp;op, &amp;outcome, &amp;reason, &amp;resType, &amp;resID, &amp;prev, &amp;next,
++&#9;&#9;&amp;repeats, &amp;lastRepeat); err != nil {
+ &#9;&#9;return audit.Event{}, fmt.Errorf(&quot;pgstore: query: %w&quot;, err)
+ &#9;}
+ &#9;// A stored row that does not parse back is corruption: fail, never skip.
+@@ -245,7 +253,7 @@ func scanEvent(rows *sql.Rows) (audit.Event, error) {
+ &#9;if err != nil {
+ &#9;&#9;return malformed(&quot;correlation id&quot;, err)
+ &#9;}
+-&#9;return audit.Event{
++&#9;ev := audit.Event{
+ &#9;&#9;ID:   id,
+ &#9;&#9;Time: at.UTC(),
+ &#9;&#9;Entry: audit.Entry{
+@@ -259,7 +267,11 @@ func scanEvent(rows *sql.Rows) (audit.Event, error) {
+ &#9;&#9;&#9;PreviousRole: access.Role(prev.String),
+ &#9;&#9;&#9;NewRole:      access.Role(next.String),
+ &#9;&#9;},
+-&#9;}, nil
++&#9;}
++&#9;if repeats.Valid &amp;&amp; repeats.Int64 &gt; 0 &amp;&amp; lastRepeat.Valid {
++&#9;&#9;ev.Repeats, ev.LastRepeat = repeats.Int64, lastRepeat.Time.UTC()
++&#9;}
++&#9;return ev, nil
+ }
+
+ // DeleteBefore implements audit.Purger. It runs the platform purge function,</pre></details></section>
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/audit/types.go#L31">gateway/internal/audit/types.go:31</a><details><summary>Source changes · +11 −0</summary><pre>diff --git a/gateway/internal/audit/types.go b/gateway/internal/audit/types.go
+index 429c169..8afa474 100644
+--- a/gateway/internal/audit/types.go
++++ b/gateway/internal/audit/types.go
+@@ -171,6 +171,17 @@ type Event struct {
+ &#9;// Time is the server time at recording, UTC, microsecond precision.
+ &#9;Time time.Time
+ &#9;Entry
++&#9;// Repeats is the number of identical refusals (same tenant, account,
++&#9;// operation and reason, in the same time window) that were counted instead
++&#9;// of written, after this one. It is set by a store that folds repeated
++&#9;// refusals, only on the first refusal of a window, and is zero everywhere
++&#9;// else, in particular on every allowed event: the event itself is never
++&#9;// modified, the count lives in its own table. Total refusals of the window
++&#9;// are 1 + Repeats.
++&#9;Repeats int64
++&#9;// LastRepeat is the server time of the latest counted repeat. It is the
++&#9;// zero time when Repeats is zero.
++&#9;LastRepeat time.Time
+ }
+
+ func roleKnown(r access.Role) bool {</pre></details></section>
+<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/memberships/README.md#L1">gateway/internal/memberships/README.md:1</a><details><summary>Source changes · +12 −8</summary><pre>diff --git a/gateway/internal/memberships/README.md b/gateway/internal/memberships/README.md
+index 2798e5d..e24fabc 100644
+--- a/gateway/internal/memberships/README.md
++++ b/gateway/internal/memberships/README.md
+@@ -192,7 +192,8 @@ seulement). Réponse :
+
+ ## Journal d&#x27;audit (#27), activation explicite
+
+-En mode `groups` ou `both`, la gateway exige la migration `0027_audit` et active
++En mode `groups` ou `both`, la gateway exige les migrations `0027_audit` et
++`0046_audit_denial_aggregation` et active
+ le journal pour chaque mutation. La politique `personal` interdit ces mutations
+ et ne requiert pas cette migration. Un appelant qui construit directement le
+ service doit fournir `WithJournal` ou `Config.Journal` pour activer le journal.
+@@ -210,7 +211,7 @@ memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
+ | Événement | Écriture | Si elle échoue |
+ |---|---|---|
+ | `Add`, `ChangeRole`, `Remove`, `Leave`, `TransferOwnership` autorisés | dans **la transaction de la mutation**, après l&#x27;écriture et avant le commit (`audit/pgstore.NewAppender(tx)`) | rien n&#x27;est changé : `ErrUnavailable` (503) |
+-| refus de `access.Decide` par un tenant existant | **après le rollback**, sur le pool, par une écriture à part, même si la requête a été annulée entre-temps | le refus reste le même 403 ; l&#x27;échec est signalé par le journal |
++| refus de `access.Decide` par un tenant existant | **après le rollback**, sur le pool, par une écriture à part, même si la requête a été annulée entre-temps. Un seul événement par (groupe, compte, action, raison) et par fenêtre (une heure par défaut, `AuditJournalOptions.DenialWindow`) : les répétitions incrémentent un compteur (migration 0046, #46) | le refus reste le même 403 ; l&#x27;échec est compté comme écriture échouée et signalé par le journal |
+
+ - Une entrée contient : horloge serveur, identifiant d&#x27;événement aléatoire,
+   corrélation, compte de la session, tenant du chemin, action, issue, code de
+@@ -235,16 +236,18 @@ memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
+   l’opération par `Decide`. Comme les autres conflits sans modification,
+   il ne produit aucune entrée. Les refus 403 de la liste sont tracés.
+ - `Config.Journal` non nul : le constructeur appelle `Journal.Ready` et échoue si
+-  `audit_events` est absente ou si le rôle de la gateway n&#x27;a pas `INSERT`
+-  (`INSERT` et `SELECT` suffisent, voir `audit/README.md`). Le montage ne démarre
+-  donc pas sans pouvoir tracer.
++  `audit_events` ou `audit_denial_windows` est absente, ou si le rôle de la
++  gateway n&#x27;a pas `INSERT` sur la première ni `SELECT`, `INSERT` et `UPDATE` sur
++  la seconde (voir `audit/README.md`). Le montage ne démarre donc pas sans
++  pouvoir tracer. `AuditJournalOptions.Metrics` reçoit les refus écrits, les refus
++  comptés et les écritures échouées, séparément.
+ - Seuls `journal_audit.go` et `journal_audit_test.go` importent `internal/audit`.
+   Sans #27 dans l&#x27;arbre, ces deux fichiers sont à écarter : le reste du paquet
+   (`journal.go`, le port `Journal`, `WithJournal`) compile et passe ses tests.
+
+ Tests : `journal_test.go` (port, avec un journal factice : atomicité, ordre
+ transaction et rollback, corrélation, aucune trace pour les cas hors périmètre) et
+-`journal_audit_test.go` (PostgreSQL réel avec 0001, 0002 et 0027 : événements
++`journal_audit_test.go` (PostgreSQL réel avec 0001, 0002, 0027 et 0046 : événements
+ lisibles par `audit.Reader`, rôle `INSERT` + `SELECT` seulement, aucun secret,
+ cohérence sous concurrence). Une panne simulée du journal (déclencheur qui
+ lève) doit annuler chaque mutation.
+@@ -314,8 +317,9 @@ indirectes. Seuls les tests importent le driver, `groups/pgstore` et
+ - Ce paquet ne synchronise rien : la réconciliation des groupes Keycloak (#11)
+   écrit `synced_memberships` ailleurs. Un second propriétaire ne peut apparaître
+   que par un autre chemin (aucun ici), d&#x27;où la garde défensive.
+-- Journal : pas de limitation de débit des refus (un compte peut remplir le
+-  journal d&#x27;un tenant dont il connaît l&#x27;identifiant, voir `audit/README.md`) ;
++- Journal : les refus répétés d&#x27;un compte sont bornés par fenêtre (un événement
++  et un décompte, voir `audit/README.md`) ; il n&#x27;y a toujours pas de limitation de
++  débit globale (un compte peut varier action et raison, dans un ensemble fini) ;
+   un refus dont le tenant n&#x27;existe pas n&#x27;est pas tracé ; la rétrogradation de
+   l&#x27;ancien propriétaire lors d&#x27;un transfert n&#x27;a pas d&#x27;événement propre.
+ - Un propriétaire d&#x27;un groupe archivé ne peut ni transférer (groupe archivé) ni</pre></details></section>
+<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/memberships/journal_audit.go#L48">gateway/internal/memberships/journal_audit.go:48</a><details><summary>Source changes · +39 −18</summary><pre>diff --git a/gateway/internal/memberships/journal_audit.go b/gateway/internal/memberships/journal_audit.go
+index 96f3284..a082745 100644
+--- a/gateway/internal/memberships/journal_audit.go
++++ b/gateway/internal/memberships/journal_audit.go
+@@ -24,11 +24,21 @@ type AuditJournalOptions struct {
+ &#9;Logger *slog.Logger
+ &#9;// Clock is the server clock stamped on each event. Default time.Now.
+ &#9;Clock func() time.Time
++&#9;// Metrics counts the refusals written, the refusals folded into a counter
++&#9;// and the writes that failed, apart from each other. Optional.
++&#9;Metrics audit.Metrics
++&#9;// DenialWindow is the window in which the repeated refusals of one account
++&#9;// for one action and reason in one group are written once and counted.
++&#9;// Default one hour (auditpg.DefaultDenialWindow).
++&#9;DenialWindow time.Duration
+ }
+
+ // AuditJournal is the Journal over the audit package: events are typed rows of
+ // audit_events, written by audit.Logger through audit/pgstore.
+-type AuditJournal struct{ opt audit.LoggerOptions }
++type AuditJournal struct {
++&#9;opt    audit.LoggerOptions
++&#9;window time.Duration
++}
+
+ var _ Journal = (*AuditJournal)(nil)
+
+@@ -36,7 +46,7 @@ var _ Journal = (*AuditJournal)(nil)
+ // Config.Journal. Giving it is the explicit activation: nothing writes the
+ // journal otherwise.
+ func NewAuditJournal(o AuditJournalOptions) *AuditJournal {
+-&#9;j := &amp;AuditJournal{opt: audit.LoggerOptions{Clock: o.Clock}}
++&#9;j := &amp;AuditJournal{opt: audit.LoggerOptions{Clock: o.Clock, Metrics: o.Metrics}, window: o.DenialWindow}
+ &#9;if o.Logger != nil {
+ &#9;&#9;j.opt.OnError = func(err error) {
+ &#9;&#9;&#9;o.Logger.LogAttrs(context.Background(), slog.LevelError, &quot;membership audit write failed&quot;,
+@@ -46,21 +56,28 @@ func NewAuditJournal(o AuditJournalOptions) *AuditJournal {
+ &#9;return j
+ }
+
+-// RecordAllowed implements Journal: it appends through tx.
++// RecordAllowed implements Journal: it appends through tx, one row for every
++// change, in the transaction of the change.
+ func (j *AuditJournal) RecordAllowed(ctx context.Context, tx DBTX, e JournalEntry) error {
+-&#9;return j.record(ctx, tx, audit.OutcomeAllow, access.ReasonAllowed, e)
++&#9;appender, err := auditpg.NewAppender(tx)
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;return j.record(ctx, appender, audit.OutcomeAllow, access.ReasonAllowed, e)
+ }
+
+-// RecordDenied implements Journal: it appends through db.
++// RecordDenied implements Journal: it appends through db. The first refusal of
++// an account for an action and a reason in a group, in a time window, is a row
++// of the journal; the next ones of the window only raise its counter.
+ func (j *AuditJournal) RecordDenied(ctx context.Context, db DBTX, e JournalEntry) error {
+-&#9;return j.record(ctx, db, audit.OutcomeDeny, e.Reason, e)
+-}
+-
+-func (j *AuditJournal) record(ctx context.Context, x DBTX, outcome audit.Outcome, reason access.Reason, e JournalEntry) error {
+-&#9;appender, err := auditpg.NewAppender(x)
++&#9;appender, err := auditpg.NewDenialAppender(db, auditpg.DenialOptions{Window: j.window, Metrics: j.opt.Metrics})
+ &#9;if err != nil {
+ &#9;&#9;return err
+ &#9;}
++&#9;return j.record(ctx, appender, audit.OutcomeDeny, e.Reason, e)
++}
++
++func (j *AuditJournal) record(ctx context.Context, appender audit.Appender, outcome audit.Outcome, reason access.Reason, e JournalEntry) error {
+ &#9;logger, err := audit.NewLogger(appender, j.opt)
+ &#9;if err != nil {
+ &#9;&#9;return err
+@@ -87,22 +104,26 @@ func (j *AuditJournal) record(ctx context.Context, x DBTX, outcome audit.Outcome
+ &#9;return err
+ }
+
+-// readyQuery is true when the journal table exists in public and the current
+-// role may insert into it. has_table_privilege raises for a missing table,
+-// hence the guard.
++// readyQuery is true when the journal table and the counters of the repeated
++// refusals exist in public and the current role may write them: INSERT into
++// audit_events, INSERT and UPDATE on the counters, which the upsert of a
++// refusal needs, and SELECT on both, which it reads. has_table_privilege
++// raises for a missing table, hence the guards.
+ const readyQuery = `
+-SELECT CASE WHEN to_regclass(&#x27;public.audit_events&#x27;) IS NULL THEN false
+-            ELSE has_table_privilege(current_user, &#x27;public.audit_events&#x27;, &#x27;INSERT&#x27;) END`
++SELECT CASE WHEN to_regclass(&#x27;public.audit_events&#x27;) IS NULL
++              OR to_regclass(&#x27;public.audit_denial_windows&#x27;) IS NULL THEN false
++            ELSE has_table_privilege(current_user, &#x27;public.audit_events&#x27;, &#x27;INSERT&#x27;)
++             AND has_table_privilege(current_user, &#x27;public.audit_denial_windows&#x27;, &#x27;SELECT, INSERT, UPDATE&#x27;) END`
+
+-// Ready implements Journal: migration 0027 is applied and the role of db may
+-// INSERT into audit_events.
++// Ready implements Journal: migrations 0027 and 0046 are applied and the role
++// of db may write the journal and its counters.
+ func (j *AuditJournal) Ready(ctx context.Context, db DBTX) error {
+ &#9;var ok bool
+ &#9;if err := db.QueryRowContext(ctx, readyQuery).Scan(&amp;ok); err != nil {
+ &#9;&#9;return errors.New(&quot;memberships: the audit journal could not be checked&quot;)
+ &#9;}
+ &#9;if !ok {
+-&#9;&#9;return errors.New(&quot;memberships: the audit journal is missing or not writable (migration 0027 applied, INSERT granted?)&quot;)
++&#9;&#9;return errors.New(&quot;memberships: the audit journal is missing or not writable (migrations 0027 and 0046 applied, INSERT on audit_events, SELECT, INSERT and UPDATE on audit_denial_windows granted?)&quot;)
+ &#9;}
+ &#9;return nil
+ }</pre></details></section>
+<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/internal/memberships/journal_audit_test.go#L32">gateway/internal/memberships/journal_audit_test.go:32</a><details><summary>Source changes · +159 −6</summary><pre>diff --git a/gateway/internal/memberships/journal_audit_test.go b/gateway/internal/memberships/journal_audit_test.go
+index 3575787..c5a0983 100644
+--- a/gateway/internal/memberships/journal_audit_test.go
++++ b/gateway/internal/memberships/journal_audit_test.go
+@@ -24,9 +24,14 @@ import (
+ // memberships package. They run against the real migrations and the real audit
+ // store; nothing here fakes the journal.
+
+-const auditMigration = &quot;../../migrations/sql/0027_audit.up.sql&quot;
++const (
++&#9;auditMigration       = &quot;../../migrations/sql/0027_audit.up.sql&quot;
++&#9;auditDenialMigration = &quot;../../migrations/sql/0046_audit_denial_aggregation.up.sql&quot;
++)
+
+-func auditMigrations() []string { return append(append([]string{}, migrationPaths...), auditMigration) }
++func auditMigrations() []string {
++&#9;return append(append([]string{}, migrationPaths...), auditMigration, auditDenialMigration)
++}
+
+ func auditDB(t *testing.T, maxConns int) *sql.DB { return newDB(t, maxConns, auditMigrations()...) }
+
+@@ -83,6 +88,16 @@ func (f fixture) events() []auditRow {
+ &#9;return out
+ }
+
++// counted is the number of repeated refusals folded into counters.
++func (f fixture) counted() int {
++&#9;f.t.Helper()
++&#9;var n int
++&#9;if err := f.db.QueryRow(`SELECT coalesce(sum(occurrences - 1), 0) FROM audit_denial_windows`).Scan(&amp;n); err != nil {
++&#9;&#9;f.t.Fatal(err)
++&#9;}
++&#9;return n
++}
++
+ // failJournalWrites makes every insert into the journal fail with a driver
+ // message that carries a recognisable secret.
+ func failJournalWrites(t *testing.T, db *sql.DB) {
+@@ -254,7 +269,8 @@ func TestAuditRefusalSurvivesAJournalFailure(t *testing.T) {
+ }
+
+ // Of eight concurrent removals of one member exactly one succeeds; the journal
+-// holds one allow for it and a refusal for each of the others.
++// holds one allow for it, and the refusals of the others are written once and
++// counted: none is lost, none is written twice.
+ func TestAuditStaysConsistentUnderConcurrency(t *testing.T) {
+ &#9;svc, f := newAuditedService(t, 20, AuditJournalOptions{})
+ &#9;owner, _ := f.user()
+@@ -286,8 +302,8 @@ func TestAuditStaysConsistentUnderConcurrency(t *testing.T) {
+ &#9;&#9;&#9;deny++
+ &#9;&#9;}
+ &#9;}
+-&#9;if ok != 1 || allow != 1 || deny != n-1 {
+-&#9;&#9;t.Fatalf(&quot;successes=%d allow=%d deny=%d, want 1, 1 and %d&quot;, ok, allow, deny, n-1)
++&#9;if ok != 1 || allow != 1 || deny != 1 || f.counted() != n-2 {
++&#9;&#9;t.Fatalf(&quot;successes=%d allow=%d deny events=%d counted=%d, want 1, 1, 1 and %d&quot;, ok, allow, deny, f.counted(), n-2)
+ &#9;}
+ }
+
+@@ -317,6 +333,7 @@ func TestAuditReadiness(t *testing.T) {
+ &#9;&#9;&#9;`CREATE ROLE ` + role + ` LOGIN PASSWORD &#x27;pw&#x27;`,
+ &#9;&#9;&#9;`GRANT USAGE ON SCHEMA public TO ` + role,
+ &#9;&#9;&#9;`GRANT SELECT ON audit_events TO ` + role,
++&#9;&#9;&#9;`GRANT SELECT, INSERT, UPDATE ON audit_denial_windows TO ` + role,
+ &#9;&#9;} {
+ &#9;&#9;&#9;if _, err := admin.Exec(q); err != nil {
+ &#9;&#9;&#9;&#9;t.Fatal(err)
+@@ -458,7 +475,7 @@ func TestNewPostgresHandlerRefusesAJournalWithoutItsMigration(t *testing.T) {
+ // traced for a change is the one of the manual row, a refusal to list is
+ // written like the other refusals, and a successful list writes nothing.
+ func TestAuditJournalWithGroupSync(t *testing.T) {
+-&#9;migrations := append(append([]string{}, syncMigrationPaths...), auditMigration)
++&#9;migrations := append(append([]string{}, syncMigrationPaths...), auditMigration, auditDenialMigration)
+ &#9;db := newDB(t, 5, migrations...)
+ &#9;svc, err := NewService(db, active, provision.PolicyBoth, WithGroupSync(), WithJournal(NewAuditJournal(AuditJournalOptions{})))
+ &#9;if err != nil {
+@@ -500,3 +517,139 @@ func TestAuditJournalWithGroupSync(t *testing.T) {
+ &#9;&#9;t.Fatalf(&quot;list refusal event = %+v&quot;, e)
+ &#9;}
+ }
++
++// A refusal repeated by one account is one event and a count: the journal of
++// the group does not fill up, and nothing is lost.
++func TestAuditRepeatedRefusalsAreBoundedAndCounted(t *testing.T) {
++&#9;m := &amp;audit.Counters{}
++&#9;svc, f := newAuditedService(t, 30, AuditJournalOptions{Metrics: m})
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;member, _ := f.user()
++&#9;other, _ := f.user()
++&#9;g := f.group(owner)
++&#9;other2 := f.group(other)
++&#9;f.member(g, member, access.RoleMember)
++
++&#9;const n = 60
++&#9;var wg sync.WaitGroup
++&#9;for i := 0; i &lt; n; i++ {
++&#9;&#9;wg.Add(1)
++&#9;&#9;go func() {
++&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;// Each call names another target: the target is not part of the key.
++&#9;&#9;&#9;if _, err := svc.Add(ctx, member, g, mustUser(t, newUUID()), access.RoleReader); !errors.Is(err, ErrForbidden) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;got %v&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;}()
++&#9;}
++&#9;wg.Wait()
++&#9;if ev := f.events(); len(ev) != 1 || ev[0].Operation != &quot;membership.add&quot; || ev[0].Outcome != &quot;deny&quot; || ev[0].Actor != member.String() {
++&#9;&#9;t.Fatalf(&quot;events = %+v, want the first refusal only&quot;, ev)
++&#9;}
++&#9;if got := f.counted(); got != n-1 {
++&#9;&#9;t.Fatalf(&quot;counted = %d, want %d&quot;, got, n-1)
++&#9;}
++&#9;if s := m.Snapshot(); s.DenialsRecorded != 1 || s.DenialsAggregated != n-1 || s.WriteFailuresDeny != 0 {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v&quot;, s)
++&#9;}
++
++&#9;// Other accounts, other groups, other actions keep their own first trace.
++&#9;if err := svc.Remove(ctx, member, g, owner); !errors.Is(err, ErrForbidden) { // another action
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;newcomer, _ := f.user()
++&#9;if _, err := svc.Add(ctx, other, other2, newcomer, access.RoleReader); err != nil { // allowed in their own group
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := svc.Add(ctx, other, g, mustUser(t, newUUID()), access.RoleReader); !errors.Is(err, ErrForbidden) { // a stranger
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := svc.Add(ctx, member, other2, mustUser(t, newUUID()), access.RoleReader); !errors.Is(err, ErrForbidden) { // same account, another group
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if got := len(f.events()); got != 5 {
++&#9;&#9;t.Fatalf(&quot;events = %d, want 5 (the first refusal, a removal, an allowed add, two other refusals)&quot;, got)
++&#9;}
++}
++
++// Every allowed mutation keeps its own row, in its own transaction, however
++// many there are and whatever the refusals around them.
++func TestAuditAllowedMutationsAreNeverAggregated(t *testing.T) {
++&#9;svc, f := newAuditedService(t, 6, AuditJournalOptions{})
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;g := f.group(owner)
++&#9;var added []access.UserID
++&#9;for i := 0; i &lt; 5; i++ {
++&#9;&#9;u, _ := f.user()
++&#9;&#9;added = append(added, u)
++&#9;&#9;if _, err := svc.Add(ctx, owner, g, u, access.RoleReader); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;// A refusal between two identical allowed changes must not merge them.
++&#9;&#9;if _, err := svc.Add(ctx, added[0], g, mustUser(t, newUUID()), access.RoleReader); !errors.Is(err, ErrForbidden) {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;allow, deny := 0, 0
++&#9;for _, e := range f.events() {
++&#9;&#9;switch e.Outcome {
++&#9;&#9;case &quot;allow&quot;:
++&#9;&#9;&#9;allow++
++&#9;&#9;case &quot;deny&quot;:
++&#9;&#9;&#9;deny++
++&#9;&#9;}
++&#9;}
++&#9;if allow != 5 || deny != 1 || f.counted() != 4 {
++&#9;&#9;t.Fatalf(&quot;allow=%d deny=%d counted=%d, want 5, 1 and 4&quot;, allow, deny, f.counted())
++&#9;}
++}
++
++// The refusal is the same, and the journal failure is a failed write, never a
++// counted refusal.
++func TestAuditRefusalIsUnchangedWhenTheCountersFail(t *testing.T) {
++&#9;m := &amp;audit.Counters{}
++&#9;var logs syncBuffer
++&#9;svc, f := newAuditedService(t, 3, AuditJournalOptions{Metrics: m, Logger: slog.New(slog.NewTextHandler(&amp;logs, nil))})
++&#9;ctx := context.Background()
++&#9;owner, _ := f.user()
++&#9;member, _ := f.user()
++&#9;g := f.group(owner)
++&#9;f.member(g, member, access.RoleMember)
++&#9;target := mustUser(t, newUUID())
++
++&#9;_, healthy := svc.Add(ctx, member, g, target, access.RoleReader)
++&#9;if _, err := f.db.Exec(`ALTER TABLE audit_denial_windows RENAME TO gone`); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;_, broken := svc.Add(ctx, member, g, target, access.RoleReader)
++&#9;if healthy == nil || broken == nil || healthy.Error() != broken.Error() || !errors.Is(broken, ErrForbidden) {
++&#9;&#9;t.Fatalf(&quot;refusals differ: %v / %v&quot;, healthy, broken)
++&#9;}
++&#9;if s := m.Snapshot(); s.DenialsRecorded != 1 || s.DenialsAggregated != 0 || s.WriteFailuresDeny != 1 {
++&#9;&#9;t.Fatalf(&quot;metrics = %+v&quot;, s)
++&#9;}
++&#9;// The counters serve refusals only: an allowed change keeps its own row,
++&#9;// committed with the change, while they are down.
++&#9;newcomer, _ := f.user()
++&#9;if _, err := svc.Add(ctx, owner, g, newcomer, access.RoleReader); err != nil {
++&#9;&#9;t.Fatalf(&quot;an allowed change depends on the counters: %v&quot;, err)
++&#9;}
++&#9;if ev := f.events(); len(ev) != 2 || ev[1].Outcome != &quot;allow&quot; || ev[1].ResourceID != newcomer.String() {
++&#9;&#9;t.Fatalf(&quot;events = %+v, want the first refusal and the allowed change&quot;, ev)
++&#9;}
++&#9;_, _ = f.db.Exec(`ALTER TABLE gone RENAME TO audit_denial_windows`)
++&#9;if strings.Contains(logs.String(), &quot;gone&quot;) || strings.Contains(logs.String(), target.String()) {
++&#9;&#9;t.Fatalf(&quot;log leaks: %q&quot;, logs.String())
++&#9;}
++}
++
++func TestAuditReadinessNeedsTheCounters(t *testing.T) {
++&#9;ctx := context.Background()
++&#9;j := NewAuditJournal(AuditJournalOptions{})
++&#9;db := newDB(t, 2, append(append([]string{}, migrationPaths...), auditMigration)...) // 0027 without 0046
++&#9;if err := j.Ready(ctx, db); err == nil {
++&#9;&#9;t.Fatal(&quot;a database without migration 0046 must stop the mount&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/migrations/README.md#L1">gateway/migrations/README.md:1</a><details><summary>Source changes · +26 −0</summary><pre>diff --git a/gateway/migrations/README.md b/gateway/migrations/README.md
+index 9237933..3e7ff8b 100644
+--- a/gateway/migrations/README.md
++++ b/gateway/migrations/README.md
+@@ -73,6 +73,32 @@ psql &quot;$DATABASE_URL&quot; -v ON_ERROR_STOP=1 -f sql/0001_identity_tenancy.up.sql
+ psql &quot;$DATABASE_URL&quot; -v ON_ERROR_STOP=1 -f sql/0001_identity_tenancy.down.sql
+ ```
+
++## Journal d&#x27;audit : 0046, refus répétés (#46)
++
++`sql/0046_audit_denial_aggregation.up.sql` (après `0027_audit`) ajoute
++`audit_denial_windows` : un compteur par (tenant, compte, opération, raison,
++fenêtre) qui pointe vers l&#x27;événement de premier refus de `audit_events`
++(`first_event_id`, sans clé étrangère). Le journal n&#x27;est pas modifié. Le compteur
++ne peut que croître (déclencheur), ne porte que des UUID, des dates, un entier et
++deux codes de syntaxe stricte, et n&#x27;est supprimé que par la purge de rétention :
++un déclencheur `AFTER DELETE` sur `audit_events` retire les compteurs des
++événements que la purge vient de supprimer, quelle que soit la coupure.
++
++0046 ne remplace pas `audit_purge_before()`. La migration 0028 (plancher de
++720 heures de la purge) réécrit cette fonction ; les deux migrations s&#x27;appliquent
++donc dans n&#x27;importe quel ordre, et le plancher comme la purge des compteurs
++tiennent dans les deux cas. `0046_audit_denial_aggregation.down.sql` supprime les
++compteurs et laisse les événements ; il est rejouable et sans effet si 0027 a déjà
++été annulée.
++
++```bash
++psql &quot;$DATABASE_URL&quot; -v ON_ERROR_STOP=1 -f sql/0046_audit_denial_aggregation.up.sql
++psql &quot;$DATABASE_URL&quot; -v ON_ERROR_STOP=1 -f sql/0046_audit_denial_aggregation.down.sql
++```
++
++Les tests (`internal/audit/pgstore/denial*_test.go`) tournent sur PostgreSQL
++Docker éphémère, y compris l&#x27;ordre 0027, 0028, 0046 et l&#x27;ordre inverse.
++
+ ## Tests reproductibles
+
+ Prérequis : Docker local et l&#x27;image PostgreSQL utilisée par défaut</pre></details></section>
+<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/migrations/sql/0046_audit_denial_aggregation.down.sql#L7">gateway/migrations/sql/0046_audit_denial_aggregation.down.sql:7</a><details><summary>Source changes · +12 −0</summary><pre>diff --git a/gateway/migrations/sql/0046_audit_denial_aggregation.down.sql b/gateway/migrations/sql/0046_audit_denial_aggregation.down.sql
+new file mode 100644
+index 0000000..c33b6be
+--- /dev/null
++++ b/gateway/migrations/sql/0046_audit_denial_aggregation.down.sql
+@@ -0,0 +1,12 @@
++-- Rollback of 0046_audit_denial_aggregation. It drops the counters of the
++-- repeated refusals with their rows: the events of the journal, including the
++-- first refusal of every window, stay. Safe when 0027 was rolled back first
++-- (the trigger went with the journal table) and when run twice.
++BEGIN;
++
++DROP TRIGGER IF EXISTS audit_events_purge_denial_windows ON audit_events;
++DROP TABLE IF EXISTS audit_denial_windows;
++DROP FUNCTION IF EXISTS audit_denial_windows_purge();
++DROP FUNCTION IF EXISTS audit_denial_windows_guard();
++
++COMMIT;</pre></details></section>
+<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/3fc48256915a78c5fee8fa6efcfe995f69c0c68b/gateway/migrations/sql/0046_audit_denial_aggregation.up.sql#L25">gateway/migrations/sql/0046_audit_denial_aggregation.up.sql:25</a><details><summary>Source changes · +145 −0</summary><pre>diff --git a/gateway/migrations/sql/0046_audit_denial_aggregation.up.sql b/gateway/migrations/sql/0046_audit_denial_aggregation.up.sql
+new file mode 100644
+index 0000000..a421fc1
+--- /dev/null
++++ b/gateway/migrations/sql/0046_audit_denial_aggregation.up.sql
+@@ -0,0 +1,145 @@
++-- 0046_audit_denial_aggregation: bounded volume for repeated refusals in the
++-- audit journal (#46, follow-up of #27 and of the review of #43).
++--
++-- A refused request used to write one audit_events row, so an account that
++-- repeats a refusal (a script, a retry loop, a hostile client) could fill the
++-- journal of a tenant, and push the traces of the other accounts out of
++-- their retention. From now on the gateway writes the FIRST refusal of a
++-- (tenant, account, operation, reason) in a time window as a normal, immutable
++-- audit_events row, and counts the repeats of that window here.
++--
++-- audit_events is NOT touched: no column, no constraint, no trigger, and above
++-- all not audit_purge_before(). Another migration (0028, the 30 day floor of the
++-- purge) replaces the body of that function; this one neither depends on its
++-- text nor rewrites it, so both can be applied in either order. The counters
++-- leave with the events through an AFTER DELETE trigger on audit_events instead.
++--
++-- Typed data only, like 0027: UUIDs, timestamps, a bigint and two short codes
++-- constrained to a strict syntax. There is no text a prompt, a token or a
++-- secret could be written in.
++--
++-- Requires 0027_audit. 0046_audit_denial_aggregation.down.sql removes the
++-- counters (the events are kept).
++BEGIN;
++
++DO $guard$
++BEGIN
++    IF to_regclass(&#x27;public.audit_events&#x27;) IS NULL THEN
++        RAISE EXCEPTION &#x27;0046_audit_denial_aggregation requires 0027_audit&#x27;
++            USING ERRCODE = &#x27;undefined_table&#x27;;
++    END IF;
++END;
++$guard$;
++
++CREATE TABLE audit_denial_windows (
++    tenant_id uuid NOT NULL,
++    actor_id uuid NOT NULL,
++    -- The attempted operation and the closed refusal code of the first event
++    -- (the same values as audit_events.operation and .reason; the event insert
++    -- that accompanies every new row enforces the closed sets).
++    operation text NOT NULL,
++    reason text NOT NULL,
++    -- Start of the fixed window, computed by the gateway from the event time
++    -- (the same for every replica): the window is part of the key, so a replica
++    -- needs no coordination to agree on it.
++    window_start timestamptz NOT NULL,
++    -- The audit_events row of the first refusal of the window. No foreign key:
++    -- the journal and this table are purged on their own, and the purge of the
++    -- journal must never be blocked by a counter.
++    first_event_id uuid NOT NULL,
++    first_seen_at timestamptz NOT NULL,
++    last_seen_at timestamptz NOT NULL,
++    -- Refusals seen in the window, the first one included: 1 + the repeats that
++    -- were not written as events.
++    occurrences bigint NOT NULL,
++    PRIMARY KEY (tenant_id, actor_id, operation, reason, window_start),
++    CONSTRAINT audit_denial_windows_tenant_id_not_nil CHECK (tenant_id &lt;&gt; &#x27;00000000-0000-0000-0000-000000000000&#x27;),
++    CONSTRAINT audit_denial_windows_actor_id_not_nil CHECK (actor_id &lt;&gt; &#x27;00000000-0000-0000-0000-000000000000&#x27;),
++    CONSTRAINT audit_denial_windows_operation_syntax CHECK (operation ~ &#x27;\A[a-z][a-z_.]{0,47}\Z&#x27;),
++    CONSTRAINT audit_denial_windows_reason_syntax CHECK (reason ~ &#x27;\A[a-z][a-z0-9_]{0,47}\Z&#x27;),
++    CONSTRAINT audit_denial_windows_seen_order CHECK (first_seen_at &gt;= window_start AND last_seen_at &gt;= first_seen_at),
++    CONSTRAINT audit_denial_windows_occurrences_positive CHECK (occurrences &gt;= 1)
++);
++
++COMMENT ON TABLE audit_denial_windows IS
++    &#x27;Counters of the repeated refusals folded into the first refusal of a window (audit_events.id = first_event_id). Typed columns only. Counters only grow and are removed with the events they count.&#x27;;
++
++-- The journal read and the purge join on the first event; one counter per first
++-- event.
++CREATE UNIQUE INDEX audit_denial_windows_first_event_idx ON audit_denial_windows (first_event_id);
++
++-- A counter may only grow: no statement changes who or what it counts, lowers
++-- it, or deletes it outside the retention purge. Like the journal guard this
++-- stops mistakes and ad hoc statements; privileges keep the gateway role out
++-- (it gets SELECT, INSERT and UPDATE, never DELETE or TRUNCATE).
++CREATE FUNCTION audit_denial_windows_guard()
++RETURNS trigger
++LANGUAGE plpgsql
++AS $$
++BEGIN
++    IF TG_OP = &#x27;UPDATE&#x27; THEN
++        IF NEW.tenant_id = OLD.tenant_id
++           AND NEW.actor_id = OLD.actor_id
++           AND NEW.operation = OLD.operation
++           AND NEW.reason = OLD.reason
++           AND NEW.window_start = OLD.window_start
++           AND NEW.first_event_id = OLD.first_event_id
++           AND NEW.first_seen_at = OLD.first_seen_at
++           AND NEW.occurrences &gt;= OLD.occurrences
++           AND NEW.last_seen_at &gt;= OLD.last_seen_at THEN
++            RETURN NEW;
++        END IF;
++        RAISE EXCEPTION &#x27;audit_denial_windows only counts up (UPDATE refused)&#x27;
++            USING ERRCODE = &#x27;insufficient_privilege&#x27;;
++    END IF;
++    IF TG_OP = &#x27;DELETE&#x27; AND coalesce(current_setting(&#x27;audit.purge&#x27;, true), &#x27;&#x27;) = &#x27;on&#x27; THEN
++        RETURN OLD;
++    END IF;
++    RAISE EXCEPTION &#x27;audit_denial_windows is purged with the audit journal only (% refused)&#x27;, TG_OP
++        USING ERRCODE = &#x27;insufficient_privilege&#x27;;
++END;
++$$;
++
++CREATE TRIGGER audit_denial_windows_guard_row
++    BEFORE UPDATE OR DELETE ON audit_denial_windows
++    FOR EACH ROW EXECUTE FUNCTION audit_denial_windows_guard();
++
++CREATE TRIGGER audit_denial_windows_no_truncate
++    BEFORE TRUNCATE ON audit_denial_windows
++    FOR EACH STATEMENT EXECUTE FUNCTION audit_denial_windows_guard();
++
++-- The retention purge of the counters: a counter lives and dies with the first
++-- event it counts. It runs after the statement that removes expired events
++-- inside audit_purge_before(), and only then (that function sets the
++-- transaction local flag &#x27;audit.purge&#x27; for its DELETE). It removes the counters
++-- whose first event that very statement deleted, whatever the cutoff was, so
++-- it neither needs nor reads the text of audit_purge_before() and keeps working
++-- when another migration replaces its body.
++--
++-- The repeats a counter holds are dated by the window of their first event, not
++-- one by one: they leave with it, at most one window (one hour by default)
++-- before their own age reaches the cutoff.
++CREATE FUNCTION audit_denial_windows_purge()
++RETURNS trigger
++LANGUAGE plpgsql
++SECURITY DEFINER
++SET search_path = pg_catalog, pg_temp
++AS $$
++BEGIN
++    IF coalesce(current_setting(&#x27;audit.purge&#x27;, true), &#x27;&#x27;) = &#x27;on&#x27; THEN
++        DELETE FROM public.audit_denial_windows w
++        USING purged_events p
++        WHERE w.first_event_id = p.id AND w.tenant_id = p.tenant_id;
++    END IF;
++    RETURN NULL;
++END;
++$$;
++
++REVOKE ALL ON FUNCTION audit_denial_windows_purge() FROM PUBLIC;
++
++CREATE TRIGGER audit_events_purge_denial_windows
++    AFTER DELETE ON audit_events
++    REFERENCING OLD TABLE AS purged_events
++    FOR EACH STATEMENT EXECUTE FUNCTION audit_denial_windows_purge();
++
++COMMIT;</pre></details></section>
+</main>
