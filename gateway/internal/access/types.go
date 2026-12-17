@@ -123,7 +123,8 @@ type Target struct {
 	Role Role
 }
 
-// KagentLevel is the strongest right kagent reports for the actor. Its zero
+// KagentLevel is the strongest grant verified for this actor, tenant, resource
+// and action. Never reuse a grant across sessions or operations. Its zero
 // value is KagentUnavailable so that a forgotten field fails closed.
 type KagentLevel int
 

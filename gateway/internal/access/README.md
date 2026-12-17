@@ -16,7 +16,7 @@ La première règle qui échoue refuse.
 3. L'acteur doit avoir une adhésion de ce tenant, à son nom, avec un rôle connu.
 4. Un tenant personnel est réservé à son propriétaire enregistré, avec le rôle
    `owner`. Aucun autre compte, aucun autre rôle.
-5. Un groupe archivé refuse toute activité sauf `tenant.view` et `membership.leave`.
+5. Un groupe archivé refuse toute activité sauf `tenant.view`, `membership.leave` et la répétition de `tenant.archive` par son propriétaire.
 6. La matrice ci-dessous. Les actions réservées aux groupes sont refusées dans
    un tenant personnel.
 7. Règles propres à l'action (créateur, partage, hiérarchie des rôles).
@@ -73,7 +73,7 @@ relâchent en changeant une ligne de `matrix.go`.
 - H6. `membership.list` est réservé à owner et admin.
 - H7. `tenant.rename` pour owner et admin, `tenant.archive` pour owner seul
   (#8). L'état archivé n'est pas dans la migration 0001 : l'appelant le fournit.
-- H8. Un groupe archivé permet encore de le consulter et de le quitter.
+- H8. Un groupe archivé permet encore de le consulter et de le quitter. Le propriétaire peut répéter l’archivage sans nouvelle écriture.
 - H9. Une action qui passe par kagent exige `KagentLevel` suffisant. La valeur
   zéro est `KagentUnavailable` : rien ne passe, erreur `ErrUnavailable`
   (service indisponible), sans repli. Les actions purement SQL (adhésions,

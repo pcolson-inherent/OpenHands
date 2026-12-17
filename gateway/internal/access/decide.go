@@ -33,7 +33,8 @@ func Decide(r Request) Decision {
 	if r.Tenant.Kind == KindPersonal && (r.Tenant.PersonalOwner != r.Actor || m.Role != RoleOwner) {
 		return deny(ReasonPersonalPrivate)
 	}
-	if r.Tenant.Archived && r.Action != ActionTenantView && r.Action != ActionMembershipLeave {
+	if r.Tenant.Archived && r.Action != ActionTenantView &&
+		r.Action != ActionTenantArchive && r.Action != ActionMembershipLeave {
 		return deny(ReasonTenantArchived)
 	}
 	if rl.groupOnly && r.Tenant.Kind != KindGroup {

@@ -605,7 +605,7 @@ func TestMembershipHierarchy(t *testing.T) {
 
 func TestArchivedGroupRefusesAllActivity(t *testing.T) {
 	f := newFx(t)
-	stillAllowed := map[access.Action]bool{access.ActionTenantView: true, access.ActionMembershipLeave: true}
+	stillAllowed := map[access.Action]bool{access.ActionTenantView: true, access.ActionTenantArchive: true, access.ActionMembershipLeave: true}
 	for _, role := range allRoles {
 		for _, a := range access.Actions() {
 			r := f.legit(role, a)
