@@ -143,7 +143,7 @@ type testDatabase struct {
 }
 
 // newDatabase returns a new empty database. With migrate, migrations 0001
-// (identity), 0002 (groups) and 0003 (sessions) are applied, the schema the gateway requires.
+// (identity), 0002 (groups) 0003 (sessions) and 0027 (audit) are applied, the schema the gateway requires.
 func newDatabase(t *testing.T, migrate bool) testDatabase {
 	t.Helper()
 	requirePostgres(t)
@@ -166,7 +166,7 @@ func newDatabase(t *testing.T, migrate bool) testDatabase {
 	}
 	t.Cleanup(func() { db.Close() })
 	if migrate {
-		for _, m := range []string{"0001_identity_tenancy.up.sql", "0002_groups.up.sql", "0003_sessions.up.sql"} {
+		for _, m := range []string{"0001_identity_tenancy.up.sql", "0002_groups.up.sql", "0003_sessions.up.sql", "0027_audit.up.sql"} {
 			if _, err := db.ExecContext(ctx, readMigration(t, m)); err != nil {
 				t.Fatalf("apply %s: %v", m, err)
 			}

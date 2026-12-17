@@ -108,10 +108,13 @@ type step func(c call) (status int, body any, err error)
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
-	w.Header().Set("X-Request-Id", hex.EncodeToString(id))
+	requestID := hex.EncodeToString(id)
+	w.Header().Set("X-Request-Id", requestID)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	h.mux.ServeHTTP(w, r)
+	// The id issued here, never a client header, correlates the response, the
+	// log line and the journal entries of this request.
+	h.mux.ServeHTTP(w, r.WithContext(WithCorrelation(r.Context(), requestID)))
 }
 
 func (h *handler) route(methods map[string]step) http.HandlerFunc {

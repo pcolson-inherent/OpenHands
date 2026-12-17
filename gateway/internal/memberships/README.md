@@ -116,6 +116,62 @@ dans les journaux), 404 compte à ajouter inconnu (pour un gestionnaire
 seulement), 409 `owner_must_transfer` ou `conflict`, 503 pour toute autre
 défaillance (base, archivage inconnu). Erreurs en `application/problem+json`.
 
+## Journal d'audit (#27), activation explicite
+
+En mode `groups` ou `both`, la gateway exige la migration `0027_audit` et active
+le journal pour chaque mutation. La politique `personal` interdit ces mutations
+et ne requiert pas cette migration. Un appelant qui construit directement le
+service doit fournir `WithJournal` ou `Config.Journal` pour activer le journal.
+
+```go
+// À l'intégration, au montage :
+memberships.NewPostgresHandler(memberships.Config{
+    DB: db, Sessions: sessionManager, Policy: cfg.Auth.Policy,
+    Journal: memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: logger}),
+})
+// ou, avec le service seul :
+memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
+```
+
+| Événement | Écriture | Si elle échoue |
+|---|---|---|
+| `Add`, `ChangeRole`, `Remove`, `Leave`, `TransferOwnership` autorisés | dans **la transaction de la mutation**, après l'écriture et avant le commit (`audit/pgstore.NewAppender(tx)`) | rien n'est changé : `ErrUnavailable` (503) |
+| refus de `access.Decide` par un tenant existant | **après le rollback**, sur le pool, par une écriture à part, même si la requête a été annulée entre-temps | le refus reste le même 403 ; l'échec est signalé par le journal |
+
+- Une entrée contient : horloge serveur, identifiant d'événement aléatoire,
+  corrélation, compte de la session, tenant du chemin, action, issue, code de
+  raison fermé, compte cible, rôle avant et après. Rien d'autre n'a de colonne :
+  ni en-tête, ni cookie, ni jeton, ni sujet OIDC, ni adresse e-mail, ni message
+  d'erreur du pilote (le journal technique ne reçoit que le SQLSTATE).
+- Les rôles : `Add` (aucun puis rôle accordé), `ChangeRole` (avant, après),
+  `Remove` (rôle retiré, aucun), `TransferOwnership` (rôle de l'héritier avant,
+  `owner` ; la rétrogradation de l'acteur en `admin` en découle), `Leave` sans
+  rôle (le vocabulaire de #27 n'en porte pas pour ce départ). Un rôle hors des
+  quatre rôles stockés n'est jamais copié.
+- Corrélation : `NewHandler` fixe `X-Request-Id`, généré par le serveur, comme
+  corrélation de la requête (`WithCorrelation`). Aucun en-tête du client n'est
+  lu. Un appel direct au service sans identifiant, ou avec un identifiant qui
+  n'a pas la forme serveur (hexadécimal et tirets, 16 à 64 caractères), reçoit un
+  identifiant frais.
+- Un refus est rattaché au tenant visé, jamais à celui du demandeur. Ne sont
+  pas tracés : un tenant inexistant (pas de journal où écrire), la politique
+  `personal` (fermée avant toute lecture), un compte à ajouter introuvable, un
+  conflit ou une panne : ce ne sont pas des refus d'accès.
+- `Config.Journal` non nul : le constructeur appelle `Journal.Ready` et échoue si
+  `audit_events` est absente ou si le rôle de la gateway n'a pas `INSERT`
+  (`INSERT` et `SELECT` suffisent, voir `audit/README.md`). Le montage ne démarre
+  donc pas sans pouvoir tracer.
+- Seuls `journal_audit.go` et `journal_audit_test.go` importent `internal/audit`.
+  Sans #27 dans l'arbre, ces deux fichiers sont à écarter : le reste du paquet
+  (`journal.go`, le port `Journal`, `WithJournal`) compile et passe ses tests.
+
+Tests : `journal_test.go` (port, avec un journal factice : atomicité, ordre
+transaction et rollback, corrélation, aucune trace pour les cas hors périmètre) et
+`journal_audit_test.go` (PostgreSQL réel avec 0001, 0002 et 0027 : événements
+lisibles par `audit.Reader`, rôle `INSERT` + `SELECT` seulement, aucun secret,
+cohérence sous concurrence). Une panne simulée du journal (déclencheur qui
+lève) doit annuler chaque mutation.
+
 ## kagent
 
 Aucun appel à kagent : ces actions sont purement SQL et `Decide` reçoit le
@@ -165,7 +221,8 @@ politique `personal` ouverte, ces tests échouent (vérifié par mutation).
 Aucune nouvelle dépendance : `go.mod` de la gateway porte déjà pgx v5.13.0 et ses
 indirectes. Seuls les tests importent le driver, `groups/pgstore` et
 `groups` ; le code de production importe `access`, `tenant`, `httpapi` et
-`provision` (types `Policy` seulement).
+`provision` (types `Policy` seulement), et, pour le seul `journal_audit.go`,
+`audit` et `audit/pgstore` (#27).
 
 ## Limites
 
@@ -174,6 +231,10 @@ indirectes. Seuls les tests importent le driver, `groups/pgstore` et
   ouverts (#18) et la purge des conversations restent à faire.
 - Pas de synchronisation des groupes Keycloak : un second propriétaire ne peut
   apparaître que par un autre chemin (aucun ici), d'où la garde défensive.
+- Journal : pas de limitation de débit des refus (un compte peut remplir le
+  journal d'un tenant dont il connaît l'identifiant, voir `audit/README.md`) ;
+  un refus dont le tenant n'existe pas n'est pas tracé ; la rétrogradation de
+  l'ancien propriétaire lors d'un transfert n'a pas d'événement propre.
 - Un propriétaire d'un groupe archivé ne peut ni transférer (groupe archivé) ni
   partir (propriétaire) : règle de `Decide`, inchangée ici.
 - Aucun test ne tourne contre un vrai serveur kagent : aucune de ces actions n'en

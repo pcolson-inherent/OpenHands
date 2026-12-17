@@ -82,7 +82,7 @@ With `GATEWAY_AUTH_ENABLED=true`, set the following values before startup.
 | `GATEWAY_LOGIN_STARTS_TOTAL` | no | Per-minute limit at least as large as the peer limit, default 800. |
 
 Apply migrations 0001 and 0003 before startup. For `groups` or `both`, also
-apply 0002 after 0001. Existing session tables can stay in place. The gateway checks for the
+apply 0002 and 0027 after 0001. Existing session tables can stay in place. The gateway checks for the
 required tables, column names and types. It never runs migrations or validates
 every database constraint. Terminate TLS at the
 ingress and keep the HTTP listener private. Register the public origin plus
@@ -152,3 +152,12 @@ Run the suite from gateway with Docker to require both durable stores.
 ```sh
 GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
 ```
+
+## Group membership audit
+
+Apply migration `0027_audit` before starting managed mode with policy
+`groups` or `both`. Grant the gateway role SELECT and INSERT on audit_events.
+Keep purge privileges on a separate platform role. Allowed changes and
+their audit entries commit together. Access denials are logged after rollback.
+If the journal is unavailable, the gateway rejects changes and still denies
+unauthorized requests. Personal-only deployments do not require this migration.

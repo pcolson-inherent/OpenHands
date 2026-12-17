@@ -34,4 +34,8 @@
 // touching the global router.
 //
 // These routes are local to the managed gateway and never call kagent.
+// Journal (optional, issue #27): WithJournal or Config.Journal traces each
+// allowed mutation through its own transaction (no change without its trace)
+// and each refusal of the access core after the rollback. It is off unless
+// given, and only journal_audit.go needs the audit package.
 package memberships

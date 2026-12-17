@@ -1,10 +1,13 @@
 package memberships
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/httpapi"
 	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
@@ -27,7 +30,17 @@ type Config struct {
 	Policy provision.Policy
 	// Logger receives one line per request outcome. Optional.
 	Logger *slog.Logger
+	// Journal activates the trace of the membership mutations and refusals
+	// (issue #27, see Journal and NewAuditJournal). Optional: nil leaves the
+	// handler exactly as it is without it, and migration 0027 is not needed.
+	// When set, the journal must be ready on DB (migration 0027 applied,
+	// INSERT granted) or the constructor fails: a mount that was asked to
+	// trace never starts without being able to.
+	Journal Journal
 }
+
+// journalReadyTimeout bounds the readiness check of an enabled journal.
+const journalReadyTimeout = 10 * time.Second
 
 // NewPostgresHandler builds the membership API for the managed gateway: the
 // session identity (issuer, subject) is resolved to the account in
@@ -45,7 +58,16 @@ func NewPostgresHandler(cfg Config) (http.Handler, error) {
 	if cfg.Sessions == nil {
 		return nil, errors.New("memberships: nil session authenticator")
 	}
-	svc, err := NewService(cfg.DB, PostgresArchiveGuard(), cfg.Policy)
+	var opts []ServiceOption
+	if cfg.Journal != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), journalReadyTimeout)
+		defer cancel()
+		if err := cfg.Journal.Ready(ctx, cfg.DB); err != nil {
+			return nil, fmt.Errorf("memberships: the journal is enabled but not ready: %w", err)
+		}
+		opts = append(opts, WithJournal(cfg.Journal))
+	}
+	svc, err := NewService(cfg.DB, PostgresArchiveGuard(), cfg.Policy, opts...)
 	if err != nil {
 		return nil, err
 	}
