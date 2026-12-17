@@ -57,12 +57,17 @@ accounts or two spaces.
   backend id is therefore keyed by account and space. While access is being
   checked, unavailable or refused, or the space is not listed, there is no
   backend at all.
-- **Leaving a space** drops the cached data nothing observes any more. The
-  space now shown keeps its own.
+- **Leaving a space** removes queries without observers at the time of the
+  switch, except the access check. Still-observed queries follow the normal
+  garbage collection schedule once detached. Backend keys isolate their data.
+  The current managed workspace does not mount Canvas conversation caches.
 - **Signing out** (after the gateway accepts it) clears the registry, every
   cached query and Canvas keys in `localStorage` and `sessionStorage`
-  (`openhands-*`, `oh:*`, `conversation-state-*` and `archived-conversations`).
-  Language and unrelated applications’ keys survive. A refused sign out clears nothing.
+  (`openhands-*`, `oh:*`, `conversation-state-*`, `pending-task-draft-*`,
+  `conversation-draft-revision-*`, `archived-conversations`, `pinned-conversations`,
+  `home-store` and `conversation-panel-preferences`).
+  Language and unrelated applications’ keys survive. This storage cleanup
+  leaves cookies and third-party analytics keys alone. A refused sign out clears nothing.
 - **A lost session** (401, expiry) clears the same data, keeping only the
   access check the sign in screen still observes.
 - **A different account** than the one the page showed (the session cookie

@@ -11,6 +11,15 @@ import {
 } from "#/api/gateway/managed-purge";
 import { purgeManagedBrowserStorage } from "#/api/gateway/managed-storage";
 import { GATEWAY_QUERY_KEYS } from "#/hooks/query/query-keys";
+import { useHomeStore } from "#/stores/home-store";
+import { usePinnedConversationsStore } from "#/stores/pinned-conversations-store";
+import { useArchivedConversationsStore } from "#/stores/archived-conversations-store";
+import { useConversationPanelPreferencesStore } from "#/stores/conversation-panel-preferences-store";
+import {
+  markConversationDraftEdited,
+  setConversationState,
+  setPendingTaskDraft,
+} from "#/utils/conversation-local-storage";
 
 const SCOPE = {
   issuer: "https://sso.example/realms/canvas",
@@ -18,8 +27,14 @@ const SCOPE = {
   tenantId: "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
 };
 
+function storeKey(store: { persist: { getOptions(): { name?: string } } }) {
+  const { name } = store.persist.getOptions();
+  if (!name) throw new Error("Missing persistence key");
+  return name;
+}
+
 function fillStorage() {
-  window.localStorage.setItem("openhands-pinned-conversations", "[1]");
+  window.localStorage.setItem(storeKey(usePinnedConversationsStore), "[1]");
   window.localStorage.setItem("oh:home-prompt-draft", "secret draft");
   window.sessionStorage.setItem("openhands-active-backend", "{}");
   window.localStorage.setItem("i18nextLng", "fr");
@@ -49,6 +64,26 @@ describe("managed browser storage purge", () => {
     expect(window.localStorage.length).toBe(1);
     expect(window.localStorage.getItem("i18nextLng")).toBe("fr");
     expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("clears the persisted Canvas stores and conversation drafts on logout", () => {
+    const stores = [
+      useHomeStore,
+      usePinnedConversationsStore,
+      useArchivedConversationsStore,
+      useConversationPanelPreferencesStore,
+    ];
+    for (const store of stores) {
+      localStorage.setItem(storeKey(store), "private");
+    }
+    setPendingTaskDraft("pending", "private");
+    markConversationDraftEdited("conversation");
+    setConversationState("conversation", { draftMessage: "private" });
+    expect(localStorage.length).toBe(stores.length + 3);
+
+    purgeManagedBrowserData(new QueryClient());
+
+    expect(Object.keys(localStorage)).toEqual([]);
   });
 
   it("preserves unrelated storage on a shared origin", () => {

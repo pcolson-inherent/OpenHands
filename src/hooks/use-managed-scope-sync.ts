@@ -15,8 +15,8 @@ import type { GatewayAccess } from "./query/use-gateway-access";
  * for the signed in account and the space the URL opens, and none while the
  * access is being checked, unavailable or refused.
  *
- * - Leaving a space drops the data nothing observes any more, so a space never
- *   sees what another one cached.
+ * - Leaving a space drops queries already without observers. Queries still
+ *   observed remain isolated by their keys until normal garbage collection.
  * - A session that is gone drops everything the account cached.
  * - A different account than the one this page showed (changed in another tab)
  *   drops everything and reloads, so nothing held in memory survives.
@@ -60,7 +60,7 @@ export function useManagedScopeSync(
     shownAccount.current = account;
 
     if (tenantId === null) {
-      // The space is gone (left, archived, refused): drop what it cached.
+      // The space is gone (left, archived, refused): drop inactive queries.
       if (shownTenant.current !== null)
         purgeInactiveManagedQueries(queryClient);
       shownTenant.current = null;

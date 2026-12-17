@@ -1,7 +1,21 @@
 import { isGatewayEnabled } from "./gateway-config";
 
 // Other applications can share this origin. Only remove Canvas data.
-const CANVAS_PREFIXES = ["openhands-", "oh:", "conversation-state-"];
+// Do not import persisted stores here. They hydrate on import, before cleanup.
+// The purge tests check these names against the stores and real draft writers.
+const CANVAS_KEYS = new Set([
+  "archived-conversations",
+  "pinned-conversations",
+  "home-store",
+  "conversation-panel-preferences",
+]);
+const CANVAS_PREFIXES = [
+  "openhands-",
+  "oh:",
+  "conversation-state-",
+  "pending-task-draft-",
+  "conversation-draft-revision-",
+];
 
 function clearStorage(name: "localStorage" | "sessionStorage"): number {
   let removed = 0;
@@ -15,7 +29,7 @@ function clearStorage(name: "localStorage" | "sessionStorage"): number {
     }
     for (const key of keys) {
       if (
-        key === "archived-conversations" ||
+        CANVAS_KEYS.has(key) ||
         CANVAS_PREFIXES.some((prefix) => key.startsWith(prefix))
       ) {
         storage.removeItem(key);
