@@ -69,8 +69,8 @@ func (s *Store) InTx(ctx context.Context, fn func(provision.Tx) error) error {
 	if err != nil {
 		return retryable(err)
 	}
+	defer tx.Rollback() // Also release the connection if the callback panics.
 	if err := fn(&pgTx{tx: tx}); err != nil {
-		_ = tx.Rollback()
 		return retryable(err)
 	}
 	if err := tx.Commit(); err != nil {

@@ -413,3 +413,24 @@ func TestOIDCLoginsKeepTheSameSpaceAndStoreNoEmail(t *testing.T) {
 		rows.Close()
 	}
 }
+
+func TestPanicReleasesTheOnlyConnectionBeforeContextCancellation(t *testing.T) {
+	db := openDB(t, 1)
+	store, _ := pgstore.New(db)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	boom := errors.New("callback panic")
+	func() {
+		defer func() {
+			if recover() != boom {
+				t.Fatal("callback panic did not propagate")
+			}
+		}()
+		_ = store.InTx(ctx, func(provision.Tx) error { panic(boom) })
+	}()
+	probe, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if err := db.PingContext(probe); err != nil {
+		t.Fatalf("connection unavailable after panic: %v", err)
+	}
+}
