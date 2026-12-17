@@ -1,0 +1,220 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/pcolson-inherent/openhands/gateway/internal/config"
+	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
+	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
+	provisionpg "github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore"
+	"github.com/pcolson-inherent/openhands/gateway/internal/session"
+	sessionpg "github.com/pcolson-inherent/openhands/gateway/internal/session/pgstore"
+)
+
+const (
+	// startupTimeout bounds the connection and the schema check at start.
+	startupTimeout = 15 * time.Second
+	// healthTimeout bounds one readiness probe of the database.
+	healthTimeout = 2 * time.Second
+	// purgeTimeout bounds one cleanup of expired login transactions.
+	purgeTimeout = 30 * time.Second
+
+	defaultTransactionPurgeInterval = time.Minute
+)
+
+// requiredTables is the schema the gateway needs and never creates: the
+// identity and tenancy tables (migration 0001) and the shared session and login
+// transaction tables (migration 0003).
+var requiredTables = []string{
+	"users", "external_references", "tenants", "memberships",
+	"web_sessions", "web_session_keys", "oidc_login_transactions",
+}
+
+// managedStack is the browser authentication wired to PostgreSQL. It is built
+// before the listener opens and owns the database pool.
+type managedStack struct {
+	logger *slog.Logger
+	pool   *pgxpool.Pool
+	db     *sql.DB
+
+	sessions     *session.Manager
+	auth         *oidc.Authenticator
+	transactions *sessionpg.TransactionStore
+
+	purgeEvery time.Duration
+	closeOnce  sync.Once
+}
+
+// wireManaged connects to PostgreSQL, checks that the schema is applied (it
+// never migrates) and builds the shared stores, the provisioning session
+// creator, the session manager and the OIDC authenticator. The provisioner sits
+// in front of the session manager, so no session exists for an account that
+// could not be provisioned.
+func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov overrides) (*managedStack, error) {
+	// ParseConfig and the driver errors may quote the DSN: keep only a static
+	// message for a parse failure.
+	pcfg, err := pgxpool.ParseConfig(cfg.DatabaseURL.Reveal())
+	if err != nil {
+		return nil, errors.New(config.EnvDatabaseURL + ": is not a valid PostgreSQL connection string")
+	}
+	pcfg.MaxConns = int32(cfg.DBMaxConns)
+
+	startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	pool, err := pgxpool.NewWithConfig(startCtx, pcfg)
+	if err != nil {
+		return nil, fmt.Errorf("database pool: %w", err)
+	}
+	m := &managedStack{logger: logger, pool: pool, db: stdlib.OpenDBFromPool(pool), purgeEvery: defaultTransactionPurgeInterval}
+	if ov.transactionPurgeInterval > 0 {
+		m.purgeEvery = ov.transactionPurgeInterval
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			m.close()
+		}
+	}()
+
+	if err := m.db.PingContext(startCtx); err != nil {
+		return nil, fmt.Errorf("database is unreachable: %w", err)
+	}
+	if err := requireSchema(startCtx, m.db); err != nil {
+		return nil, err
+	}
+
+	key := []byte(cfg.SessionKey.Reveal())
+	m.transactions, err = sessionpg.NewTransactionStore(m.db, sessionpg.TransactionOptions{
+		Key: key, MaxTransactions: cfg.MaxLoginTransactions,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("login transaction store: %w", err)
+	}
+	sessionStore, err := sessionpg.NewSessionStore(m.db, sessionpg.SessionOptions{MaxSessions: cfg.MaxSessions})
+	if err != nil {
+		return nil, fmt.Errorf("session store: %w", err)
+	}
+
+	sessionCfg := session.Config{
+		Store:          sessionStore,
+		TokenKey:       key,
+		AllowedOrigins: []string{cfg.PublicOrigin},
+		Logger:         logger,
+	}
+	if ov.tuneSession != nil {
+		ov.tuneSession(&sessionCfg)
+	}
+	if m.sessions, err = session.New(sessionCfg); err != nil {
+		return nil, err
+	}
+
+	accounts, err := provisionpg.New(m.db)
+	if err != nil {
+		return nil, fmt.Errorf("account store: %w", err)
+	}
+	provisioner, err := provision.New(accounts, cfg.Policy)
+	if err != nil {
+		return nil, err
+	}
+	creator, err := provision.NewSessionCreator(provisioner, m.sessions)
+	if err != nil {
+		return nil, err
+	}
+
+	m.auth, err = oidc.New(oidc.Config{
+		Issuer:             cfg.IssuerURL,
+		ClientID:           cfg.ClientID,
+		ClientSecret:       cfg.ClientSecret.Reveal(),
+		RedirectURL:        cfg.RedirectURL,
+		Sessions:           creator,
+		Store:              m.transactions,
+		LoginStartsPerPeer: cfg.LoginStartsPerPeer,
+		LoginStartsTotal:   cfg.LoginStartsTotal,
+		HTTPClient:         ov.httpClient,
+		Logger:             logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ok = true
+	return m, nil
+}
+
+// requireSchema fails when a required table is missing. It only reads the
+// catalog: applying migrations is an operator action, never the gateway's.
+func requireSchema(ctx context.Context, db *sql.DB) error {
+	for _, table := range requiredTables {
+		var present bool
+		if err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&present); err != nil {
+			return fmt.Errorf("database schema check: %w", err)
+		}
+		if !present {
+			return fmt.Errorf("database schema is incomplete: table %s is missing; apply migrations 0001 and 0003 before starting, the gateway never migrates", table)
+		}
+	}
+	return nil
+}
+
+// mount puts the browser routes (/auth/login, /auth/callback, /auth/session,
+// /auth/logout) and the session middleware around the gateway handler.
+func (m *managedStack) mount(gateway http.Handler) http.Handler {
+	return m.sessions.Handler(m.auth, gateway)
+}
+
+// Check is the readiness check of the identity dependency: PostgreSQL
+// holds the sessions, the login transactions and the accounts.
+func (m *managedStack) Check(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
+	return m.db.PingContext(ctx)
+}
+
+// startBackground runs the session sweeper and purger and the login
+// transaction purge until ctx is done. Add to wg is done here so the caller can
+// wait for both loops before the pool closes.
+func (m *managedStack) startBackground(ctx context.Context, wg *sync.WaitGroup) {
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		m.sessions.Run(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		m.purgeTransactions(ctx)
+	}()
+}
+
+func (m *managedStack) purgeTransactions(ctx context.Context) {
+	tick := time.NewTicker(m.purgeEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			pctx, cancel := context.WithTimeout(ctx, purgeTimeout)
+			if _, err := m.transactions.PurgeExpired(pctx); err != nil && ctx.Err() == nil {
+				m.logger.Error("login transaction purge failed", "error", err)
+			}
+			cancel()
+		}
+	}
+}
+
+// close releases the database. It is safe to call more than once.
+func (m *managedStack) close() {
+	m.closeOnce.Do(func() {
+		_ = m.db.Close()
+		m.pool.Close()
+	})
+}

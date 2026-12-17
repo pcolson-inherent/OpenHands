@@ -1,10 +1,16 @@
 package config_test
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/config"
+	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
 )
 
 func env(values map[string]string) func(string) string {
@@ -64,5 +70,175 @@ func TestLoadRejectsInvalidConfigurationWithoutEchoingValues(t *testing.T) {
 				t.Errorf("error leaks a configured value: %v", err)
 			}
 		})
+	}
+}
+
+// managedEnv is a complete managed-authentication configuration. Tests derive
+// from it and break one variable at a time.
+func managedEnv(override map[string]string) map[string]string {
+	values := map[string]string{
+		"GATEWAY_KAGENT_URL":             "http://kagent.internal:8083",
+		"GATEWAY_AUTH_ENABLED":           "true",
+		"GATEWAY_OIDC_ISSUER_URL":        "https://sso.example/realms/openhands",
+		"GATEWAY_OIDC_CLIENT_ID":         "openhands-gateway",
+		"GATEWAY_PUBLIC_ORIGIN":          "https://canvas.example",
+		"GATEWAY_ACCOUNT_POLICY":         "both",
+		"GATEWAY_DATABASE_URL":           "postgres://gateway:db-s3cret@db.internal:5432/gateway",
+		"GATEWAY_SESSION_KEY":            base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
+		"GATEWAY_MAX_SESSIONS":           "5000",
+		"GATEWAY_MAX_LOGIN_TRANSACTIONS": "2000",
+	}
+	for k, v := range override {
+		if v == "" {
+			delete(values, k)
+		} else {
+			values[k] = v
+		}
+	}
+	return values
+}
+
+func TestManagedAuthenticationIsDisabledUnlessExplicitlyEnabled(t *testing.T) {
+	for name, values := range map[string]map[string]string{
+		"unset":           {"GATEWAY_KAGENT_URL": "https://kagent.internal"},
+		"false":           {"GATEWAY_KAGENT_URL": "https://kagent.internal", "GATEWAY_AUTH_ENABLED": "false"},
+		"ignores details": {"GATEWAY_KAGENT_URL": "https://kagent.internal", "GATEWAY_OIDC_ISSUER_URL": "http://nope", "GATEWAY_ACCOUNT_POLICY": "x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.Load(env(values))
+			if err != nil {
+				t.Fatalf("Load returned error: %v", err)
+			}
+			if cfg.Auth.Enabled {
+				t.Fatal("managed authentication is enabled without GATEWAY_AUTH_ENABLED=true")
+			}
+		})
+	}
+}
+
+func TestLoadReadsACompleteManagedConfiguration(t *testing.T) {
+	cfg, err := config.Load(env(managedEnv(map[string]string{
+		"GATEWAY_OIDC_CLIENT_SECRET":    "client-s3cret",
+		"GATEWAY_DB_MAX_CONNS":          "25",
+		"GATEWAY_LOGIN_STARTS_PER_PEER": "10",
+		"GATEWAY_LOGIN_STARTS_TOTAL":    "100",
+		"GATEWAY_PUBLIC_ORIGIN":         "https://Canvas.Example:443",
+	})))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	a := cfg.Auth
+	if !a.Enabled || a.IssuerURL != "https://sso.example/realms/openhands" || a.ClientID != "openhands-gateway" {
+		t.Errorf("unexpected OIDC settings: %+v", a)
+	}
+	if a.PublicOrigin != "https://canvas.example" || a.RedirectURL != "https://canvas.example/auth/callback" {
+		t.Errorf("origin %q redirect %q", a.PublicOrigin, a.RedirectURL)
+	}
+	if a.Policy != provision.PolicyBoth {
+		t.Errorf("policy = %q", a.Policy)
+	}
+	if len(a.SessionKey.Reveal()) != 32 || a.DatabaseURL.Reveal() == "" || a.ClientSecret.Reveal() != "client-s3cret" {
+		t.Errorf("secrets were not decoded")
+	}
+	if a.MaxSessions != 5000 || a.MaxLoginTransactions != 2000 || a.DBMaxConns != 25 ||
+		a.LoginStartsPerPeer != 10 || a.LoginStartsTotal != 100 {
+		t.Errorf("limits: %+v", a)
+	}
+}
+
+func TestManagedDefaultsAreOnlyForNonSecretTuning(t *testing.T) {
+	cfg, err := config.Load(env(managedEnv(nil)))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.Auth.DBMaxConns != 10 || cfg.Auth.LoginStartsPerPeer != 0 || cfg.Auth.LoginStartsTotal != 0 {
+		t.Errorf("defaults: %+v", cfg.Auth)
+	}
+}
+
+func TestLoadRejectsIncompleteOrUnsafeManagedConfigurationWithoutEchoingValues(t *testing.T) {
+	cases := map[string]map[string]string{
+		"invalid switch":             {"GATEWAY_AUTH_ENABLED": "yes"},
+		"missing issuer":             {"GATEWAY_OIDC_ISSUER_URL": ""},
+		"http issuer":                {"GATEWAY_OIDC_ISSUER_URL": "http://sso.example/realms/x"},
+		"loopback http issuer":       {"GATEWAY_OIDC_ISSUER_URL": "http://localhost:8080/realms/x"},
+		"issuer credentials":         {"GATEWAY_OIDC_ISSUER_URL": "https://u:s3cret@sso.example/realms/x"},
+		"issuer query":               {"GATEWAY_OIDC_ISSUER_URL": "https://sso.example/realms/x?s3cret=1"},
+		"missing client id":          {"GATEWAY_OIDC_CLIENT_ID": ""},
+		"missing origin":             {"GATEWAY_PUBLIC_ORIGIN": ""},
+		"http origin":                {"GATEWAY_PUBLIC_ORIGIN": "http://canvas.example"},
+		"loopback http origin":       {"GATEWAY_PUBLIC_ORIGIN": "http://localhost:3000"},
+		"origin with path":           {"GATEWAY_PUBLIC_ORIGIN": "https://canvas.example/app"},
+		"origin with trailing slash": {"GATEWAY_PUBLIC_ORIGIN": "https://canvas.example/"},
+		"wildcard origin":            {"GATEWAY_PUBLIC_ORIGIN": "https://*.example"},
+		"missing policy":             {"GATEWAY_ACCOUNT_POLICY": ""},
+		"unknown policy":             {"GATEWAY_ACCOUNT_POLICY": "everyone"},
+		"policy case":                {"GATEWAY_ACCOUNT_POLICY": "Both"},
+		"missing database":           {"GATEWAY_DATABASE_URL": ""},
+		"missing session key":        {"GATEWAY_SESSION_KEY": ""},
+		"session key not base64":     {"GATEWAY_SESSION_KEY": "not base64 s3cret!"},
+		"short session key":          {"GATEWAY_SESSION_KEY": base64.StdEncoding.EncodeToString([]byte("s3cret-short"))},
+		"missing session limit":      {"GATEWAY_MAX_SESSIONS": ""},
+		"zero session limit":         {"GATEWAY_MAX_SESSIONS": "0"},
+		"negative session limit":     {"GATEWAY_MAX_SESSIONS": "-1"},
+		"text session limit":         {"GATEWAY_MAX_SESSIONS": "many"},
+		"missing login limit":        {"GATEWAY_MAX_LOGIN_TRANSACTIONS": ""},
+		"zero login limit":           {"GATEWAY_MAX_LOGIN_TRANSACTIONS": "0"},
+		"zero pool":                  {"GATEWAY_DB_MAX_CONNS": "0"},
+		"zero per peer":              {"GATEWAY_LOGIN_STARTS_PER_PEER": "0"},
+		"negative total":             {"GATEWAY_LOGIN_STARTS_TOTAL": "-5"},
+		"per peer above total":       {"GATEWAY_LOGIN_STARTS_PER_PEER": "50", "GATEWAY_LOGIN_STARTS_TOTAL": "10"},
+	}
+	for name, override := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := config.Load(env(managedEnv(override)))
+			if err == nil {
+				t.Fatal("Load succeeded, want error")
+			}
+			for _, secret := range []string{"s3cret", "db-s3cret", "client-s3cret"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("error leaks a configured value: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadReportsEveryMissingManagedVariableAtOnce(t *testing.T) {
+	_, err := config.Load(env(map[string]string{
+		"GATEWAY_KAGENT_URL":   "https://kagent.internal",
+		"GATEWAY_AUTH_ENABLED": "true",
+	}))
+	if err == nil {
+		t.Fatal("Load succeeded without any managed variable")
+	}
+	for _, name := range []string{
+		"GATEWAY_OIDC_ISSUER_URL", "GATEWAY_OIDC_CLIENT_ID", "GATEWAY_PUBLIC_ORIGIN", "GATEWAY_ACCOUNT_POLICY",
+		"GATEWAY_DATABASE_URL", "GATEWAY_SESSION_KEY", "GATEWAY_MAX_SESSIONS", "GATEWAY_MAX_LOGIN_TRANSACTIONS",
+	} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("error does not name %s: %v", name, err)
+		}
+	}
+}
+
+func TestSecretsNeverRenderInFormattedOutput(t *testing.T) {
+	cfg, err := config.Load(env(managedEnv(map[string]string{"GATEWAY_OIDC_CLIENT_SECRET": "client-s3cret"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("config", "auth", cfg.Auth, "secret", cfg.Auth.ClientSecret)
+	rendered := fmt.Sprintf("%v|%+v|%#v|%s|%s", cfg, cfg.Auth, cfg.Auth, cfg.Auth.DatabaseURL, logs.String())
+	j, _ := json.Marshal(cfg.Auth)
+	rendered += string(j)
+	for _, secret := range []string{"s3cret", "client-s3cret", "db-s3cret"} {
+		if strings.Contains(rendered, secret) {
+			t.Errorf("a secret is rendered: %s", rendered)
+		}
+	}
+	keyB64 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	if strings.Contains(rendered, keyB64) || strings.Contains(rendered, string(bytes.Repeat([]byte{7}, 32))) {
+		t.Error("the session key is rendered")
 	}
 }

@@ -3,6 +3,29 @@
 // The configuration is the only source of the kagent destination: nothing a
 // browser sends can select or influence it. Loading fails closed, there is no
 // default kagent target and no fallback backend.
+//
+// # Managed browser authentication
+//
+// Login, sessions and account provisioning are off unless
+// GATEWAY_AUTH_ENABLED=true. When they are on, every variable below is
+// validated before any listener or database connection is opened, and the
+// load fails with the name of each missing or invalid variable. Secrets are
+// held in Secret values that render as "[redacted]" and error messages never
+// echo a configured value.
+//
+//	GATEWAY_AUTH_ENABLED             true or false (default false)
+//	GATEWAY_OIDC_ISSUER_URL          https URL of the realm, exactly the token "iss"
+//	GATEWAY_OIDC_CLIENT_ID           OIDC client id (the sole audience of ID tokens)
+//	GATEWAY_OIDC_CLIENT_SECRET       optional secret of a confidential client
+//	GATEWAY_PUBLIC_ORIGIN            https origin browsers use, scheme://host[:port]
+//	GATEWAY_ACCOUNT_POLICY           personal, groups or both (no default)
+//	GATEWAY_DATABASE_URL             PostgreSQL DSN (secret)
+//	GATEWAY_SESSION_KEY              standard base64 of at least 32 random bytes (secret)
+//	GATEWAY_MAX_SESSIONS             positive capacity of the shared session store
+//	GATEWAY_MAX_LOGIN_TRANSACTIONS   positive capacity of pending logins
+//	GATEWAY_DB_MAX_CONNS             optional positive pool size (default 10)
+//	GATEWAY_LOGIN_STARTS_PER_PEER    optional positive per-minute budget per socket peer
+//	GATEWAY_LOGIN_STARTS_TOTAL       optional positive per-minute budget per replica
 package config
 
 import (
@@ -27,6 +50,8 @@ const (
 type Config struct {
 	ListenAddr string
 	KagentURL  *url.URL
+	// Auth is the managed browser authentication. Its zero value is disabled.
+	Auth Auth
 }
 
 // Load reads and validates the configuration. Error messages name the
@@ -47,10 +72,13 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, fmt.Errorf("%s: %w", EnvKagentURL, err))
 	}
 
+	auth, authErrs := loadAuth(getenv)
+	errs = append(errs, authErrs...)
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
-	return Config{ListenAddr: listen, KagentURL: kagent}, nil
+	return Config{ListenAddr: listen, KagentURL: kagent, Auth: auth}, nil
 }
 
 func validateListenAddr(addr string) error {
