@@ -573,6 +573,8 @@ export default defineConfig(({ command, mode }) => {
             exclude: [
               ...configDefaults.exclude,
               "tests",
+              // The kagent harness uses node:test and runs via npm run test:kagent.
+              "integration/kagent/test/*.test.mjs",
               ...NODE_TEST_SUITES,
               ...FORK_TEST_SUITES,
               "__tests__/vite-config.test.ts",

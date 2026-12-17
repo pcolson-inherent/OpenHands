@@ -9,6 +9,8 @@ import type {
   GatewayTenant,
 } from "#/api/gateway/gateway-types";
 import { BrandButton } from "#/components/features/settings/brand-button";
+import type { GatewayGroupActions } from "#/hooks/mutation/use-gateway-group-actions";
+import { GatewayCreateGroup } from "./gateway-create-group";
 import { useSpaceLabel } from "./space-workspace";
 
 interface GatewayHeaderProps {
@@ -18,6 +20,9 @@ interface GatewayHeaderProps {
   selectedTenantId: string | null;
   onSelectTenant: (tenantId: string) => void;
   onSignedOut: () => void;
+  /** The gateway's explicit `can_create_group`; creation is not offered without it. */
+  canCreateGroup: boolean;
+  actions: GatewayGroupActions;
 }
 
 function identityOf(session: GatewaySession): string {
@@ -35,6 +40,8 @@ export function GatewayHeader({
   selectedTenantId,
   onSelectTenant,
   onSignedOut,
+  canCreateGroup,
+  actions,
 }: GatewayHeaderProps) {
   const { t } = useTranslation("openhands");
   const spaceLabel = useSpaceLabel();
@@ -90,6 +97,7 @@ export function GatewayHeader({
         >
           {identity}
         </span>
+        {canCreateGroup && <GatewayCreateGroup actions={actions} />}
         <BrandButton
           type="button"
           variant="secondary"

@@ -28,22 +28,24 @@ func TestCanvasSpaceSelection(t *testing.T) {
 		files.ServeHTTP(w, r)
 	})
 	db, p := newDatabase(t, true), newFakeProvider(t)
-	g := startGateway(t, gatewayOptions{db: db, provider: p, canvas: canvas})
+	g := startGateway(t, gatewayOptions{db: db, provider: p, canvas: canvas, configure: func(env map[string]string) {
+		env["GATEWAY_GROUP_CREATORS"] = `[["` + p.issuer() + `","user-1"]]`
+	}})
 	g.login(g.browser())
-	var team string
+	var team, peer string
 	err := db.DB.QueryRow(`WITH account AS (INSERT INTO users DEFAULT VALUES RETURNING id),
  owner AS (INSERT INTO external_references(user_id,issuer,subject) SELECT id,$1,'team-owner' FROM account RETURNING user_id),
  team AS (INSERT INTO tenants(kind,name) VALUES ('group','Platform') RETURNING id),
  added AS (INSERT INTO memberships(tenant_id,user_id,role)
  SELECT team.id,owner.user_id,'owner' FROM team,owner
  UNION ALL SELECT team.id,r.user_id,'reader' FROM team,external_references r WHERE r.subject='user-1')
- SELECT id FROM team`, p.issuer()).Scan(&team)
+ SELECT team.id,owner.user_id FROM team,owner`, p.issuer()).Scan(&team, &peer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "canvas-browser.mjs", g.origin, p.issuer(), team)
+	cmd := exec.CommandContext(ctx, "node", "canvas-browser.mjs", g.origin, p.issuer(), team, peer)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)

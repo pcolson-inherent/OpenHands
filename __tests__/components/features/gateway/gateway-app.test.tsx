@@ -45,6 +45,43 @@ const session = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+const SELF_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const PEER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+const memberEntry = (id: string, role: string, current = false) => ({
+  user_id: id,
+  role,
+  manual_role: role,
+  synced_role: null,
+  sources: ["manual"],
+  current,
+});
+
+/**
+ * The member list of a group as its owners and administrators read it. Any
+ * other role is refused, like the gateway does; unlisted groups too.
+ */
+function membersListResolver(listTenants: () => object[]) {
+  return ({ params }: { params: Record<string, unknown> }) => {
+    const tenant = (listTenants() as { id: string; role: string }[]).find(
+      (entry) => entry.id === params.tenantId,
+    );
+    if (!tenant || !["owner", "admin"].includes(tenant.role)) {
+      return HttpResponse.json({ code: "forbidden" }, { status: 403 });
+    }
+    return HttpResponse.json({
+      tenant_id: tenant.id,
+      members: [
+        memberEntry(SELF_ID, tenant.role, true),
+        memberEntry(PEER_ID, "member"),
+      ],
+    });
+  };
+}
+
+const membersListHandler = (listTenants: () => object[]) =>
+  http.get("/v1/tenants/:tenantId/members", membersListResolver(listTenants));
+
 function useGateway({
   tenants = [PERSONAL, GROUP],
   sessionBody = session(),
@@ -52,13 +89,14 @@ function useGateway({
   tenants?: object[] | (() => object[]);
   sessionBody?: object;
 } = {}) {
+  const listTenants = () =>
+    typeof tenants === "function" ? tenants() : tenants;
   server.use(
     http.get("/auth/session", () => HttpResponse.json(sessionBody)),
     http.get("/v1/tenants", () =>
-      HttpResponse.json({
-        tenants: typeof tenants === "function" ? tenants() : tenants,
-      }),
+      HttpResponse.json({ tenants: listTenants() }),
     ),
+    membersListHandler(listTenants),
   );
 }
 
@@ -455,6 +493,854 @@ describe("managed mode gateway app", () => {
         await screen.findByText("GATEWAY$SIGN_OUT_FAILED"),
       ).toBeInTheDocument();
       expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
+    });
+  });
+  describe("group management", () => {
+    const NEW_GROUP_ID = "c4d5e6f7-0a1b-4c2d-9e3f-4a5b6c7d8e9f";
+
+    interface Write {
+      method: string;
+      pathname: string;
+      csrf: string | null;
+      body: unknown;
+    }
+
+    interface GroupGateway {
+      tenants: object[];
+      canCreateGroup: unknown;
+      listCalls: number;
+      writes: Write[];
+    }
+
+    const asRole = (role: string) => ({ ...GROUP, role });
+
+    async function record(
+      state: GroupGateway,
+      request: Request,
+    ): Promise<void> {
+      const text = await request.text();
+      state.writes.push({
+        method: request.method,
+        pathname: new URL(request.url).pathname,
+        csrf: request.headers.get("x-csrf-token"),
+        body: text ? JSON.parse(text) : null,
+      });
+    }
+
+    /** A gateway whose list reflects what the group writes did to it. */
+    function setupGroupGateway(
+      initial: Partial<Pick<GroupGateway, "tenants" | "canCreateGroup">> = {},
+    ): GroupGateway {
+      const state: GroupGateway = {
+        tenants: [PERSONAL, GROUP],
+        canCreateGroup: undefined,
+        listCalls: 0,
+        writes: [],
+        ...initial,
+      };
+      server.use(
+        http.get("/auth/session", () => HttpResponse.json(session())),
+        http.get("/v1/tenants", () => {
+          state.listCalls += 1;
+          return HttpResponse.json({
+            tenants: state.tenants,
+            can_create_group: state.canCreateGroup,
+          });
+        }),
+        membersListHandler(() => state.tenants),
+      );
+      return state;
+    }
+
+    const groupBody = (overrides: object = {}) => ({
+      id: GROUP.id,
+      name: "Plateforme",
+      archived: false,
+      archived_at: null,
+      created_at: "2030-01-01T00:00:00Z",
+      updated_at: "2030-01-01T00:00:00Z",
+      ...overrides,
+    });
+
+    const openGroup = async (role: string, path = `/spaces/${GROUP.id}`) => {
+      const state = setupGroupGateway({ tenants: [PERSONAL, asRole(role)] });
+      const view = renderGateway(path);
+      await screen.findByTestId("gateway-space");
+      return { state, ...view };
+    };
+
+    describe("creation", () => {
+      it.each([
+        ["absent", undefined],
+        ["false", false],
+        ["the string true", "true"],
+      ])("offers no creation when the capability is %s", async (_l, value) => {
+        setupGroupGateway({ canCreateGroup: value });
+        renderGateway(`/spaces/${PERSONAL.id}`);
+        await screen.findByTestId("gateway-space");
+
+        expect(
+          screen.queryByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        ).not.toBeInTheDocument();
+      });
+
+      it("creates a group with the CSRF token, revalidates access and opens the new space", async () => {
+        const state = setupGroupGateway({ canCreateGroup: true });
+        server.use(
+          http.post("/v1/groups", async ({ request }) => {
+            await record(state, request);
+            state.tenants = [
+              ...state.tenants,
+              { ...GROUP, id: NEW_GROUP_ID, name: "Socle", role: "owner" },
+            ];
+            return HttpResponse.json(
+              groupBody({ id: NEW_GROUP_ID, name: "Socle" }),
+              { status: 201 },
+            );
+          }),
+        );
+        const user = userEvent.setup();
+        const { router } = renderGateway(`/spaces/${PERSONAL.id}`);
+        await screen.findByTestId("gateway-space");
+        const listCallsBefore = state.listCalls;
+
+        await user.click(
+          await screen.findByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        );
+        const dialog = await screen.findByRole("dialog");
+        await user.type(
+          within(dialog).getByLabelText("GATEWAY$GROUP_NAME_LABEL"),
+          "  Socle  ",
+        );
+        await user.click(
+          within(dialog).getByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        );
+
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe(
+            `/spaces/${NEW_GROUP_ID}`,
+          ),
+        );
+        expect(state.writes).toEqual([
+          {
+            method: "POST",
+            pathname: "/v1/groups",
+            csrf: "csrf-1",
+            body: { name: "Socle" },
+          },
+        ]);
+        expect(state.listCalls).toBeGreaterThan(listCallsBefore);
+        expect(
+          await screen.findByRole("heading", { name: "Socle" }),
+        ).toBeInTheDocument();
+        expect(screen.getByTestId("gateway-group-notice")).toHaveTextContent(
+          "GATEWAY$NOTICE_GROUP_CREATED",
+        );
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+
+      it("keeps the form open with the name error and does not revalidate", async () => {
+        const state = setupGroupGateway({ canCreateGroup: true });
+        server.use(
+          http.post("/v1/groups", () =>
+            HttpResponse.json({ code: "invalid_name" }, { status: 400 }),
+          ),
+        );
+        const user = userEvent.setup();
+        renderGateway(`/spaces/${PERSONAL.id}`);
+        await user.click(
+          await screen.findByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        );
+        const dialog = await screen.findByRole("dialog");
+        await user.type(
+          within(dialog).getByLabelText("GATEWAY$GROUP_NAME_LABEL"),
+          "Bad",
+        );
+        const listCallsBefore = state.listCalls;
+
+        await user.click(
+          within(dialog).getByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        );
+
+        expect(
+          await within(dialog).findByText("GATEWAY$GROUP_NAME_INVALID"),
+        ).toBeInTheDocument();
+        expect(state.listCalls).toBe(listCallsBefore);
+      });
+
+      it("does not submit an empty name", async () => {
+        const state = setupGroupGateway({ canCreateGroup: true });
+        const user = userEvent.setup();
+        renderGateway(`/spaces/${PERSONAL.id}`);
+        await user.click(
+          await screen.findByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        );
+        const dialog = await screen.findByRole("dialog");
+        await user.type(
+          within(dialog).getByLabelText("GATEWAY$GROUP_NAME_LABEL"),
+          "   ",
+        );
+
+        expect(
+          within(dialog).getByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        ).toBeDisabled();
+        expect(state.writes).toEqual([]);
+      });
+
+      it("withdraws the creation offer after a refusal and says the access was refreshed", async () => {
+        const state = setupGroupGateway({ canCreateGroup: true });
+        server.use(
+          http.post("/v1/groups", () => {
+            state.canCreateGroup = false;
+            return HttpResponse.json({ code: "forbidden" }, { status: 403 });
+          }),
+        );
+        const user = userEvent.setup();
+        renderGateway(`/spaces/${PERSONAL.id}`);
+        await user.click(
+          await screen.findByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        );
+        const dialog = await screen.findByRole("dialog");
+        await user.type(
+          within(dialog).getByLabelText("GATEWAY$GROUP_NAME_LABEL"),
+          "Socle",
+        );
+        await user.click(
+          within(dialog).getByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        );
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "GATEWAY$NOTICE_REFUSED_DENIED",
+        );
+        expect(
+          screen.queryByRole("button", { name: "GATEWAY$CREATE_GROUP" }),
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    describe("rename", () => {
+      it.each(["owner", "admin"])(
+        "lets a %s rename, then shows the name the gateway lists",
+        async (role) => {
+          const { state } = await openGroup(role);
+          server.use(
+            http.patch(`/v1/groups/${GROUP.id}`, async ({ request }) => {
+              await record(state, request);
+              state.tenants = [PERSONAL, { ...asRole(role), name: "Socle" }];
+              return HttpResponse.json(groupBody({ name: "Socle" }));
+            }),
+          );
+          const user = userEvent.setup();
+
+          await user.click(
+            screen.getByRole("button", { name: "GATEWAY$RENAME_GROUP" }),
+          );
+          const dialog = await screen.findByRole("dialog");
+          const input = within(dialog).getByLabelText(
+            "GATEWAY$GROUP_NAME_LABEL",
+          );
+          expect(input).toHaveValue("Plateforme");
+          await user.clear(input);
+          await user.type(input, "Socle");
+          await user.click(
+            within(dialog).getByRole("button", { name: "BUTTON$SAVE" }),
+          );
+
+          expect(
+            await screen.findByRole("heading", { name: "Socle" }),
+          ).toBeInTheDocument();
+          expect(state.writes).toEqual([
+            {
+              method: "PATCH",
+              pathname: `/v1/groups/${GROUP.id}`,
+              csrf: "csrf-1",
+              body: { name: "Socle" },
+            },
+          ]);
+          expect(screen.getByTestId("gateway-group-notice")).toHaveTextContent(
+            "GATEWAY$NOTICE_GROUP_RENAMED",
+          );
+          expect(
+            screen.getByRole("option", { name: "Socle" }),
+          ).toBeInTheDocument();
+        },
+      );
+
+      it.each(["member", "reader"])("offers a %s no rename", async (role) => {
+        await openGroup(role);
+
+        expect(
+          screen.queryByRole("button", { name: "GATEWAY$RENAME_GROUP" }),
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    describe("archive", () => {
+      it("asks for confirmation and sends nothing when it is cancelled", async () => {
+        const { state } = await openGroup("owner");
+        const user = userEvent.setup();
+
+        await user.click(
+          screen.getByRole("button", { name: "GATEWAY$ARCHIVE_GROUP" }),
+        );
+        expect(
+          await screen.findByText("GATEWAY$ARCHIVE_GROUP_CONFIRM"),
+        ).toBeInTheDocument();
+        await user.click(screen.getByTestId("cancel-button"));
+
+        expect(
+          screen.queryByTestId("confirmation-modal"),
+        ).not.toBeInTheDocument();
+        expect(state.writes).toEqual([]);
+      });
+
+      it("archives after confirmation, revalidates and returns to the first space", async () => {
+        const { state, router } = await openGroup("owner");
+        server.use(
+          http.delete(`/v1/groups/${GROUP.id}`, async ({ request }) => {
+            await record(state, request);
+            state.tenants = [PERSONAL];
+            return HttpResponse.json(groupBody({ archived: true }));
+          }),
+        );
+        const user = userEvent.setup();
+
+        await user.click(
+          screen.getByRole("button", { name: "GATEWAY$ARCHIVE_GROUP" }),
+        );
+        await user.click(await screen.findByTestId("confirm-button"));
+
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe(`/spaces/${PERSONAL.id}`),
+        );
+        expect(state.writes).toEqual([
+          {
+            method: "DELETE",
+            pathname: `/v1/groups/${GROUP.id}`,
+            csrf: "csrf-1",
+            body: null,
+          },
+        ]);
+        expect(await screen.findByRole("status")).toHaveTextContent(
+          "GATEWAY$NOTICE_GROUP_ARCHIVED",
+        );
+        expect(screen.queryByText("Plateforme")).not.toBeInTheDocument();
+      });
+
+      it.each(["admin", "member", "reader"])(
+        "offers a %s no archive",
+        async (role) => {
+          await openGroup(role);
+
+          expect(
+            screen.queryByRole("button", { name: "GATEWAY$ARCHIVE_GROUP" }),
+          ).not.toBeInTheDocument();
+        },
+      );
+
+      it("refreshes access and explains a conflict instead of assuming the result", async () => {
+        const { state } = await openGroup("owner");
+        server.use(
+          http.delete(`/v1/groups/${GROUP.id}`, () => {
+            state.tenants = [PERSONAL];
+            return HttpResponse.json({ code: "archived" }, { status: 409 });
+          }),
+        );
+        const user = userEvent.setup();
+
+        await user.click(
+          screen.getByRole("button", { name: "GATEWAY$ARCHIVE_GROUP" }),
+        );
+        await user.click(await screen.findByTestId("confirm-button"));
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "GATEWAY$NOTICE_REFUSED_CONFLICT",
+        );
+        expect(
+          await screen.findByText("GATEWAY$SPACE_UNAVAILABLE_TITLE"),
+        ).toBeInTheDocument();
+      });
+    });
+
+    describe("leave", () => {
+      it("explains why synchronized access cannot be removed here", async () => {
+        await openGroup("reader");
+        server.use(
+          http.post(`/v1/tenants/${GROUP.id}/leave`, () =>
+            HttpResponse.json({ code: "synced_membership" }, { status: 409 }),
+          ),
+        );
+        const user = userEvent.setup();
+        await user.click(
+          screen.getByRole("button", { name: "GATEWAY$LEAVE_GROUP" }),
+        );
+        await user.click(await screen.findByTestId("confirm-button"));
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "GATEWAY$MEMBERS_ERROR_SYNCED",
+        );
+      });
+
+      it.each(["admin", "member", "reader"])(
+        "lets a %s leave after confirmation and keeps the other spaces",
+        async (role) => {
+          const { state, router } = await openGroup(role);
+          server.use(
+            http.post(`/v1/tenants/${GROUP.id}/leave`, async ({ request }) => {
+              await record(state, request);
+              state.tenants = [PERSONAL];
+              return new HttpResponse(null, { status: 204 });
+            }),
+          );
+          const user = userEvent.setup();
+
+          await user.click(
+            screen.getByRole("button", { name: "GATEWAY$LEAVE_GROUP" }),
+          );
+          expect(state.writes).toEqual([]);
+          expect(
+            await screen.findByText("GATEWAY$LEAVE_GROUP_CONFIRM"),
+          ).toBeInTheDocument();
+          await user.click(screen.getByTestId("confirm-button"));
+
+          await waitFor(() =>
+            expect(router.state.location.pathname).toBe(
+              `/spaces/${PERSONAL.id}`,
+            ),
+          );
+          expect(state.writes).toEqual([
+            {
+              method: "POST",
+              pathname: `/v1/tenants/${GROUP.id}/leave`,
+              csrf: "csrf-1",
+              body: null,
+            },
+          ]);
+          expect(await screen.findByRole("status")).toHaveTextContent(
+            "GATEWAY$NOTICE_GROUP_LEFT",
+          );
+          expect(
+            screen.getByRole("option", { name: "GATEWAY$PERSONAL_SPACE" }),
+          ).toBeInTheDocument();
+        },
+      );
+
+      it("offers the owner no leave: ownership must be handed over first", async () => {
+        await openGroup("owner");
+
+        expect(
+          screen.queryByRole("button", { name: "GATEWAY$LEAVE_GROUP" }),
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    it("offers no management on the personal space", async () => {
+      setupGroupGateway({ canCreateGroup: false });
+      renderGateway(`/spaces/${PERSONAL.id}`);
+      await screen.findByTestId("gateway-space");
+
+      for (const name of [
+        "GATEWAY$RENAME_GROUP",
+        "GATEWAY$ARCHIVE_GROUP",
+        "GATEWAY$LEAVE_GROUP",
+      ]) {
+        expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+      }
+    });
+
+    it("sends the user to sign in again when a write finds the session gone", async () => {
+      await openGroup("owner");
+      server.use(
+        http.delete(`/v1/groups/${GROUP.id}`, () => {
+          server.use(
+            http.get("/auth/session", () =>
+              HttpResponse.json({ code: "unauthenticated" }, { status: 401 }),
+            ),
+          );
+          return HttpResponse.json(
+            { code: "unauthenticated" },
+            { status: 401 },
+          );
+        }),
+      );
+      const user = userEvent.setup();
+
+      await user.click(
+        screen.getByRole("button", { name: "GATEWAY$ARCHIVE_GROUP" }),
+      );
+      await user.click(await screen.findByTestId("confirm-button"));
+
+      expect(
+        await screen.findByText("GATEWAY$SESSION_EXPIRED_TITLE"),
+      ).toBeInTheDocument();
+    });
+  });
+  describe("group members", () => {
+    interface MembersGateway {
+      tenants: object[];
+      tenantListCalls: number;
+      memberReads: string[];
+      writes: {
+        method: string;
+        pathname: string;
+        csrf: string | null;
+        body: unknown;
+      }[];
+    }
+
+    const asRole = (role: string) => ({ ...GROUP, role });
+    const SECOND_PEER_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+    function setupMembersGateway(tenants: object[]): MembersGateway {
+      const state: MembersGateway = {
+        tenants,
+        tenantListCalls: 0,
+        memberReads: [],
+        writes: [],
+      };
+      const list = membersListResolver(() => state.tenants);
+      server.use(
+        http.get("/auth/session", () => HttpResponse.json(session())),
+        http.get("/v1/tenants", () => {
+          state.tenantListCalls += 1;
+          return HttpResponse.json({ tenants: state.tenants });
+        }),
+        http.get("/v1/tenants/:tenantId/members", (info) => {
+          state.memberReads.push(info.params.tenantId as string);
+          return list(info);
+        }),
+      );
+      return state;
+    }
+
+    async function recordWrite(state: MembersGateway, request: Request) {
+      const text = await request.text();
+      state.writes.push({
+        method: request.method,
+        pathname: new URL(request.url).pathname,
+        csrf: request.headers.get("x-csrf-token"),
+        body: text ? JSON.parse(text) : null,
+      });
+    }
+
+    const peerRow = (id = PEER_ID) =>
+      screen.findByTestId(`gateway-member-row-${id}`);
+
+    const confirmRemovalOfPeer = async (
+      user: ReturnType<typeof userEvent.setup>,
+    ) => {
+      await user.click(
+        within(await peerRow()).getByRole("button", {
+          name: "GATEWAY$MEMBERS_REMOVE_LABEL",
+        }),
+      );
+      await user.click(await screen.findByTestId("confirm-button"));
+    };
+
+    describe("who sees it", () => {
+      it.each(["owner", "admin"])(
+        "lists the members of a group to its %s from that group only",
+        async (role) => {
+          const state = setupMembersGateway([PERSONAL, asRole(role)]);
+
+          renderGateway(`/spaces/${GROUP.id}`);
+
+          expect(await peerRow()).toBeInTheDocument();
+          expect(screen.getByTestId("gateway-members")).toBeInTheDocument();
+          expect(state.memberReads).toEqual([GROUP.id]);
+        },
+      );
+
+      it.each(["member", "reader"])(
+        "shows a %s no member list and never asks the gateway for one",
+        async (role) => {
+          const state = setupMembersGateway([PERSONAL, asRole(role)]);
+
+          renderGateway(`/spaces/${GROUP.id}`);
+          await screen.findByTestId("gateway-space");
+          await settle();
+
+          expect(
+            screen.queryByTestId("gateway-members"),
+          ).not.toBeInTheDocument();
+          expect(state.memberReads).toEqual([]);
+        },
+      );
+
+      it("offers no member list in a personal space", async () => {
+        const state = setupMembersGateway([PERSONAL, asRole("owner")]);
+
+        renderGateway(`/spaces/${PERSONAL.id}`);
+        await screen.findByTestId("gateway-space");
+        await settle();
+
+        expect(screen.queryByTestId("gateway-members")).not.toBeInTheDocument();
+        expect(state.memberReads).toEqual([]);
+      });
+
+      it("shows nothing of the previous group while the next group's members load", async () => {
+        const second = { ...OTHER_GROUP, role: "admin" };
+        const state = setupMembersGateway([PERSONAL, asRole("owner"), second]);
+        let release!: () => void;
+        const pending = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        server.use(
+          http.get(`/v1/tenants/${second.id}/members`, async () => {
+            state.memberReads.push(second.id);
+            await pending;
+            return HttpResponse.json({
+              tenant_id: second.id,
+              members: [
+                memberEntry(SELF_ID, "admin", true),
+                memberEntry(SECOND_PEER_ID, "reader"),
+              ],
+            });
+          }),
+        );
+        const user = userEvent.setup();
+        renderGateway(`/spaces/${GROUP.id}`);
+        await peerRow();
+
+        await user.selectOptions(await selector(), second.id);
+
+        await waitFor(() => expect(state.memberReads).toContain(second.id));
+        expect(
+          screen.queryByTestId(`gateway-member-row-${PEER_ID}`),
+        ).not.toBeInTheDocument();
+        release();
+        expect(await peerRow(SECOND_PEER_ID)).toBeInTheDocument();
+        expect(
+          screen.queryByTestId(`gateway-member-row-${PEER_ID}`),
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    describe("ownership transfer", () => {
+      it("sends the live CSRF token, then shows the access the gateway lists now", async () => {
+        const state = setupMembersGateway([PERSONAL, asRole("owner")]);
+        server.use(
+          http.post(
+            `/v1/tenants/${GROUP.id}/ownership-transfer`,
+            async ({ request }) => {
+              await recordWrite(state, request);
+              state.tenants = [PERSONAL, asRole("admin")];
+              return HttpResponse.json({
+                tenant_id: GROUP.id,
+                owner_user_id: PEER_ID,
+                former_owner_role: "admin",
+              });
+            },
+          ),
+        );
+        const user = userEvent.setup();
+        renderGateway(`/spaces/${GROUP.id}`);
+        expect(
+          screen.queryByRole("button", { name: "GATEWAY$ARCHIVE_GROUP" }),
+        ).not.toBeInTheDocument();
+        await user.click(
+          within(await peerRow()).getByRole("button", {
+            name: "GATEWAY$MEMBERS_TRANSFER_LABEL",
+          }),
+        );
+        await user.click(await screen.findByTestId("confirm-button"));
+
+        await waitFor(() =>
+          expect(screen.getByText("GATEWAY$ROLE_ADMIN")).toBeInTheDocument(),
+        );
+        expect(state.writes).toEqual([
+          {
+            method: "POST",
+            pathname: `/v1/tenants/${GROUP.id}/ownership-transfer`,
+            csrf: "csrf-1",
+            body: { user_id: PEER_ID },
+          },
+        ]);
+        expect(
+          screen.queryByRole("button", { name: "GATEWAY$ARCHIVE_GROUP" }),
+        ).not.toBeInTheDocument();
+        expect(screen.getByTestId("gateway-group-notice")).toHaveTextContent(
+          "GATEWAY$MEMBERS_DONE_TRANSFERRED",
+        );
+        expect(await peerRow()).toBeInTheDocument();
+        expect(state.tenantListCalls).toBe(2);
+      });
+    });
+
+    describe("lost rights", () => {
+      it("withdraws the member list once the refreshed access no longer allows it", async () => {
+        const state = setupMembersGateway([PERSONAL, asRole("admin")]);
+        server.use(
+          http.get(`/v1/tenants/${GROUP.id}/members`, () => {
+            state.memberReads.push(GROUP.id);
+            state.tenants = [PERSONAL, asRole("member")];
+            return HttpResponse.json({ code: "forbidden" }, { status: 403 });
+          }),
+        );
+
+        renderGateway(`/spaces/${GROUP.id}`);
+
+        expect(
+          await screen.findByText("GATEWAY$ROLE_MEMBER"),
+        ).toBeInTheDocument();
+        await settle();
+        expect(screen.queryByTestId("gateway-members")).not.toBeInTheDocument();
+        expect(state.memberReads).toEqual([GROUP.id]);
+        expect(state.tenantListCalls).toBe(2);
+      });
+
+      it("refreshes access once and does not loop when the list stays refused", async () => {
+        const state = setupMembersGateway([PERSONAL, asRole("admin")]);
+        server.use(
+          http.get(`/v1/tenants/${GROUP.id}/members`, () => {
+            state.memberReads.push(GROUP.id);
+            return HttpResponse.json({ code: "forbidden" }, { status: 403 });
+          }),
+        );
+
+        renderGateway(`/spaces/${GROUP.id}`);
+
+        // One read, one refresh of access, then the same refusal shown.
+        await waitFor(() => expect(state.memberReads).toHaveLength(2));
+        expect(
+          await screen.findByText("GATEWAY$MEMBERS_NO_ACCESS"),
+        ).toBeInTheDocument();
+        await settle();
+        expect(state.tenantListCalls).toBe(2);
+        expect(state.memberReads).toHaveLength(2);
+      });
+
+      it.each([
+        [403, "forbidden", "GATEWAY$NOTICE_REFUSED_DENIED"],
+        [409, "conflict", "GATEWAY$NOTICE_REFUSED_CONFLICT"],
+      ])(
+        "refreshes access when a removal is refused with %s %s",
+        async (status, code, notice) => {
+          const state = setupMembersGateway([PERSONAL, asRole("admin")]);
+          server.use(
+            http.delete(
+              `/v1/tenants/${GROUP.id}/members/${PEER_ID}`,
+              async ({ request }) => {
+                await recordWrite(state, request);
+                if (code === "forbidden") {
+                  state.tenants = [PERSONAL, asRole("member")];
+                }
+                return HttpResponse.json({ code }, { status });
+              },
+            ),
+          );
+          const user = userEvent.setup();
+          renderGateway(`/spaces/${GROUP.id}`);
+
+          await confirmRemovalOfPeer(user);
+
+          expect(await screen.findByRole("alert")).toHaveTextContent(notice);
+          expect(state.writes).toHaveLength(1);
+          expect(state.tenantListCalls).toBe(2);
+          expect(screen.queryByTestId("gateway-members") !== null).toBe(
+            code === "conflict",
+          );
+        },
+      );
+
+      it("keeps access as is when the refusal only explains the rule", async () => {
+        const state = setupMembersGateway([PERSONAL, asRole("owner")]);
+        server.use(
+          http.delete(`/v1/tenants/${GROUP.id}/members/${PEER_ID}`, () =>
+            HttpResponse.json({ code: "synced_membership" }, { status: 409 }),
+          ),
+        );
+        const user = userEvent.setup();
+        renderGateway(`/spaces/${GROUP.id}`);
+
+        await confirmRemovalOfPeer(user);
+
+        expect(
+          await screen.findByText("GATEWAY$MEMBERS_ERROR_SYNCED"),
+        ).toBeInTheDocument();
+        expect(state.tenantListCalls).toBe(1);
+      });
+    });
+
+    describe("account change", () => {
+      const secondAccount = () =>
+        session({
+          subject: "user-2",
+          name: "Grace Hopper",
+          csrf_token: "csrf-2",
+        });
+
+      it("never reads members for an account other than the one the screen shows", async () => {
+        const state = setupMembersGateway([PERSONAL, asRole("admin")]);
+        let sessionReads = 0;
+        server.use(
+          http.get("/auth/session", () => {
+            sessionReads += 1;
+            // The two reads of the access check, then another tab's account.
+            return HttpResponse.json(
+              sessionReads <= 2 ? session() : secondAccount(),
+            );
+          }),
+        );
+
+        renderGateway(`/spaces/${GROUP.id}`);
+
+        expect(await screen.findByText("Grace Hopper")).toBeInTheDocument();
+        expect(await peerRow()).toBeInTheDocument();
+        expect(screen.queryByText("Ada Lovelace")).not.toBeInTheDocument();
+        expect(state.memberReads).toEqual([GROUP.id]);
+        expect(state.tenantListCalls).toBe(2);
+      });
+
+      it("sends no change under another account and refreshes access instead", async () => {
+        const state = setupMembersGateway([PERSONAL, asRole("admin")]);
+        let account = session();
+        server.use(http.get("/auth/session", () => HttpResponse.json(account)));
+        server.use(
+          http.delete(
+            `/v1/tenants/${GROUP.id}/members/${PEER_ID}`,
+            async ({ request }) => {
+              await recordWrite(state, request);
+              return new HttpResponse(null, { status: 204 });
+            },
+          ),
+        );
+        const user = userEvent.setup();
+        renderGateway(`/spaces/${GROUP.id}`);
+        await peerRow();
+        account = secondAccount();
+
+        await confirmRemovalOfPeer(user);
+
+        expect(await screen.findByText("Grace Hopper")).toBeInTheDocument();
+        expect(state.writes).toEqual([]);
+        expect(screen.getByTestId("gateway-group-notice")).toHaveTextContent(
+          "GATEWAY$NOTICE_REFUSED_DENIED",
+        );
+      });
+    });
+
+    describe("expired session", () => {
+      it("asks to sign in again instead of showing members", async () => {
+        const state = setupMembersGateway([PERSONAL, asRole("admin")]);
+        let sessionReads = 0;
+        server.use(
+          http.get("/auth/session", () => {
+            sessionReads += 1;
+            return sessionReads <= 2
+              ? HttpResponse.json(session())
+              : HttpResponse.json({ code: "unauthenticated" }, { status: 401 });
+          }),
+        );
+
+        renderGateway(`/spaces/${GROUP.id}`);
+
+        expect(
+          await screen.findByText("GATEWAY$SESSION_EXPIRED_TITLE"),
+        ).toBeInTheDocument();
+        expect(screen.queryByTestId("gateway-members")).not.toBeInTheDocument();
+        expect(state.memberReads).toEqual([]);
+      });
     });
   });
 });

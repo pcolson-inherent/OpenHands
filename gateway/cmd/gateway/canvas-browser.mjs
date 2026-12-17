@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 
-const [origin, issuer, team] = process.argv.slice(2);
+const [origin, issuer, team, peer] = process.argv.slice(2);
 const dir = process.env.GATEWAY_VIDEO_DIR;
 const browser = await chromium.launch();
 const size = { width: 1280, height: 720 };
@@ -17,7 +17,7 @@ const issuerOrigin = new URL(issuer).origin;
 await context.route("**/*", (route) => {
   const url = new URL(route.request().url());
   const appPath =
-    /^\/(?:$|assets\/|locales\/|spaces\/[a-f0-9-]+$|auth\/(?:session|login|callback|logout)$|v1\/tenants$|favicon\.(?:ico|svg)$)/;
+    /^\/(?:$|assets\/|locales\/|spaces\/[a-f0-9-]+$|auth\/(?:session|login|callback|logout)$|v1\/(?:tenants(?:\/[a-f0-9-]+\/(?:members(?:\/[a-f0-9-]+)?|leave|ownership-transfer))?|groups(?:\/[a-f0-9-]+)?)$|favicon\.(?:ico|svg)$)/;
   if (
     (url.origin === origin && appPath.test(url.pathname)) ||
     (url.origin === issuerOrigin && url.pathname === "/auth")
@@ -67,7 +67,48 @@ try {
   await expect(other.locator("body")).not.toContainText("Platform");
   assert.equal(other.url(), personal);
   await hold();
-  await page.getByTestId("gateway-header").getByRole("button").click();
+  const action = (name) => page.getByRole("button", { name, exact: true });
+  const nameGroup = async (label, name) => {
+    await action(label).click();
+    const form = page.getByTestId("gateway-group-name-dialog");
+    await form.getByRole("textbox").fill(name);
+    await form.locator('[type="submit"]').click();
+    await expect(
+      page.getByRole("heading", { name, exact: true }),
+    ).toBeVisible();
+  };
+  const confirm = async (button) => {
+    await button.click();
+    await page.getByTestId("confirm-button").click();
+  };
+  await nameGroup("Create a group", "Design");
+  await nameGroup("Rename group", "Design review");
+  const add = page.getByTestId("gateway-members-add-form");
+  await add.getByRole("textbox").fill(peer);
+  await add.getByRole("combobox").selectOption("member");
+  await add.getByRole("button", { name: "Add" }).click();
+  const row = page.getByTestId("gateway-member-row-" + peer);
+  await expect(row).toBeVisible();
+  const role = row.getByRole("combobox");
+  await role.selectOption("admin");
+  await page.getByTestId("confirm-button").click();
+  await expect(role).toHaveValue("admin");
+  await hold();
+  const transfer = row.getByRole("button", { name: /Transfer ownership/ });
+  await expect(transfer).toBeInViewport({ ratio: 1 });
+  await confirm(transfer);
+  await expect(action("Leave group")).toBeVisible();
+  await expect(action("Archive group")).toHaveCount(0);
+  await hold();
+  await confirm(action("Leave group"));
+  await expect(page).toHaveURL(personal);
+  await expect(page.locator("body")).not.toContainText("Design review");
+  await nameGroup("Create a group", "Temporary group");
+  await confirm(action("Archive group"));
+  await expect(page).toHaveURL(personal);
+  await expect(page.locator("body")).not.toContainText("Temporary group");
+  await hold();
+  await action("Sign out").click();
   await expect(page.getByTestId("gateway-signed-out")).toBeVisible();
   await hold();
   assert.deepEqual([...unexpected], []);
