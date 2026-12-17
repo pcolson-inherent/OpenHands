@@ -1,0 +1,1850 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Which spaces can this session enter?</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Which spaces can this session enter?</b><a href="#f0">api/openapi.json · +34 −0</a><a href="#f1">gateway/managed.go · +7 −0</a><a href="#f2">gateway/spaces_test.go · +53 −0</a><a href="#f3">httpapi/contract_test.go · +6 −2</a><a href="#f4">spaces/README.md · +143 −0</a><a href="#f5">spaces/doc.go · +53 −0</a><a href="#f6">spaces/pg_test.go · +306 −0</a><a href="#f7">spaces/policy_test.go · +252 −0</a><a href="#f8">spaces/spaces.go · +304 −0</a><a href="#f9">spaces/spaces_test.go · +575 −0</a></nav><main><h1>Choosing a space in Canvas</h1><p>Previously the browser could authenticate but could not discover its available spaces. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/spaces.go#L121">list handler</a> resolves the identity from a server session. Each tab can select an independent space from this response.</p>
+<svg viewBox="0 0 760 170" role="img" aria-label="Two sessions access different personal spaces and the same shared group"><path d="M170 40L520 40M170 130L520 130M170 40L520 85M170 130L520 85" stroke="#345467" stroke-width="2"/><g fill="#c6eee1"><rect x="4" y="20" width="166" height="40" rx="8"/><rect x="4" y="110" width="166" height="40" rx="8"/><rect x="520" y="20" width="230" height="40" rx="8"/><rect x="520" y="110" width="230" height="40" rx="8"/></g><rect x="520" y="65" width="230" height="40" rx="8" fill="#ffdec0"/><text x="87" y="46">Session A</text><text x="87" y="136">Session B</text><text x="635" y="46">Personal A</text><text x="635" y="91">Shared team</text><text x="635" y="136">Personal B</text></svg>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/spaces.go#L177">database lookup</a> applies policy before the <a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/spaces.go#L208">role check</a>. A <a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/cmd/gateway/spaces_test.go#L9">two-session test</a> verifies the personal IDs and the creation allowlist. Synchronized grants arrive separately.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +34 −0</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+index 7e0c923..65d3884 100644
+--- a/gateway/api/openapi.json
++++ b/gateway/api/openapi.json
+@@ -139,6 +139,21 @@
+         }
+       }
+     },
++    &quot;/v1/tenants&quot;: {
++      &quot;get&quot;: {
++        &quot;operationId&quot;: &quot;listMySpaces&quot;,
++        &quot;summary&quot;: &quot;List active spaces for the signed-in account&quot;,
++        &quot;security&quot;: [{ &quot;webSession&quot;: [] }],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;Personal space first, then authorized groups. An empty list means no visible memberships. Group creation requires explicit permission.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/SpaceList&quot; } } }
++          },
++          &quot;401&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot; },
++          &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
++        }
++      }
++    },
+     &quot;/v1/tenants/{tenant_id}/agents&quot;: {
+       &quot;get&quot;: {
+         &quot;operationId&quot;: &quot;listTenantAgents&quot;,
+@@ -236,6 +251,25 @@
+       &quot;Member&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;user_id&quot;, &quot;role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;role&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;]}}, &quot;additionalProperties&quot;: false},
+       &quot;OwnershipChange&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;owner_user_id&quot;, &quot;former_owner_role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;owner_user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;former_owner_role&quot;: {&quot;const&quot;: &quot;admin&quot;}}, &quot;additionalProperties&quot;: false},
+       &quot;MembershipProblem&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;title&quot;, &quot;status&quot;, &quot;code&quot;], &quot;properties&quot;: {&quot;title&quot;: {&quot;type&quot;: &quot;string&quot;}, &quot;status&quot;: {&quot;type&quot;: &quot;integer&quot;}, &quot;code&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;invalid_user&quot;, &quot;invalid_role&quot;, &quot;invalid_body&quot;, &quot;payload_too_large&quot;, &quot;unsupported_media_type&quot;, &quot;forbidden&quot;, &quot;not_found&quot;, &quot;owner_must_transfer&quot;, &quot;conflict&quot;, &quot;unavailable&quot;, &quot;origin_not_allowed&quot;, &quot;invalid_csrf_token&quot;]}, &quot;request_id&quot;: {&quot;type&quot;: &quot;string&quot;}}},
++      &quot;SpaceList&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;tenants&quot;],
++        &quot;properties&quot;: {
++          &quot;can_create_group&quot;: { &quot;type&quot;: &quot;boolean&quot;, &quot;default&quot;: false },
++          &quot;tenants&quot;: {
++            &quot;type&quot;: &quot;array&quot;,
++            &quot;items&quot;: {
++              &quot;type&quot;: &quot;object&quot;,
++              &quot;required&quot;: [&quot;id&quot;, &quot;kind&quot;, &quot;role&quot;, &quot;name&quot;],
++              &quot;properties&quot;: { &quot;id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; } },
++              &quot;oneOf&quot;: [
++                { &quot;properties&quot;: { &quot;kind&quot;: { &quot;const&quot;: &quot;personal&quot; }, &quot;name&quot;: { &quot;type&quot;: &quot;null&quot; }, &quot;role&quot;: { &quot;const&quot;: &quot;owner&quot; } } },
++                { &quot;properties&quot;: { &quot;kind&quot;: { &quot;const&quot;: &quot;group&quot; }, &quot;name&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;minLength&quot;: 1 }, &quot;role&quot;: { &quot;enum&quot;: [&quot;owner&quot;, &quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;] } } }
++              ]
++            }
++          }
++        }
++      },
+       &quot;Problem&quot;: {
+         &quot;type&quot;: &quot;object&quot;,
+         &quot;description&quot;: &quot;RFC 9457 problem details. Never contains tokens, identity, or upstream error text.&quot;,</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/cmd/gateway/managed.go#L79">gateway/cmd/gateway/managed.go:79</a><details><summary>Source changes · +7 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index e143bfc..e7f17a1 100644
+--- a/gateway/cmd/gateway/managed.go
++++ b/gateway/cmd/gateway/managed.go
+@@ -24,6 +24,7 @@ import (
+ &#9;provisionpg &quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/session&quot;
+ &#9;sessionpg &quot;github.com/pcolson-inherent/openhands/gateway/internal/session/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/spaces&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenantscope&quot;
+ )
+@@ -60,6 +61,7 @@ type managedStack struct {
+ &#9;pool    *pgxpool.Pool
+ &#9;db      *sql.DB
+
++&#9;spaces       http.Handler
+ &#9;members      http.Handler
+ &#9;sessions     *session.Manager
+ &#9;auth         *oidc.Authenticator
+@@ -145,6 +147,10 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;&#9;return nil, err
+ &#9;}
+
++&#9;m.spaces, err = spaces.New(spaces.Config{Authenticator: m.sessions, DB: m.db, Policy: cfg.Policy, GroupCreators: cfg.GroupCreators})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
+ &#9;var journal memberships.Journal
+ &#9;if cfg.Policy != provision.PolicyPersonal {
+ &#9;&#9;journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger})
+@@ -239,6 +245,7 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
+ // /auth/logout) and the session middleware around the gateway handler.
+ func (m *managedStack) mount(gateway http.Handler) http.Handler {
+ &#9;mux := http.NewServeMux()
++&#9;mux.Handle(spaces.Pattern, m.spaces)
+ &#9;for _, pattern := range memberships.Patterns() {
+ &#9;&#9;mux.Handle(pattern, m.members)
+ &#9;}</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/cmd/gateway/spaces_test.go#L9">gateway/cmd/gateway/spaces_test.go:9</a><details><summary>Source changes · +53 −0</summary><pre>diff --git a/gateway/cmd/gateway/spaces_test.go b/gateway/cmd/gateway/spaces_test.go
+new file mode 100644
+index 0000000..0e109c7
+--- /dev/null
++++ b/gateway/cmd/gateway/spaces_test.go
+@@ -0,0 +1,53 @@
++package main
++
++import (
++&#9;&quot;encoding/json&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;testing&quot;
++)
++
++func TestManagedSpacesFollowSessionAndCreationPolicy(t *testing.T) {
++&#9;db, p := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: p, db: db, configure: func(env map[string]string) {
++&#9;&#9;env[&quot;GATEWAY_GROUP_CREATORS&quot;] = `[[&quot;` + p.issuer() + `&quot;,&quot;user-1&quot;]]`
++&#9;}})
++&#9;a, b := g.browser(), g.browser()
++&#9;if resp, _ := g.do(a, &quot;GET&quot;, &quot;/v1/tenants&quot;, nil); resp.StatusCode != 401 {
++&#9;&#9;t.Fatalf(&quot;anonymous status %d&quot;, resp.StatusCode)
++&#9;}
++&#9;g.login(a)
++&#9;p.loginAs(&quot;user-2&quot;)
++&#9;g.login(b)
++&#9;check := func(c *http.Client, creator bool) string {
++&#9;&#9;t.Helper()
++&#9;&#9;resp, body := g.do(c, &quot;GET&quot;, &quot;/v1/tenants&quot;, nil)
++&#9;&#9;var result struct {
++&#9;&#9;&#9;Tenants   []struct{ ID, Kind, Role string }
++&#9;&#9;&#9;CanCreate bool `json:&quot;can_create_group&quot;`
++&#9;&#9;}
++&#9;&#9;if resp.StatusCode != 200 || resp.Header.Get(&quot;Cache-Control&quot;) != &quot;no-store&quot; || json.Unmarshal([]byte(body), &amp;result) != nil || len(result.Tenants) != 1 || result.CanCreate != creator {
++&#9;&#9;&#9;t.Fatalf(&quot;spaces = %d %s&quot;, resp.StatusCode, body)
++&#9;&#9;}
++&#9;&#9;space := result.Tenants[0]
++&#9;&#9;if space.Kind != &quot;personal&quot; || space.Role != &quot;owner&quot; || space.ID == &quot;&quot; {
++&#9;&#9;&#9;t.Fatal(&quot;missing personal space&quot;)
++&#9;&#9;}
++&#9;&#9;return space.ID
++&#9;}
++&#9;first := check(a, true)
++&#9;if check(b, false) == first || check(a, true) != first {
++&#9;&#9;t.Fatal(&quot;spaces crossed sessions&quot;)
++&#9;}
++&#9;resp, body := g.do(a, &quot;GET&quot;, &quot;/v1/openapi.json&quot;, nil)
++&#9;var doc struct {
++&#9;&#9;Paths map[string]map[string]struct{ Responses map[string]json.RawMessage }
++&#9;}
++&#9;if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &amp;doc) != nil {
++&#9;&#9;t.Fatal(&quot;invalid contract&quot;)
++&#9;}
++&#9;for _, code := range []string{&quot;200&quot;, &quot;401&quot;, &quot;503&quot;} {
++&#9;&#9;if doc.Paths[&quot;/v1/tenants&quot;][&quot;get&quot;].Responses[code] == nil {
++&#9;&#9;&#9;t.Fatalf(&quot;missing response %s&quot;, code)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/httpapi/contract_test.go#L55">gateway/internal/httpapi/contract_test.go:55</a><details><summary>Source changes · +6 −2</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
+index 07c47e2..b24bde3 100644
+--- a/gateway/internal/httpapi/contract_test.go
++++ b/gateway/internal/httpapi/contract_test.go
+@@ -89,6 +89,10 @@ func TestEveryNonPublicOperationDeclaresTheFailClosedErrors(t *testing.T) {
+ &#9;&#9;&#9;&#9;continue
+ &#9;&#9;&#9;}
+ &#9;&#9;&#9;for _, status := range []string{&quot;401&quot;, &quot;403&quot;, &quot;503&quot;} {
++&#9;&#9;&#9;&#9;// The discovery endpoint returns an empty list for accounts with no spaces.
++&#9;&#9;&#9;&#9;if path == &quot;/v1/tenants&quot; &amp;&amp; status == &quot;403&quot; {
++&#9;&#9;&#9;&#9;&#9;continue
++&#9;&#9;&#9;&#9;}
+ &#9;&#9;&#9;&#9;if _, ok := op.Responses[status]; !ok {
+ &#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;%s %s does not declare %s&quot;, strings.ToUpper(method), path, status)
+ &#9;&#9;&#9;&#9;}
+@@ -127,9 +131,9 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
+
+ &#9;documented := map[string]bool{}
+ &#9;for path, ops := range s.Paths {
+-&#9;&#9;// Memberships run on the managed router in TestManagedMembershipLifecycle.
++&#9;&#9;// Discovery and membership routes have managed HTTP tests in cmd/gateway.
+ &#9;&#9;switch path {
+-&#9;&#9;case &quot;/v1/tenants/{tenant_id}/members&quot;, &quot;/v1/tenants/{tenant_id}/members/{user_id}&quot;, &quot;/v1/tenants/{tenant_id}/leave&quot;, &quot;/v1/tenants/{tenant_id}/ownership-transfer&quot;:
++&#9;&#9;case &quot;/v1/tenants&quot;, &quot;/v1/tenants/{tenant_id}/members&quot;, &quot;/v1/tenants/{tenant_id}/members/{user_id}&quot;, &quot;/v1/tenants/{tenant_id}/leave&quot;, &quot;/v1/tenants/{tenant_id}/ownership-transfer&quot;:
+ &#9;&#9;&#9;continue
+ &#9;&#9;}
+ &#9;&#9;for method, op := range ops {</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/README.md#L1">gateway/internal/spaces/README.md:1</a><details><summary>Source changes · +143 −0</summary><pre>diff --git a/gateway/internal/spaces/README.md b/gateway/internal/spaces/README.md
+new file mode 100644
+index 0000000..5c67291
+--- /dev/null
++++ b/gateway/internal/spaces/README.md
+@@ -0,0 +1,143 @@
++# Liste des espaces pour le sélecteur Canvas (issue #19)
++
++En mode géré, `GET /v1/tenants` liste les espaces accessibles au compte connecté.
++Le champ facultatif `can_create_group` vaut `true` uniquement si la politique
++autorise les groupes et si le compte figure dans `GATEWAY_GROUP_CREATORS`.
++Une valeur absente implique un refus. Le serveur vérifie à nouveau chaque création.
++
++## Contrat JSON
++
++`200 application/json`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` :
++
++```json
++{
++  &quot;tenants&quot;: [
++    { &quot;id&quot;: &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;, &quot;kind&quot;: &quot;personal&quot;, &quot;name&quot;: null, &quot;role&quot;: &quot;owner&quot; },
++    { &quot;id&quot;: &quot;9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d&quot;, &quot;kind&quot;: &quot;group&quot;, &quot;name&quot;: &quot;Plateforme&quot;, &quot;role&quot;: &quot;member&quot; }
++  ]
++}
++```
++
++| Champ | Valeur |
++|---|---|
++| `id` | UUID canonique minuscule du tenant. |
++| `kind` | `personal` ou `group`. |
++| `name` | Nom du groupe (`tenants.name`, migration 0002). `null` pour un espace personnel : le client affiche son propre libellé traduit. |
++| `role` | `owner`, `admin`, `member` ou `reader` : rôle du compte dans ce tenant. |
++
++- Un compte sans adhésion, ou inconnu de la base, reçoit `{&quot;tenants&quot;:[]}` (200).
++- Tri déterministe : l&#x27;espace personnel d&#x27;abord, puis les groupes par nom (sans
++  tenir compte de la casse, puis nom exact), puis par `id`.
++- Aucun champ supplémentaire : l&#x27;enveloppe est un objet, comme `GET /v1/tenants/{id}/agents`.
++
++Erreurs, en `application/problem+json` (`{code,title,status,request_id}`, type
++`httpapi.Problem`), sans identité, nom, requête SQL ni texte de cause :
++
++| Statut | `code` | Quand |
++|---|---|---|
++| 401 | `unauthenticated` | L&#x27;`Authenticator` répond `httpapi.ErrUnauthenticated`, ou produit une identité inutilisable (issuer ou subject vide, NUL, UTF-8 invalide). `WWW-Authenticate: Session realm=&quot;canvas&quot;`. |
++| 404 | `not_found` | Tout chemin autre que `/v1/tenants`. |
++| 405 | `method_not_allowed` | Autre méthode que GET et HEAD (`Allow: GET, HEAD`). |
++| 503 | `unavailable` | Panne de l&#x27;`Authenticator` (autre que non authentifié), de PostgreSQL, requête annulée, schéma incompatible avec la politique, ou valeur stockée illisible (id invalide, groupe sans nom). |
++
++Ordre d&#x27;évaluation : chemin, méthode, authentification, base. Rien n&#x27;est lu de la
++requête du navigateur (en-tête, paramètre, corps, cookie) : l&#x27;identité vient du
++seul `httpapi.Authenticator` fourni à `New`.
++
++## Ce qui est listé
++
++Une seule requête SQL par appel (`READ COMMITTED`, aucune transaction ouverte)
++relie le compte de l&#x27;identité `(issuer, subject)` (`external_references`), ses
++adhésions (`memberships`) et les tenants. `New` choisit la requête selon la
++politique `provision.Policy` :
++
++| Politique | Requête | Colonnes lues sur `tenants` | Migrations requises |
++|---|---|---|---|
++| `personal` | espaces personnels seulement, sans lire `name` ni `archived_at` | `id`, `kind`, `personal_owner_user_id` | 0001 |
++| `groups` | groupes seulement, `archived_at IS NULL` | + `name`, `archived_at` | 0001 et 0002 |
++| `both` | personnels et groupes, `archived_at IS NULL` | + `name`, `archived_at` | 0001 et 0002 |
++
++Puis, pour toutes les politiques :
++
++1. le nom d&#x27;un espace personnel n&#x27;est jamais lu, ni celui d&#x27;un type masqué ;
++2. avec `groups` et `both`, un groupe archivé est exclu par la requête : son nom
++   ne quitte donc jamais la base ;
++3. `access.Decide` avec l&#x27;action `tenant.view`, sur la ligne telle que stockée (rôle
++   connu, adhésion du bon compte dans le bon tenant, tenant personnel réservé à son
++   titulaire). Un refus retire l&#x27;entrée sans erreur.
++
++Un membre retiré n&#x27;a plus de ligne d&#x27;adhésion : ni l&#x27;id ni le nom du groupe
++n&#x27;apparaissent. Rien n&#x27;est mis en cache : un ajout, un changement de rôle, un
++retrait ou un archivage se voit à la requête suivante. Pas de tenant global.
++
++Le nom d&#x27;un espace personnel n&#x27;est jamais servi, même si `tenants.name` en contient
++un : le libellé est une affaire de traduction côté client.
++
++## Utilisation
++
++```go
++h, err := spaces.New(spaces.Config{
++    Authenticator: auth,   // httpapi.Authenticator du serveur
++    DB:            db,     // *sql.DB, driver pgx (github.com/jackc/pgx/v5/stdlib)
++    Policy:        policy, // provision.ParsePolicy(...)
++})
++mux.Handle(spaces.Pattern, h)
++```
++
++`New` refuse (sans handler) un authentificateur ou une base `nil` et une politique
++inconnue ou vide. Le rôle PostgreSQL de la passerelle n&#x27;a besoin que de `SELECT`
++sur `external_references`, `tenants` et `memberships`.
++
++## Schéma requis (migrations 0001 et 0002)
++
++Le paquet lit le schéma réel de `gateway/migrations/sql` et n&#x27;ajoute rien :
++
++- 0001 : `users`, `external_references`, `tenants` (`id`, `kind`,
++  `personal_owner_user_id`) et `memberships` (`role` parmi `owner`, `admin`,
++  `member`, `reader`).
++- 0002 : `tenants.name`, `tenants.archived_at` (et `updated_at`). Elle impose un
++  nom non vide pour un groupe, aucun nom pour un espace personnel
++  (`tenants_name_kind_check`) et interdit d&#x27;archiver un espace personnel
++  (`tenants_personal_not_archived_check`).
++
++La passerelle vérifie ces colonnes au démarrage (`requireSchema`) : `name` et
++`archived_at` seulement pour `groups` et `both`. En mode `personal`, 0002 peut donc
++être absente, et la requête personnelle ne dépend ni de `name` ni de
++`archived_at`. Elle n&#x27;a pas besoin du filtre d&#x27;archivage : 0002 garantit qu&#x27;un
++espace personnel n&#x27;est jamais archivé, et sans 0002 l&#x27;archivage n&#x27;existe pas. Le
++libellé d&#x27;un espace personnel est de toute façon laissé au client (`name: null`).
++
++Avec `groups` ou `both` sur une base sans 0002, la requête échoue (503), sans repli
++vers une liste sans noms. Un groupe sans nom (donnée corrompue, impossible avec
++0002) est aussi un 503 : une liste n&#x27;est jamais partielle.
++
++## Tests
++
++`go test -race ./internal/spaces/`, lancé depuis `gateway/` d&#x27;un arbre qui contient
++aussi `migrations/sql` (0001 et 0002), `access`, `httpapi`, `provision` et `tenant`,
++démarre un PostgreSQL éphémère dans Docker (image `postgres:18-alpine`,
++surchargeable avec `POSTGRES_IMAGE`) sur 127.0.0.1, port et mots de passe
++aléatoires, sans volume. Chaque test reçoit une base fraîche, construite en
++appliquant les fichiers `0001_identity_tenancy.up.sql` puis `0002_groups.up.sql`
++tels quels, et un rôle `gw_app` non propriétaire qui n&#x27;a que `SELECT` sur
++`external_references`, `tenants` et `memberships`. Sans Docker les tests SQL sont
++ignorés ; avec `SPACES_PG_REQUIRED=1` ils échouent. Les tests sans base (refus
++avant toute requête) tournent toujours.
++
++Couverts : isolation entre trois comptes et les trois politiques (rôles `owner`,
++`admin`, `member` et `reader`, groupes archivés propres ou partagés, groupes d&#x27;un
++autre compte), archivage puis rétablissement vus à la requête suivante pour chaque
++politique, contrat JSON exact pour chaque politique, tableau vide, adhésion ajoutée,
++rôle changé ou retirée, nom d&#x27;un groupe retiré ou archivé absent du corps, libellé
++personnel `null`, `access.Decide` sur un tenant personnel corrompu, couple
++issuer/subject, identité usurpée par en-têtes et paramètres, tri, HEAD, 401, 404,
++405, pannes (pool fermé, droit retiré, serveur injoignable, requête annulée, groupe
++sans nom).
++
++Mode `personal` : une base arrêtée à 0001 est servie normalement ; avec 0002
++appliquée mais `name` et `archived_at` illisibles pour le rôle, la liste personnelle
++répond encore, alors que `groups` et `both` répondent 503. Un test fige la garantie
++de 0002 dont dépend l&#x27;absence de filtre d&#x27;archivage (un espace personnel ne peut
++être ni archivé ni nommé). Les cas que 0002 interdit (groupe sans nom, espace
++personnel nommé) sont fabriqués en retirant `tenants_name_kind_check`, pour prouver
++que le paquet ne les sert pas même sur des données corrompues.</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/doc.go#L1">gateway/internal/spaces/doc.go:1</a><details><summary>Source changes · +53 −0</summary><pre>diff --git a/gateway/internal/spaces/doc.go b/gateway/internal/spaces/doc.go
+new file mode 100644
+index 0000000..deb361a
+--- /dev/null
++++ b/gateway/internal/spaces/doc.go
+@@ -0,0 +1,53 @@
++// Package spaces serves GET /v1/tenants: the spaces (tenants) the verified
++// account may open, for the Canvas space selector (issue #19).
++//
++// # Contract
++//
++// The handler answers 200 with
++//
++//&#9;{&quot;tenants&quot;:[{&quot;id&quot;:&quot;&lt;uuid&gt;&quot;,&quot;kind&quot;:&quot;personal&quot;,&quot;name&quot;:null,&quot;role&quot;:&quot;owner&quot;},
++//&#9;            {&quot;id&quot;:&quot;&lt;uuid&gt;&quot;,&quot;kind&quot;:&quot;group&quot;,&quot;name&quot;:&quot;Plateforme&quot;,&quot;role&quot;:&quot;member&quot;}]}
++//
++// Every entry has exactly id, kind, name and role. name is the group name
++// (tenants.name, migration 0002) for a group and null for a personal space: the
++// client shows its own translated label for it. An account without any space
++// gets &quot;tenants&quot;:[]. The order is deterministic: the personal space first, then
++// the groups by name (ignoring case, then exact name), then by id.
++//
++// Errors are the RFC 9457 problems of package httpapi: 401 unauthenticated (with
++// WWW-Authenticate), 405 method_not_allowed (GET and HEAD only), 404 not_found
++// (any other path), 503 unavailable. Every response is Cache-Control: no-store.
++//
++// # What is listed
++//
++// One SQL statement joins the account of the identity (issuer, subject), its
++// memberships and the tenants. The statement depends on the policy:
++//
++//   - personal: personal tenants only. It reads neither tenants.name nor
++//     tenants.archived_at, so a deployment that stops at migration 0001 works.
++//     It needs no archive filter: migration 0002 forbids archiving a personal
++//     tenant, and without it nothing is archived;
++//   - groups or both (provision.Policy): the groups, and the personal tenants for
++//     both. They need migration 0002. An archived tenant (tenants.archived_at) is
++//     excluded by the statement, so the name of an archived group never leaves
++//     the database. Without 0002 the answer is a 503, never a list without names.
++//
++// The name of a personal tenant or of a hidden kind is never read. In every
++// case only the tenants that access.Decide allows the account to view
++// (tenant.view) are kept, with the membership and the tenant exactly as stored.
++// A refusal drops the entry silently.
++//
++// A removed member has no membership row, so the group, its id and its name are
++// absent from the answer. Nothing is cached or kept between two requests.
++//
++// # Trust
++//
++// The identity comes only from the httpapi.Authenticator given to New. No
++// header, query parameter or body is read. A failure of the Authenticator other
++// than httpapi.ErrUnauthenticated, a database failure, or a stored value this
++// package cannot interpret (an invalid id, a group without a name) is a 503
++// with no detail: a list is never partial and never the result of a guess.
++//
++// This package mounts no route (the router uses Pattern), owns no table and
++// writes no migration.
++package spaces</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/pg_test.go#L48">gateway/internal/spaces/pg_test.go:48</a><details><summary>Source changes · +306 −0</summary><pre>diff --git a/gateway/internal/spaces/pg_test.go b/gateway/internal/spaces/pg_test.go
+new file mode 100644
+index 0000000..2a87856
+--- /dev/null
++++ b/gateway/internal/spaces/pg_test.go
+@@ -0,0 +1,306 @@
++package spaces_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;path/filepath&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;_ &quot;github.com/jackc/pgx/v5/stdlib&quot; // database/sql driver &quot;pgx&quot;
++)
++
++// The tests run against a throwaway PostgreSQL container started by TestMain
++// (random name, random passwords, port bound to 127.0.0.1, no volume). Every
++// test gets its own database, built from the real migrations of the gateway
++// (0001 and 0002, read from ../../migrations/sql) and nothing else. No column
++// or constraint is added by hand. Nothing existing is reused.
++//
++//&#9;POSTGRES_IMAGE          image to run (default postgres:18-alpine)
++//&#9;SPACES_PG_REQUIRED=1    fail instead of skipping when Docker is missing
++
++const migrationsDir = &quot;../../migrations/sql&quot;
++
++const (
++&#9;migration0001 = &quot;0001_identity_tenancy.up.sql&quot;
++&#9;migration0002 = &quot;0002_groups.up.sql&quot;
++)
++
++// appGrants is everything the gateway role gets: SELECT on the three tables the
++// handler reads, as README.md documents. Not users, not any write.
++const appGrants = `GRANT SELECT ON external_references, tenants, memberships TO gw_app`
++
++var (
++&#9;hostPort    string
++&#9;adminPass   string
++&#9;appPass     string
++&#9;skipWhy     string
++&#9;databaseSeq atomic.Int64
++)
++
++func TestMain(m *testing.M) {
++&#9;cleanup, err := startPostgres()
++&#9;if err != nil {
++&#9;&#9;if os.Getenv(&quot;SPACES_PG_REQUIRED&quot;) == &quot;1&quot; {
++&#9;&#9;&#9;fmt.Fprintln(os.Stderr, &quot;spaces tests: PostgreSQL is required:&quot;, err)
++&#9;&#9;&#9;os.Exit(1)
++&#9;&#9;}
++&#9;&#9;skipWhy = err.Error()
++&#9;}
++&#9;code := m.Run()
++&#9;if cleanup != nil {
++&#9;&#9;cleanup()
++&#9;}
++&#9;os.Exit(code)
++}
++
++func randomHex(n int) string {
++&#9;b := make([]byte, n)
++&#9;if _, err := rand.Read(b); err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;return hex.EncodeToString(b)
++}
++
++func docker(args ...string) (string, error) {
++&#9;out, err := exec.Command(&quot;docker&quot;, args...).CombinedOutput()
++&#9;return strings.TrimSpace(string(out)), err
++}
++
++func dsn(user, pass, database string) string {
++&#9;return fmt.Sprintf(&quot;postgres://%s:%s@%s/%s?sslmode=disable&quot;, user, pass, hostPort, database)
++}
++
++func startPostgres() (cleanup func(), err error) {
++&#9;if _, err := exec.LookPath(&quot;docker&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker not found: %w&quot;, err)
++&#9;}
++&#9;image := os.Getenv(&quot;POSTGRES_IMAGE&quot;)
++&#9;if image == &quot;&quot; {
++&#9;&#9;image = &quot;postgres:18-alpine&quot;
++&#9;}
++&#9;name := &quot;spaces-pgtest-&quot; + randomHex(6)
++&#9;adminPass, appPass = randomHex(16), randomHex(16)
++&#9;if out, err := docker(&quot;run&quot;, &quot;-d&quot;, &quot;--rm&quot;, &quot;--name&quot;, name,
++&#9;&#9;&quot;-e&quot;, &quot;POSTGRES_PASSWORD=&quot;+adminPass,
++&#9;&#9;&quot;-p&quot;, &quot;127.0.0.1::5432&quot;,
++&#9;&#9;&quot;--tmpfs&quot;, &quot;/var/lib/postgresql&quot;,
++&#9;&#9;image, &quot;-c&quot;, &quot;fsync=off&quot;, &quot;-c&quot;, &quot;max_connections=200&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker run %s: %v: %s&quot;, image, err, out)
++&#9;}
++&#9;cleanup = func() { _, _ = docker(&quot;rm&quot;, &quot;-f&quot;, name) }
++
++&#9;out, err := docker(&quot;port&quot;, name, &quot;5432/tcp&quot;)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, fmt.Errorf(&quot;docker port: %v: %s&quot;, err, out)
++&#9;}
++&#9;hostPort = strings.Fields(strings.Split(out, &quot;\n&quot;)[0])[0]
++
++&#9;db, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, adminPass, &quot;postgres&quot;))
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, err
++&#9;}
++&#9;defer db.Close()
++&#9;deadline := time.Now().Add(90 * time.Second)
++&#9;for {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;&#9;err = db.PingContext(ctx)
++&#9;&#9;cancel()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;cleanup()
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;postgres did not become ready: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;time.Sleep(300 * time.Millisecond)
++&#9;}
++&#9;// The application role owns nothing and is not a superuser: it reads with
++&#9;// exactly the grants of appGrants, as in production.
++&#9;if _, err := db.Exec(&quot;CREATE ROLE gw_app LOGIN PASSWORD &#x27;&quot; + appPass + &quot;&#x27;&quot;); err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, err
++&#9;}
++&#9;return cleanup, nil
++}
++
++// env is one migrated database with two pools: admin (superuser, used to seed
++// and to change memberships behind the gateway&#x27;s back) and app (the
++// unprivileged role the gateway runs as).
++type env struct {
++&#9;admin *sql.DB
++&#9;app   *sql.DB
++}
++
++// newEnv is a database migrated with 0001 and 0002, as a deployment that
++// exposes groups requires.
++func newEnv(t *testing.T) env {
++&#9;t.Helper()
++&#9;return newEnvWith(t, migration0001, migration0002)
++}
++
++// newEnvWith applies exactly the given migration files, in order.
++func newEnvWith(t *testing.T, migrations ...string) env {
++&#9;t.Helper()
++&#9;if skipWhy != &quot;&quot; {
++&#9;&#9;t.Skip(&quot;no PostgreSQL available: &quot; + skipWhy)
++&#9;}
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++
++&#9;root, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, adminPass, &quot;postgres&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer root.Close()
++&#9;name := fmt.Sprintf(&quot;spaces_%d&quot;, databaseSeq.Add(1))
++&#9;if _, err := root.ExecContext(ctx, &quot;CREATE DATABASE &quot;+name); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;admin, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, adminPass, name))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { admin.Close() })
++&#9;for _, file := range migrations {
++&#9;&#9;migration, err := os.ReadFile(filepath.Join(migrationsDir, file))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;the migration %s is required next to the gateway: %v&quot;, file, err)
++&#9;&#9;}
++&#9;&#9;if _, err := admin.ExecContext(ctx, string(migration)); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;apply the migration %s: %v&quot;, file, err)
++&#9;&#9;}
++&#9;}
++&#9;if _, err := admin.ExecContext(ctx, appGrants); err != nil {
++&#9;&#9;t.Fatalf(&quot;grant the application role: %v&quot;, err)
++&#9;}
++
++&#9;app, err := sql.Open(&quot;pgx&quot;, dsn(&quot;gw_app&quot;, appPass, name))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { app.Close() })
++&#9;return env{admin: admin, app: app}
++}
++
++// relaxNameRule drops the 0002 rule that ties tenants.name to the kind. Tests
++// use it to store what the real schema forbids (a group without a name, a
++// personal tenant with one) and prove that the package fails closed, or never
++// serves it, even on corrupted data.
++func (e env) relaxNameRule(t *testing.T) {
++&#9;t.Helper()
++&#9;e.exec(t, `ALTER TABLE tenants DROP CONSTRAINT tenants_name_kind_check`)
++}
++
++// Seed helpers write through the admin pool, in one transaction where the
++// deferred triggers of the migration require it.
++
++const testIssuer = &quot;https://idp.test/realms/canvas&quot;
++
++func (e env) user(t *testing.T, issuer, subject string) string {
++&#9;t.Helper()
++&#9;tx, err := e.admin.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;var id string
++&#9;if err := tx.QueryRow(`INSERT INTO users DEFAULT VALUES RETURNING id::text`).Scan(&amp;id); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := tx.Exec(`INSERT INTO external_references (user_id, issuer, subject) VALUES ($1::uuid, $2, $3)`,
++&#9;&#9;id, issuer, subject); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++// personal inserts a personal tenant. With an empty dbName it only uses the
++// columns of 0001, so it also works on a database that stops there. A dbName is
++// whatever tenants.name holds for it, which 0002 forbids: call relaxNameRule
++// first. The package must not serve it.
++func (e env) personal(t *testing.T, owner, dbName string) string {
++&#9;t.Helper()
++&#9;if dbName == &quot;&quot; {
++&#9;&#9;return e.tenantWith(t, owner, `INSERT INTO tenants (kind, personal_owner_user_id) VALUES (&#x27;personal&#x27;, $1::uuid) RETURNING id::text`, owner)
++&#9;}
++&#9;return e.tenantWith(t, owner, `INSERT INTO tenants (kind, personal_owner_user_id, name) VALUES (&#x27;personal&#x27;, $1::uuid, $2) RETURNING id::text`, owner, dbName)
++}
++
++func (e env) group(t *testing.T, owner, name string) string {
++&#9;t.Helper()
++&#9;return e.tenantWith(t, owner, `INSERT INTO tenants (kind, name) VALUES (&#x27;group&#x27;, $1) RETURNING id::text`, name)
++}
++
++// bareGroup inserts a group with the columns of 0001 only, the way a database
++// that stops at 0001 can hold one: it has no name.
++func (e env) bareGroup(t *testing.T, owner string) string {
++&#9;t.Helper()
++&#9;return e.tenantWith(t, owner, `INSERT INTO tenants (kind) VALUES (&#x27;group&#x27;) RETURNING id::text`)
++}
++
++// tenantWith inserts a tenant and its owner membership in one transaction.
++func (e env) tenantWith(t *testing.T, owner, insert string, args ...any) string {
++&#9;t.Helper()
++&#9;tx, err := e.admin.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;var id string
++&#9;if err := tx.QueryRow(insert, args...).Scan(&amp;id); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := tx.Exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, &#x27;owner&#x27;)`, id, owner); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++func (e env) exec(t *testing.T, query string, args ...any) {
++&#9;t.Helper()
++&#9;if _, err := e.admin.Exec(query, args...); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++}
++
++func (e env) join(t *testing.T, tenantID, user, role string) {
++&#9;t.Helper()
++&#9;e.exec(t, `INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, $3)`, tenantID, user, role)
++}
++
++func (e env) setRole(t *testing.T, tenantID, user, role string) {
++&#9;t.Helper()
++&#9;e.exec(t, `UPDATE memberships SET role = $3 WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tenantID, user, role)
++}
++
++func (e env) leave(t *testing.T, tenantID, user string) {
++&#9;t.Helper()
++&#9;e.exec(t, `DELETE FROM memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tenantID, user)
++}
++
++func (e env) archive(t *testing.T, tenantID string) {
++&#9;t.Helper()
++&#9;e.exec(t, `UPDATE tenants SET archived_at = now() WHERE id = $1::uuid`, tenantID)
++}
++
++func (e env) unarchive(t *testing.T, tenantID string) {
++&#9;t.Helper()
++&#9;e.exec(t, `UPDATE tenants SET archived_at = NULL WHERE id = $1::uuid`, tenantID)
++}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/policy_test.go#L22">gateway/internal/spaces/policy_test.go:22</a><details><summary>Source changes · +252 −0</summary><pre>diff --git a/gateway/internal/spaces/policy_test.go b/gateway/internal/spaces/policy_test.go
+new file mode 100644
+index 0000000..d876725
+--- /dev/null
++++ b/gateway/internal/spaces/policy_test.go
+@@ -0,0 +1,252 @@
++package spaces_test
++
++import (
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/jackc/pgx/v5/pgconn&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/spaces&quot;
++)
++
++// The three policies, against the real schema (0001 and 0002).
++
++var allPolicies = []provision.Policy{provision.PolicyPersonal, provision.PolicyGroups, provision.PolicyBoth}
++
++// expectedFor keeps what a policy exposes: personal spaces, groups, or both,
++// in the order of the contract (personal first).
++func expectedFor(policy provision.Policy, personal []space, groups []space) []space {
++&#9;out := []space{}
++&#9;if policy != provision.PolicyGroups {
++&#9;&#9;out = append(out, personal...)
++&#9;}
++&#9;if policy != provision.PolicyPersonal {
++&#9;&#9;out = append(out, groups...)
++&#9;}
++&#9;return out
++}
++
++func TestEveryPolicyExposesOnlyItsKindsWithTheRoleOfTheAccount(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;bob := e.user(t, testIssuer, &quot;bob&quot;)
++&#9;carol := e.user(t, testIssuer, &quot;carol&quot;)
++
++&#9;alicePersonal := e.personal(t, alice, &quot;&quot;)
++&#9;bobPersonal := e.personal(t, bob, &quot;&quot;)
++&#9;carolPersonal := e.personal(t, carol, &quot;&quot;)
++
++&#9;// One group per role of alice, all owned by bob except her own.
++&#9;owned := e.group(t, alice, &quot;A propriétaire&quot;)
++&#9;asAdmin := e.group(t, bob, &quot;B admin&quot;)
++&#9;e.join(t, asAdmin, alice, &quot;admin&quot;)
++&#9;asMember := e.group(t, bob, &quot;C membre&quot;)
++&#9;e.join(t, asMember, alice, &quot;member&quot;)
++&#9;asReader := e.group(t, bob, &quot;D lecteur&quot;)
++&#9;e.join(t, asReader, alice, &quot;reader&quot;)
++&#9;// Groups alice must never see: not hers, and archived ones (hers or not).
++&#9;bobOnly := e.group(t, bob, &quot;Z privé de Bob&quot;)
++&#9;carolOnly := e.group(t, carol, &quot;Y privé de Carol&quot;)
++&#9;archivedOwn := e.group(t, alice, &quot;X archivé à Alice&quot;)
++&#9;archivedShared := e.group(t, bob, &quot;W archivé partagé&quot;)
++&#9;e.join(t, archivedShared, alice, &quot;reader&quot;)
++&#9;e.archive(t, archivedOwn)
++&#9;e.archive(t, archivedShared)
++
++&#9;aliceGroups := []space{
++&#9;&#9;{ID: owned, Kind: &quot;group&quot;, Name: str(&quot;A propriétaire&quot;), Role: &quot;owner&quot;},
++&#9;&#9;{ID: asAdmin, Kind: &quot;group&quot;, Name: str(&quot;B admin&quot;), Role: &quot;admin&quot;},
++&#9;&#9;{ID: asMember, Kind: &quot;group&quot;, Name: str(&quot;C membre&quot;), Role: &quot;member&quot;},
++&#9;&#9;{ID: asReader, Kind: &quot;group&quot;, Name: str(&quot;D lecteur&quot;), Role: &quot;reader&quot;},
++&#9;}
++&#9;// bob owns the shared archived group too, but it is archived: not listed.
++&#9;bobGroups := []space{
++&#9;&#9;{ID: asAdmin, Kind: &quot;group&quot;, Name: str(&quot;B admin&quot;), Role: &quot;owner&quot;},
++&#9;&#9;{ID: asMember, Kind: &quot;group&quot;, Name: str(&quot;C membre&quot;), Role: &quot;owner&quot;},
++&#9;&#9;{ID: asReader, Kind: &quot;group&quot;, Name: str(&quot;D lecteur&quot;), Role: &quot;owner&quot;},
++&#9;&#9;{ID: bobOnly, Kind: &quot;group&quot;, Name: str(&quot;Z privé de Bob&quot;), Role: &quot;owner&quot;},
++&#9;}
++&#9;carolGroups := []space{{ID: carolOnly, Kind: &quot;group&quot;, Name: str(&quot;Y privé de Carol&quot;), Role: &quot;owner&quot;}}
++
++&#9;for _, policy := range allPolicies {
++&#9;&#9;for _, tc := range []struct {
++&#9;&#9;&#9;subject  string
++&#9;&#9;&#9;personal []space
++&#9;&#9;&#9;groups   []space
++&#9;&#9;}{
++&#9;&#9;&#9;{&quot;alice&quot;, []space{{ID: alicePersonal, Kind: &quot;personal&quot;, Role: &quot;owner&quot;}}, aliceGroups},
++&#9;&#9;&#9;{&quot;bob&quot;, []space{{ID: bobPersonal, Kind: &quot;personal&quot;, Role: &quot;owner&quot;}}, bobGroups},
++&#9;&#9;&#9;{&quot;carol&quot;, []space{{ID: carolPersonal, Kind: &quot;personal&quot;, Role: &quot;owner&quot;}}, carolGroups},
++&#9;&#9;} {
++&#9;&#9;&#9;rec := do(newHandler(t, e.app, policy, asAccount(tc.subject)), http.MethodGet, spaces.Pattern)
++&#9;&#9;&#9;got, want := decode(t, rec), expectedFor(policy, tc.personal, tc.groups)
++&#9;&#9;&#9;if !reflect.DeepEqual(got, want) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;policy %s, %s:\n got %+v\nwant %+v&quot;, policy, tc.subject, got, want)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;for _, hidden := range []string{archivedOwn, archivedShared, &quot;archivé&quot;} {
++&#9;&#9;&#9;&#9;if tc.subject == &quot;alice&quot; &amp;&amp; strings.Contains(rec.Body.String(), hidden) {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;policy %s: archived group leaked (%q): %s&quot;, policy, hidden, rec.Body)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;}
++}
++
++func TestArchivingAndRestoringFollowsThePolicyOnTheNextRequest(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;reader := e.user(t, testIssuer, &quot;reader&quot;)
++&#9;personal := e.personal(t, alice, &quot;&quot;)
++&#9;group := e.group(t, alice, &quot;Projet&quot;)
++&#9;e.join(t, group, reader, &quot;reader&quot;)
++&#9;e.personal(t, reader, &quot;&quot;)
++
++&#9;for _, policy := range allPolicies {
++&#9;&#9;h := newHandler(t, e.app, policy, asAccount(&quot;alice&quot;))
++&#9;&#9;hr := newHandler(t, e.app, policy, asAccount(&quot;reader&quot;))
++&#9;&#9;for _, step := range []struct {
++&#9;&#9;&#9;archived     bool
++&#9;&#9;&#9;wantAlice    []string
++&#9;&#9;&#9;wantReaderGp bool
++&#9;&#9;}{
++&#9;&#9;&#9;{false, expectedIDs(policy, []string{personal}, []string{group}), policy != provision.PolicyPersonal},
++&#9;&#9;&#9;{true, expectedIDs(policy, []string{personal}, nil), false},
++&#9;&#9;&#9;{false, expectedIDs(policy, []string{personal}, []string{group}), policy != provision.PolicyPersonal},
++&#9;&#9;} {
++&#9;&#9;&#9;if step.archived {
++&#9;&#9;&#9;&#9;e.archive(t, group)
++&#9;&#9;&#9;} else {
++&#9;&#9;&#9;&#9;e.unarchive(t, group)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if got := ids(list(t, h)); !reflect.DeepEqual(got, step.wantAlice) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;policy %s, archived=%v: alice %v, want %v&quot;, policy, step.archived, got, step.wantAlice)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;seesGroup := false
++&#9;&#9;&#9;for _, s := range list(t, hr) {
++&#9;&#9;&#9;&#9;seesGroup = seesGroup || s.ID == group
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if seesGroup != step.wantReaderGp {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;policy %s, archived=%v: reader sees the group = %v, want %v&quot;, policy, step.archived, seesGroup, step.wantReaderGp)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;}
++}
++
++func expectedIDs(policy provision.Policy, personal, groups []string) []string {
++&#9;out := []string{}
++&#9;if policy != provision.PolicyGroups {
++&#9;&#9;out = append(out, personal...)
++&#9;}
++&#9;if policy != provision.PolicyPersonal {
++&#9;&#9;out = append(out, groups...)
++&#9;}
++&#9;return out
++}
++
++func TestJSONContractForEveryPolicy(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;personal := e.personal(t, alice, &quot;&quot;)
++&#9;group := e.group(t, alice, &quot;Équipe&quot;)
++
++&#9;personalEntry := `{&quot;id&quot;:&quot;` + personal + `&quot;,&quot;kind&quot;:&quot;personal&quot;,&quot;name&quot;:null,&quot;role&quot;:&quot;owner&quot;}`
++&#9;groupEntry := `{&quot;id&quot;:&quot;` + group + `&quot;,&quot;kind&quot;:&quot;group&quot;,&quot;name&quot;:&quot;Équipe&quot;,&quot;role&quot;:&quot;owner&quot;}`
++&#9;for policy, entries := range map[provision.Policy]string{
++&#9;&#9;provision.PolicyPersonal: personalEntry,
++&#9;&#9;provision.PolicyGroups:   groupEntry,
++&#9;&#9;provision.PolicyBoth:     personalEntry + &quot;,&quot; + groupEntry,
++&#9;} {
++&#9;&#9;rec := do(newHandler(t, e.app, policy, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern)
++&#9;&#9;if want := `{&quot;tenants&quot;:[` + entries + &quot;]}\n&quot;; rec.Body.String() != want {
++&#9;&#9;&#9;t.Errorf(&quot;policy %s: body = %q, want %q&quot;, policy, rec.Body, want)
++&#9;&#9;}
++&#9;&#9;if ct := rec.Header().Get(&quot;Content-Type&quot;); ct != &quot;application/json&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;policy %s: Content-Type = %q&quot;, policy, ct)
++&#9;&#9;}
++&#9;}
++}
++
++// What the personal policy may rely on. A deployment that only exposes
++// personal spaces is allowed to stop at migration 0001: the gateway checks at
++// startup that tenants has name and archived_at only when the policy is groups
++// or both. So the personal statement must not read either column.
++
++func TestPersonalPolicyWorksOnADatabaseThatStopsAt0001(t *testing.T) {
++&#9;e := newEnvWith(t, migration0001)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;bob := e.user(t, testIssuer, &quot;bob&quot;)
++&#9;alicePersonal := e.personal(t, alice, &quot;&quot;)
++&#9;bobPersonal := e.personal(t, bob, &quot;&quot;)
++&#9;e.bareGroup(t, alice) // a group exists, without name or archive columns
++
++&#9;rec := do(newHandler(t, e.app, provision.PolicyPersonal, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern)
++&#9;want := `{&quot;tenants&quot;:[{&quot;id&quot;:&quot;` + alicePersonal + `&quot;,&quot;kind&quot;:&quot;personal&quot;,&quot;name&quot;:null,&quot;role&quot;:&quot;owner&quot;}]}` + &quot;\n&quot;
++&#9;if rec.Body.String() != want {
++&#9;&#9;t.Errorf(&quot;alice: %d %q, want %q&quot;, rec.Code, rec.Body, want)
++&#9;}
++&#9;if got := ids(list(t, newHandler(t, e.app, provision.PolicyPersonal, asAccount(&quot;bob&quot;)))); !reflect.DeepEqual(got, []string{bobPersonal}) {
++&#9;&#9;t.Errorf(&quot;bob: %v, want his personal space only&quot;, got)
++&#9;}
++&#9;if got := list(t, newHandler(t, e.app, provision.PolicyPersonal, asAccount(&quot;ghost&quot;))); len(got) != 0 {
++&#9;&#9;t.Errorf(&quot;unknown account: %+v&quot;, got)
++&#9;}
++}
++
++func TestGroupPoliciesRefuseADatabaseThatStopsAt0001(t *testing.T) {
++&#9;// The startup check makes this unreachable in production. If it ever
++&#9;// happened, the answer is a 503: no fallback to a list without names.
++&#9;e := newEnvWith(t, migration0001)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;e.personal(t, alice, &quot;&quot;)
++&#9;e.bareGroup(t, alice)
++
++&#9;for _, policy := range []provision.Policy{provision.PolicyGroups, provision.PolicyBoth} {
++&#9;&#9;wantProblem(t, do(newHandler(t, e.app, policy, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern),
++&#9;&#9;&#9;http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;}
++}
++
++func TestPersonalPolicyNeverReadsNameOrArchivedAt(t *testing.T) {
++&#9;// 0002 is applied and holds data, but the role cannot read the columns it
++&#9;// added: only a statement that never mentions them still answers.
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;personal := e.personal(t, alice, &quot;&quot;)
++&#9;group := e.group(t, alice, &quot;Secret&quot;)
++&#9;e.archive(t, group)
++&#9;e.exec(t, `REVOKE SELECT ON tenants FROM gw_app`)
++&#9;e.exec(t, `GRANT SELECT (id, kind, personal_owner_user_id) ON tenants TO gw_app`)
++
++&#9;rec := do(newHandler(t, e.app, provision.PolicyPersonal, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern)
++&#9;want := `{&quot;tenants&quot;:[{&quot;id&quot;:&quot;` + personal + `&quot;,&quot;kind&quot;:&quot;personal&quot;,&quot;name&quot;:null,&quot;role&quot;:&quot;owner&quot;}]}` + &quot;\n&quot;
++&#9;if rec.Body.String() != want {
++&#9;&#9;t.Errorf(&quot;personal: %d %q, want %q&quot;, rec.Code, rec.Body, want)
++&#9;}
++&#9;for _, policy := range []provision.Policy{provision.PolicyGroups, provision.PolicyBoth} {
++&#9;&#9;wantProblem(t, do(newHandler(t, e.app, policy, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern),
++&#9;&#9;&#9;http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;}
++}
++
++// The personal statement does not filter on archived_at because 0002 makes an
++// archived or named personal tenant impossible. This pins that guarantee.
++func TestMigration0002KeepsPersonalTenantsUnarchivedAndUnnamed(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;personal := e.personal(t, alice, &quot;&quot;)
++
++&#9;for name, stmt := range map[string]string{
++&#9;&#9;&quot;archive&quot;: `UPDATE tenants SET archived_at = now() WHERE id = $1::uuid`,
++&#9;&#9;&quot;name&quot;:    `UPDATE tenants SET name = &#x27;Mon espace&#x27; WHERE id = $1::uuid`,
++&#9;} {
++&#9;&#9;_, err := e.admin.Exec(stmt, personal)
++&#9;&#9;var pgErr *pgconn.PgError
++&#9;&#9;if !errors.As(err, &amp;pgErr) || pgErr.Code != &quot;23514&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;%s a personal tenant: err = %v, want a check violation (23514)&quot;, name, err)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/spaces.go#L55">gateway/internal/spaces/spaces.go:55</a><details><summary>Source changes · +304 −0</summary><pre>diff --git a/gateway/internal/spaces/spaces.go b/gateway/internal/spaces/spaces.go
+new file mode 100644
+index 0000000..0154dcc
+--- /dev/null
++++ b/gateway/internal/spaces/spaces.go
+@@ -0,0 +1,304 @@
++package spaces
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;cmp&quot;
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;slices&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;unicode/utf8&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Pattern is the only path the Handler serves. The router mounts it on this
++// exact pattern.
++const Pattern = &quot;/v1/tenants&quot;
++
++// Config holds everything a Handler needs. There is no default for any field.
++type Config struct {
++&#9;// Authenticator establishes the identity from server-verified material.
++&#9;Authenticator httpapi.Authenticator
++&#9;// DB is the pool of the gateway role, which only needs SELECT on users&#x27;
++&#9;// external references, tenants and memberships. The caller owns its lifetime.
++&#9;DB *sql.DB
++&#9;// Policy is provision.ParsePolicy of the deployment setting.
++&#9;Policy        provision.Policy
++&#9;GroupCreators groups.CreationAuthorizer
++}
++
++// Handler serves GET and HEAD on Pattern. It keeps no state between requests
++// and is safe for concurrent use.
++type Handler struct {
++&#9;creators groups.CreationAuthorizer
++&#9;auth     httpapi.Authenticator
++&#9;db       *sql.DB
++&#9;query    string
++&#9;args     func(id httpapi.Identity) []any
++}
++
++var _ http.Handler = (*Handler)(nil)
++
++// New validates cfg. A missing dependency or an unknown policy is an error and
++// no handler: nothing falls back to a looser behaviour.
++func New(cfg Config) (*Handler, error) {
++&#9;if cfg.Authenticator == nil {
++&#9;&#9;return nil, errors.New(&quot;spaces: authenticator is required&quot;)
++&#9;}
++&#9;if cfg.DB == nil {
++&#9;&#9;return nil, errors.New(&quot;spaces: nil database&quot;)
++&#9;}
++&#9;if _, err := provision.ParsePolicy(string(cfg.Policy)); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;h := &amp;Handler{auth: cfg.Authenticator, db: cfg.DB}
++&#9;switch cfg.Policy {
++&#9;case provision.PolicyPersonal:
++&#9;&#9;h.query = listPersonalSpaces
++&#9;&#9;h.args = func(id httpapi.Identity) []any { return []any{id.Issuer, id.Subject} }
++&#9;default: // groups, or both: ParsePolicy accepted nothing else.
++&#9;&#9;h.creators = cfg.GroupCreators
++&#9;&#9;personal := cfg.Policy == provision.PolicyBoth
++&#9;&#9;h.query = listSpaces
++&#9;&#9;h.args = func(id httpapi.Identity) []any { return []any{id.Issuer, id.Subject, personal} }
++&#9;}
++&#9;return h, nil
++}
++
++// Space is one entry of the answer.
++type Space struct {
++&#9;ID   string `json:&quot;id&quot;`
++&#9;Kind string `json:&quot;kind&quot;`
++&#9;// Name is the group name, and null for a personal space: the client
++&#9;// localizes that label.
++&#9;Name *string `json:&quot;name&quot;`
++&#9;Role string  `json:&quot;role&quot;`
++}
++
++// listSpaces reads, in one statement, the account of the identity and every
++// tenant it belongs to, for a policy that exposes groups (groups or both). It
++// needs migration 0002 (tenants.name, tenants.archived_at): the gateway checks
++// those columns at startup for these policies. $3 says whether personal spaces
++// are exposed. The name of a personal tenant and of an archived tenant is never
++// selected. Archived tenants are excluded here, not after the fact.
++const listSpaces = `
++SELECT r.user_id::text, t.id::text, t.kind, COALESCE(t.personal_owner_user_id::text, &#x27;&#x27;),
++       CASE WHEN t.kind = &#x27;group&#x27; THEN t.name END, m.role
++FROM external_references r
++JOIN memberships m ON m.user_id = r.user_id
++JOIN tenants t ON t.id = m.tenant_id
++WHERE r.issuer = $1 AND r.subject = $2
++  AND t.archived_at IS NULL
++  AND (t.kind = &#x27;group&#x27; OR (t.kind = &#x27;personal&#x27; AND $3::boolean))`
++
++// listPersonalSpaces is the statement of the personal policy. A deployment that
++// only exposes personal spaces may run on migration 0001 alone, so it reads
++// neither tenants.name nor tenants.archived_at. Neither is needed: the label of
++// a personal space is the client&#x27;s, and 0002 forbids archiving a personal
++// tenant (tenants_personal_not_archived_check).
++const listPersonalSpaces = `
++SELECT r.user_id::text, t.id::text, t.kind, COALESCE(t.personal_owner_user_id::text, &#x27;&#x27;),
++       NULL::text, m.role
++FROM external_references r
++JOIN memberships m ON m.user_id = r.user_id
++JOIN tenants t ON t.id = m.tenant_id
++WHERE r.issuer = $1 AND r.subject = $2
++  AND t.kind = &#x27;personal&#x27;`
++
++// ServeHTTP implements http.Handler. Order: path, method, authentication, then
++// the database.
++func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
++&#9;hd := w.Header()
++&#9;hd.Set(&quot;Cache-Control&quot;, &quot;no-store&quot;)
++&#9;hd.Set(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)
++
++&#9;if r.URL.Path != Pattern {
++&#9;&#9;writeProblem(w, http.StatusNotFound, &quot;not_found&quot;)
++&#9;&#9;return
++&#9;}
++&#9;if r.Method != http.MethodGet &amp;&amp; r.Method != http.MethodHead {
++&#9;&#9;hd.Set(&quot;Allow&quot;, &quot;GET, HEAD&quot;)
++&#9;&#9;writeProblem(w, http.StatusMethodNotAllowed, &quot;method_not_allowed&quot;)
++&#9;&#9;return
++&#9;}
++
++&#9;id, err := h.auth.Authenticate(r)
++&#9;switch {
++&#9;case errors.Is(err, httpapi.ErrUnauthenticated):
++&#9;&#9;unauthenticated(w)
++&#9;&#9;return
++&#9;case err != nil:
++&#9;&#9;writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;return
++&#9;case !validKey(id.Issuer) || !validKey(id.Subject):
++&#9;&#9;// The server produced an identity that cannot key an account.
++&#9;&#9;unauthenticated(w)
++&#9;&#9;return
++&#9;}
++
++&#9;list, err := h.list(r.Context(), id)
++&#9;if err != nil {
++&#9;&#9;writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;return
++&#9;}
++&#9;canCreate := h.creators != nil &amp;&amp; h.creators.AuthorizeGroupCreation(r.Context(), groups.Identity{Issuer: id.Issuer, Subject: id.Subject}) == nil
++&#9;var buf bytes.Buffer
++&#9;if err := json.NewEncoder(&amp;buf).Encode(struct {
++&#9;&#9;Tenants   []Space `json:&quot;tenants&quot;`
++&#9;&#9;CanCreate bool    `json:&quot;can_create_group,omitempty&quot;`
++&#9;}{list, canCreate}); err != nil {
++&#9;&#9;writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;return
++&#9;}
++&#9;hd.Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++&#9;w.WriteHeader(http.StatusOK)
++&#9;if r.Method != http.MethodHead {
++&#9;&#9;_, _ = w.Write(buf.Bytes())
++&#9;}
++}
++
++func unauthenticated(w http.ResponseWriter) {
++&#9;w.Header().Set(&quot;WWW-Authenticate&quot;, `Session realm=&quot;canvas&quot;`)
++&#9;writeProblem(w, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++}
++
++// list returns the sorted spaces of id, never nil.
++func (h *Handler) list(ctx context.Context, id httpapi.Identity) ([]Space, error) {
++&#9;rows, err := h.db.QueryContext(ctx, h.query, h.args(id)...)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;defer rows.Close()
++
++&#9;out := []Space{}
++&#9;for rows.Next() {
++&#9;&#9;var user, tid, kind, owner, role string
++&#9;&#9;var name sql.NullString
++&#9;&#9;if err := rows.Scan(&amp;user, &amp;tid, &amp;kind, &amp;owner, &amp;name, &amp;role); err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;&#9;s, allowed, err := admit(user, tid, kind, owner, name, role)
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return nil, err
++&#9;&#9;}
++&#9;&#9;if allowed {
++&#9;&#9;&#9;out = append(out, s)
++&#9;&#9;}
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;sortSpaces(out)
++&#9;return out, nil
++}
++
++// admit turns one stored row into an entry, after access.Decide agreed that the
++// account may view the tenant. It fails on a value it cannot interpret.
++func admit(user, tid, kind, owner string, name sql.NullString, role string) (Space, bool, error) {
++&#9;actor, err := access.ParseUserID(user)
++&#9;if err != nil {
++&#9;&#9;return Space{}, false, err
++&#9;}
++&#9;id, err := tenant.Parse(tid)
++&#9;if err != nil {
++&#9;&#9;return Space{}, false, err
++&#9;}
++&#9;rec := access.Tenant{ID: id, Kind: access.TenantKind(kind)}
++&#9;if owner != &quot;&quot; {
++&#9;&#9;if rec.PersonalOwner, err = access.ParseUserID(owner); err != nil {
++&#9;&#9;&#9;return Space{}, false, err
++&#9;&#9;}
++&#9;}
++&#9;d := access.Decide(access.Request{
++&#9;&#9;Actor:           actor,
++&#9;&#9;Action:          access.ActionTenantView,
++&#9;&#9;Tenant:          rec,
++&#9;&#9;RequestedTenant: id,
++&#9;&#9;Membership:      &amp;access.Membership{TenantID: id, UserID: actor, Role: access.Role(role)},
++&#9;})
++&#9;if !d.Allowed {
++&#9;&#9;return Space{}, false, nil
++&#9;}
++
++&#9;s := Space{ID: id.String(), Kind: kind, Role: role}
++&#9;if rec.Kind == access.KindGroup {
++&#9;&#9;if !name.Valid {
++&#9;&#9;&#9;return Space{}, false, fmt.Errorf(&quot;spaces: group %s has no name&quot;, id)
++&#9;&#9;}
++&#9;&#9;s.Name = &amp;name.String
++&#9;}
++&#9;return s, true, nil
++}
++
++// sortSpaces orders personal spaces first, then groups by name ignoring case,
++// then by exact name, then by id, so equal data always yields equal bytes.
++func sortSpaces(s []Space) {
++&#9;slices.SortFunc(s, func(a, b Space) int {
++&#9;&#9;if c := cmp.Compare(kindRank(a.Kind), kindRank(b.Kind)); c != 0 {
++&#9;&#9;&#9;return c
++&#9;&#9;}
++&#9;&#9;an, bn := nameOf(a), nameOf(b)
++&#9;&#9;return cmp.Or(
++&#9;&#9;&#9;cmp.Compare(strings.ToLower(an), strings.ToLower(bn)),
++&#9;&#9;&#9;cmp.Compare(an, bn),
++&#9;&#9;&#9;cmp.Compare(a.ID, b.ID),
++&#9;&#9;)
++&#9;})
++}
++
++func kindRank(kind string) int {
++&#9;if kind == string(access.KindPersonal) {
++&#9;&#9;return 0
++&#9;}
++&#9;return 1
++}
++
++func nameOf(s Space) string {
++&#9;if s.Name == nil {
++&#9;&#9;return &quot;&quot;
++&#9;}
++&#9;return *s.Name
++}
++
++// validKey rejects an identity part that cannot be a stored key, before it
++// reaches the database. It does not trim or rewrite: keys compare byte for byte.
++func validKey(s string) bool {
++&#9;if s == &quot;&quot; || !utf8.ValidString(s) {
++&#9;&#9;return false
++&#9;}
++&#9;return !strings.ContainsRune(s, 0)
++}
++
++var problemTitles = map[string]string{
++&#9;&quot;unauthenticated&quot;:    &quot;Authentication required&quot;,
++&#9;&quot;unavailable&quot;:        &quot;Service unavailable&quot;,
++&#9;&quot;not_found&quot;:          &quot;Not found&quot;,
++&#9;&quot;method_not_allowed&quot;: &quot;Method not allowed&quot;,
++}
++
++// writeProblem writes the same RFC 9457 body as package httpapi. The request id
++// is the one the router already set, or a fresh one when served on its own.
++func writeProblem(w http.ResponseWriter, status int, code string) {
++&#9;rid := w.Header().Get(&quot;X-Request-Id&quot;)
++&#9;if rid == &quot;&quot; {
++&#9;&#9;b := make([]byte, 16)
++&#9;&#9;_, _ = rand.Read(b)
++&#9;&#9;rid = hex.EncodeToString(b)
++&#9;&#9;w.Header().Set(&quot;X-Request-Id&quot;, rid)
++&#9;}
++&#9;body, _ := json.Marshal(httpapi.Problem{Code: code, Title: problemTitles[code], Status: status, RequestID: rid})
++&#9;w.Header().Set(&quot;Content-Type&quot;, &quot;application/problem+json&quot;)
++&#9;w.WriteHeader(status)
++&#9;_, _ = w.Write(append(body, &#x27;\n&#x27;))
++}</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/b9e9489d292b9da94fd20d08775d223dd00424d7/gateway/internal/spaces/spaces_test.go#L28">gateway/internal/spaces/spaces_test.go:28</a><details><summary>Source changes · +575 −0</summary><pre>diff --git a/gateway/internal/spaces/spaces_test.go b/gateway/internal/spaces/spaces_test.go
+new file mode 100644
+index 0000000..929203b
+--- /dev/null
++++ b/gateway/internal/spaces/spaces_test.go
+@@ -0,0 +1,575 @@
++package spaces_test
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/spaces&quot;
++)
++
++// stubAuth is the server side Authenticator: it ignores the request, so a test
++// can prove that nothing the browser sends reaches the identity.
++type stubAuth struct {
++&#9;id  httpapi.Identity
++&#9;err error
++}
++
++func (s stubAuth) Authenticate(*http.Request) (httpapi.Identity, error) { return s.id, s.err }
++
++func asAccount(subject string) stubAuth {
++&#9;return stubAuth{id: httpapi.Identity{Issuer: testIssuer, Subject: subject}}
++}
++
++// unreachableDB is a pool that fails on first use. A response that does not
++// depend on the database proves that the database was not reached.
++func unreachableDB(t *testing.T) *sql.DB {
++&#9;t.Helper()
++&#9;db, err := sql.Open(&quot;pgx&quot;, &quot;postgres://nobody:nothing@127.0.0.1:1/none?sslmode=disable&amp;connect_timeout=1&quot;)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { db.Close() })
++&#9;return db
++}
++
++func newHandler(t *testing.T, db *sql.DB, policy provision.Policy, auth httpapi.Authenticator) http.Handler {
++&#9;t.Helper()
++&#9;h, err := spaces.New(spaces.Config{Authenticator: auth, DB: db, Policy: policy})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return h
++}
++
++func do(h http.Handler, method, target string, headers ...string) *httptest.ResponseRecorder {
++&#9;req := httptest.NewRequest(method, target, nil)
++&#9;for i := 0; i+1 &lt; len(headers); i += 2 {
++&#9;&#9;req.Header.Set(headers[i], headers[i+1])
++&#9;}
++&#9;rec := httptest.NewRecorder()
++&#9;h.ServeHTTP(rec, req)
++&#9;return rec
++}
++
++// space is the contract of one entry. The pointer tells an absent label (null)
++// from an empty one.
++type space struct {
++&#9;ID   string  `json:&quot;id&quot;`
++&#9;Kind string  `json:&quot;kind&quot;`
++&#9;Name *string `json:&quot;name&quot;`
++&#9;Role string  `json:&quot;role&quot;`
++}
++
++func str(s string) *string { return &amp;s }
++
++// decode reads a 200 body strictly: an extra field is a contract break.
++func decode(t *testing.T, rec *httptest.ResponseRecorder) []space {
++&#9;t.Helper()
++&#9;if rec.Code != http.StatusOK {
++&#9;&#9;t.Fatalf(&quot;status = %d, want 200; body %s&quot;, rec.Code, rec.Body)
++&#9;}
++&#9;dec := json.NewDecoder(bytes.NewReader(rec.Body.Bytes()))
++&#9;dec.DisallowUnknownFields()
++&#9;var body struct {
++&#9;&#9;Tenants []space `json:&quot;tenants&quot;`
++&#9;}
++&#9;if err := dec.Decode(&amp;body); err != nil {
++&#9;&#9;t.Fatalf(&quot;decode %q: %v&quot;, rec.Body, err)
++&#9;}
++&#9;if body.Tenants == nil {
++&#9;&#9;t.Fatalf(&quot;tenants is not an array: %s&quot;, rec.Body)
++&#9;}
++&#9;return body.Tenants
++}
++
++func list(t *testing.T, h http.Handler) []space {
++&#9;t.Helper()
++&#9;return decode(t, do(h, http.MethodGet, spaces.Pattern))
++}
++
++func ids(ss []space) []string {
++&#9;out := []string{}
++&#9;for _, s := range ss {
++&#9;&#9;out = append(out, s.ID)
++&#9;}
++&#9;return out
++}
++
++func wantProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
++&#9;t.Helper()
++&#9;if rec.Code != status {
++&#9;&#9;t.Fatalf(&quot;status = %d, want %d; body %s&quot;, rec.Code, status, rec.Body)
++&#9;}
++&#9;if ct := rec.Header().Get(&quot;Content-Type&quot;); ct != &quot;application/problem+json&quot; {
++&#9;&#9;t.Errorf(&quot;Content-Type = %q, want application/problem+json&quot;, ct)
++&#9;}
++&#9;var p httpapi.Problem
++&#9;if err := json.Unmarshal(rec.Body.Bytes(), &amp;p); err != nil {
++&#9;&#9;t.Fatalf(&quot;problem body %q: %v&quot;, rec.Body, err)
++&#9;}
++&#9;if p.Code != code || p.Status != status || p.Title == &quot;&quot; || p.RequestID == &quot;&quot; {
++&#9;&#9;t.Errorf(&quot;problem = %+v, want code %q status %d with a title and a request id&quot;, p, code, status)
++&#9;}
++}
++
++// Requests that never reach PostgreSQL.
++
++func TestNewRefusesIncompleteConfig(t *testing.T) {
++&#9;db := unreachableDB(t)
++&#9;auth := asAccount(&quot;a&quot;)
++&#9;for name, cfg := range map[string]spaces.Config{
++&#9;&#9;&quot;no authenticator&quot;: {DB: db, Policy: provision.PolicyBoth},
++&#9;&#9;&quot;no database&quot;:      {Authenticator: auth, Policy: provision.PolicyBoth},
++&#9;&#9;&quot;no policy&quot;:        {Authenticator: auth, DB: db},
++&#9;&#9;&quot;unknown policy&quot;:   {Authenticator: auth, DB: db, Policy: &quot;all&quot;},
++&#9;} {
++&#9;&#9;if h, err := spaces.New(cfg); err == nil || h != nil {
++&#9;&#9;&#9;t.Errorf(&quot;%s: New returned (%v, %v), want a refusal and no handler&quot;, name, h, err)
++&#9;&#9;}
++&#9;}
++}
++
++func TestUnauthenticatedIsRefusedBeforeAnyQuery(t *testing.T) {
++&#9;// Were the database reached, the answer would be 503.
++&#9;h := newHandler(t, unreachableDB(t), provision.PolicyBoth, stubAuth{err: httpapi.ErrUnauthenticated})
++&#9;rec := do(h, http.MethodGet, spaces.Pattern)
++&#9;wantProblem(t, rec, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;if got := rec.Header().Get(&quot;WWW-Authenticate&quot;); got != `Session realm=&quot;canvas&quot;` {
++&#9;&#9;t.Errorf(&quot;WWW-Authenticate = %q&quot;, got)
++&#9;}
++}
++
++func TestMalformedIdentityIsNotAnAccount(t *testing.T) {
++&#9;for _, id := range []httpapi.Identity{
++&#9;&#9;{Issuer: testIssuer},
++&#9;&#9;{Subject: &quot;a&quot;},
++&#9;&#9;{Issuer: testIssuer, Subject: &quot;a\x00b&quot;},
++&#9;&#9;{Issuer: testIssuer, Subject: &quot;a\xffb&quot;},
++&#9;&#9;{},
++&#9;&#9;{Issuer: &quot;https://idp\x00&quot;, Subject: &quot;a&quot;},
++&#9;&#9;{Issuer: &quot;\xc3\x28&quot;, Subject: &quot;a&quot;},
++&#9;} {
++&#9;&#9;h := newHandler(t, unreachableDB(t), provision.PolicyBoth, stubAuth{id: id})
++&#9;&#9;wantProblem(t, do(h, http.MethodGet, spaces.Pattern), http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;}
++}
++
++func TestAuthenticatorFailureIsUnavailableWithoutDetail(t *testing.T) {
++&#9;cause := errors.New(&quot;session store at 10.1.2.3 exploded&quot;)
++&#9;h := newHandler(t, unreachableDB(t), provision.PolicyBoth, stubAuth{err: cause})
++&#9;rec := do(h, http.MethodGet, spaces.Pattern)
++&#9;wantProblem(t, rec, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;if strings.Contains(rec.Body.String(), &quot;10.1.2.3&quot;) {
++&#9;&#9;t.Errorf(&quot;the cause of the failure reached the client: %s&quot;, rec.Body)
++&#9;}
++}
++
++func TestOnlyGetAndHeadOnTheExactPath(t *testing.T) {
++&#9;h := newHandler(t, unreachableDB(t), provision.PolicyBoth, asAccount(&quot;a&quot;))
++&#9;for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
++&#9;&#9;rec := do(h, m, spaces.Pattern)
++&#9;&#9;wantProblem(t, rec, http.StatusMethodNotAllowed, &quot;method_not_allowed&quot;)
++&#9;&#9;if got := rec.Header().Get(&quot;Allow&quot;); got != &quot;GET, HEAD&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;%s: Allow = %q, want GET, HEAD&quot;, m, got)
++&#9;&#9;}
++&#9;}
++&#9;for _, p := range []string{&quot;/v1/tenants/&quot;, &quot;/v1/tenants/x&quot;, &quot;/v1/tenants/00000000-0000-4000-8000-000000000000/agents&quot;, &quot;/v1&quot;} {
++&#9;&#9;wantProblem(t, do(h, http.MethodGet, p), http.StatusNotFound, &quot;not_found&quot;)
++&#9;}
++}
++
++func TestEveryResponseIsUncacheable(t *testing.T) {
++&#9;h := newHandler(t, unreachableDB(t), provision.PolicyBoth, stubAuth{err: httpapi.ErrUnauthenticated})
++&#9;for _, rec := range []*httptest.ResponseRecorder{
++&#9;&#9;do(h, http.MethodGet, spaces.Pattern),
++&#9;&#9;do(h, http.MethodPost, spaces.Pattern),
++&#9;&#9;do(h, http.MethodGet, &quot;/v1/tenants/x&quot;),
++&#9;} {
++&#9;&#9;if got := rec.Header().Get(&quot;Cache-Control&quot;); got != &quot;no-store&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;status %d: Cache-Control = %q, want no-store&quot;, rec.Code, got)
++&#9;&#9;}
++&#9;&#9;if got := rec.Header().Get(&quot;X-Content-Type-Options&quot;); got != &quot;nosniff&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;status %d: X-Content-Type-Options = %q&quot;, rec.Code, got)
++&#9;&#9;}
++&#9;}
++}
++
++func TestRequestIDOfTheRouterIsKept(t *testing.T) {
++&#9;h := newHandler(t, unreachableDB(t), provision.PolicyBoth, stubAuth{err: httpapi.ErrUnauthenticated})
++&#9;req := httptest.NewRequest(http.MethodGet, spaces.Pattern, nil)
++&#9;rec := httptest.NewRecorder()
++&#9;rec.Header().Set(&quot;X-Request-Id&quot;, &quot;from-the-router&quot;)
++&#9;h.ServeHTTP(rec, req)
++&#9;var p httpapi.Problem
++&#9;if err := json.Unmarshal(rec.Body.Bytes(), &amp;p); err != nil || p.RequestID != &quot;from-the-router&quot; {
++&#9;&#9;t.Errorf(&quot;request id = %q (%v), want the one the router set&quot;, p.RequestID, err)
++&#9;}
++}
++
++// Requests answered from PostgreSQL.
++
++func TestListsOnlyTheSpacesOfTheAuthenticatedAccount(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;bob := e.user(t, testIssuer, &quot;bob&quot;)
++&#9;alicePersonal := e.personal(t, alice, &quot;&quot;)
++&#9;bobPersonal := e.personal(t, bob, &quot;&quot;)
++&#9;shared := e.group(t, alice, &quot;Plateforme&quot;)
++&#9;bobOnly := e.group(t, bob, &quot;Finance&quot;)
++&#9;e.join(t, shared, bob, &quot;reader&quot;)
++
++&#9;aliceView := list(t, newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;)))
++&#9;want := []space{
++&#9;&#9;{ID: alicePersonal, Kind: &quot;personal&quot;, Name: nil, Role: &quot;owner&quot;},
++&#9;&#9;{ID: shared, Kind: &quot;group&quot;, Name: str(&quot;Plateforme&quot;), Role: &quot;owner&quot;},
++&#9;}
++&#9;if !reflect.DeepEqual(aliceView, want) {
++&#9;&#9;t.Errorf(&quot;alice = %+v, want %+v&quot;, aliceView, want)
++&#9;}
++
++&#9;bobView := list(t, newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;bob&quot;)))
++&#9;want = []space{
++&#9;&#9;{ID: bobPersonal, Kind: &quot;personal&quot;, Name: nil, Role: &quot;owner&quot;},
++&#9;&#9;{ID: bobOnly, Kind: &quot;group&quot;, Name: str(&quot;Finance&quot;), Role: &quot;owner&quot;},
++&#9;&#9;{ID: shared, Kind: &quot;group&quot;, Name: str(&quot;Plateforme&quot;), Role: &quot;reader&quot;},
++&#9;}
++&#9;// Finance sorts before Plateforme.
++&#9;if !reflect.DeepEqual(bobView, want) {
++&#9;&#9;t.Errorf(&quot;bob = %+v, want %+v&quot;, bobView, want)
++&#9;}
++}
++
++func TestJSONContract(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;personal := e.personal(t, alice, &quot;&quot;)
++&#9;// encoding/json escapes &amp;, &lt; and &gt; by default, as package httpapi does.
++&#9;group := e.group(t, alice, `Équipe &quot;R&amp;D&quot; &lt;1&gt;`)
++
++&#9;rec := do(newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern)
++&#9;want := `{&quot;tenants&quot;:[` +
++&#9;&#9;`{&quot;id&quot;:&quot;` + personal + `&quot;,&quot;kind&quot;:&quot;personal&quot;,&quot;name&quot;:null,&quot;role&quot;:&quot;owner&quot;},` +
++&#9;&#9;`{&quot;id&quot;:&quot;` + group + `&quot;,&quot;kind&quot;:&quot;group&quot;,&quot;name&quot;:&quot;Équipe \&quot;R\u0026D\&quot; \u003c1\u003e&quot;,&quot;role&quot;:&quot;owner&quot;}` +
++&#9;&#9;&quot;]}\n&quot;
++&#9;if rec.Body.String() != want {
++&#9;&#9;t.Errorf(&quot;body = %q\nwant   %q&quot;, rec.Body, want)
++&#9;}
++&#9;if ct := rec.Header().Get(&quot;Content-Type&quot;); ct != &quot;application/json&quot; {
++&#9;&#9;t.Errorf(&quot;Content-Type = %q, want application/json&quot;, ct)
++&#9;}
++&#9;if cc := rec.Header().Get(&quot;Cache-Control&quot;); cc != &quot;no-store&quot; {
++&#9;&#9;t.Errorf(&quot;Cache-Control = %q, want no-store&quot;, cc)
++&#9;}
++}
++
++func TestNoMembershipIsAnEmptyArray(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.user(t, testIssuer, &quot;loner&quot;)
++&#9;someone := e.user(t, testIssuer, &quot;someone&quot;)
++&#9;e.personal(t, someone, &quot;&quot;)
++&#9;e.group(t, someone, &quot;Prive&quot;)
++
++&#9;for name, subject := range map[string]string{&quot;known account without membership&quot;: &quot;loner&quot;, &quot;unknown account&quot;: &quot;ghost&quot;} {
++&#9;&#9;rec := do(newHandler(t, e.app, provision.PolicyBoth, asAccount(subject)), http.MethodGet, spaces.Pattern)
++&#9;&#9;if got, want := rec.Body.String(), `{&quot;tenants&quot;:[]}`+&quot;\n&quot;; rec.Code != http.StatusOK || got != want {
++&#9;&#9;&#9;t.Errorf(&quot;%s: %d %q, want 200 %q&quot;, name, rec.Code, got, want)
++&#9;&#9;}
++&#9;}
++}
++
++func TestPolicySelectsTheExposedKinds(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;personal := e.personal(t, alice, &quot;&quot;)
++&#9;group := e.group(t, alice, &quot;Equipe&quot;)
++
++&#9;for _, tc := range []struct {
++&#9;&#9;policy provision.Policy
++&#9;&#9;want   []string
++&#9;}{
++&#9;&#9;{provision.PolicyPersonal, []string{personal}},
++&#9;&#9;{provision.PolicyGroups, []string{group}},
++&#9;&#9;{provision.PolicyBoth, []string{personal, group}},
++&#9;} {
++&#9;&#9;got := ids(list(t, newHandler(t, e.app, tc.policy, asAccount(&quot;alice&quot;))))
++&#9;&#9;if !reflect.DeepEqual(got, tc.want) {
++&#9;&#9;&#9;t.Errorf(&quot;policy %s: got %v, want %v&quot;, tc.policy, got, tc.want)
++&#9;&#9;}
++&#9;}
++}
++
++func TestNameOfAHiddenKindIsNeverServed(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.relaxNameRule(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;e.personal(t, alice, &quot;Secret personal label&quot;)
++&#9;e.group(t, alice, &quot;Secret group label&quot;)
++
++&#9;only := func(p provision.Policy, hidden string) {
++&#9;&#9;rec := do(newHandler(t, e.app, p, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern)
++&#9;&#9;if strings.Contains(rec.Body.String(), hidden) {
++&#9;&#9;&#9;t.Errorf(&quot;policy %s served %q: %s&quot;, p, hidden, rec.Body)
++&#9;&#9;}
++&#9;}
++&#9;only(provision.PolicyPersonal, &quot;Secret group label&quot;)
++&#9;only(provision.PolicyGroups, &quot;Secret personal label&quot;)
++}
++
++func TestPersonalLabelIsLeftToTheClient(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.relaxNameRule(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;e.personal(t, alice, &quot;Whatever the database holds&quot;)
++
++&#9;got := list(t, newHandler(t, e.app, provision.PolicyPersonal, asAccount(&quot;alice&quot;)))
++&#9;if len(got) != 1 || got[0].Name != nil {
++&#9;&#9;t.Errorf(&quot;personal space = %+v, want a null name&quot;, got)
++&#9;}
++}
++
++func TestMembershipChangesShowOnTheNextRequest(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;owner := e.user(t, testIssuer, &quot;owner&quot;)
++&#9;carol := e.user(t, testIssuer, &quot;carol&quot;)
++&#9;group := e.group(t, owner, &quot;Projet&quot;)
++&#9;h := newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;carol&quot;))
++
++&#9;if got := list(t, h); len(got) != 0 {
++&#9;&#9;t.Fatalf(&quot;before joining: %+v&quot;, got)
++&#9;}
++&#9;e.join(t, group, carol, &quot;reader&quot;)
++&#9;if got := list(t, h); !reflect.DeepEqual(got, []space{{ID: group, Kind: &quot;group&quot;, Name: str(&quot;Projet&quot;), Role: &quot;reader&quot;}}) {
++&#9;&#9;t.Fatalf(&quot;after joining: %+v&quot;, got)
++&#9;}
++&#9;e.setRole(t, group, carol, &quot;admin&quot;)
++&#9;if got := list(t, h); len(got) != 1 || got[0].Role != &quot;admin&quot; {
++&#9;&#9;t.Fatalf(&quot;after promotion: %+v&quot;, got)
++&#9;}
++&#9;e.leave(t, group, carol)
++&#9;rec := do(h, http.MethodGet, spaces.Pattern)
++&#9;if got := decode(t, rec); len(got) != 0 || strings.Contains(rec.Body.String(), &quot;Projet&quot;) {
++&#9;&#9;t.Fatalf(&quot;after leaving: %s&quot;, rec.Body)
++&#9;}
++}
++
++func TestArchivedGroupIsHiddenAndItsNameNeverServed(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;personal := e.personal(t, alice, &quot;&quot;)
++&#9;group := e.group(t, alice, &quot;Ancien projet confidentiel&quot;)
++&#9;h := newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;))
++
++&#9;if got := ids(list(t, h)); !reflect.DeepEqual(got, []string{personal, group}) {
++&#9;&#9;t.Fatalf(&quot;active: %v&quot;, got)
++&#9;}
++&#9;e.archive(t, group)
++&#9;rec := do(h, http.MethodGet, spaces.Pattern)
++&#9;if got := ids(decode(t, rec)); !reflect.DeepEqual(got, []string{personal}) {
++&#9;&#9;t.Fatalf(&quot;archived: %v&quot;, got)
++&#9;}
++&#9;if strings.Contains(rec.Body.String(), &quot;confidentiel&quot;) || strings.Contains(rec.Body.String(), group) {
++&#9;&#9;t.Errorf(&quot;the archived group leaked: %s&quot;, rec.Body)
++&#9;}
++&#9;e.unarchive(t, group)
++&#9;if got := ids(list(t, h)); !reflect.DeepEqual(got, []string{personal, group}) {
++&#9;&#9;t.Errorf(&quot;unarchived: %v (no cache may hold the previous answer)&quot;, got)
++&#9;}
++}
++
++func TestRemovedMemberNeverSeesTheNameOfTheGroup(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;owner := e.user(t, testIssuer, &quot;owner&quot;)
++&#9;dave := e.user(t, testIssuer, &quot;dave&quot;)
++&#9;group := e.group(t, owner, &quot;Comite de direction&quot;)
++&#9;e.join(t, group, dave, &quot;member&quot;)
++&#9;h := newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;dave&quot;))
++&#9;if got := list(t, h); len(got) != 1 {
++&#9;&#9;t.Fatalf(&quot;member: %+v&quot;, got)
++&#9;}
++
++&#9;e.leave(t, group, dave)
++&#9;e.archive(t, group)
++&#9;rec := do(h, http.MethodGet, spaces.Pattern)
++&#9;if strings.Contains(rec.Body.String(), &quot;direction&quot;) || strings.Contains(rec.Body.String(), group) {
++&#9;&#9;t.Errorf(&quot;a removed member was served the group: %s&quot;, rec.Body)
++&#9;}
++}
++
++func TestAccessDecideStillDecides(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;mallory := e.user(t, testIssuer, &quot;mallory&quot;)
++&#9;alicePersonal := e.personal(t, alice, &quot;&quot;)
++
++&#9;// Corrupt the data behind the triggers of the migration: mallory is a
++&#9;// member of alice&#x27;s personal tenant. access.Decide reserves a personal
++&#9;// tenant to its owner, so only alice may see it.
++&#9;tx, err := e.admin.Begin()
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer tx.Rollback()
++&#9;if _, err := tx.Exec(`SET LOCAL session_replication_role = replica`); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := tx.Exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, &#x27;owner&#x27;)`, alicePersonal, mallory); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;if got := list(t, newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;mallory&quot;))); len(got) != 0 {
++&#9;&#9;t.Errorf(&quot;mallory saw %+v&quot;, got)
++&#9;}
++&#9;if got := ids(list(t, newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;)))); !reflect.DeepEqual(got, []string{alicePersonal}) {
++&#9;&#9;t.Errorf(&quot;alice saw %v, want her personal tenant&quot;, got)
++&#9;}
++}
++
++func TestAccountIsThePairIssuerSubject(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;const other = &quot;https://other-idp.test/realms/canvas&quot;
++&#9;a := e.user(t, testIssuer, &quot;same-subject&quot;)
++&#9;b := e.user(t, other, &quot;same-subject&quot;)
++&#9;ga := e.group(t, a, &quot;Groupe A&quot;)
++&#9;gb := e.group(t, b, &quot;Groupe B&quot;)
++
++&#9;viaA := list(t, newHandler(t, e.app, provision.PolicyBoth, stubAuth{id: httpapi.Identity{Issuer: testIssuer, Subject: &quot;same-subject&quot;}}))
++&#9;viaB := list(t, newHandler(t, e.app, provision.PolicyBoth, stubAuth{id: httpapi.Identity{Issuer: other, Subject: &quot;same-subject&quot;}}))
++&#9;if !reflect.DeepEqual(ids(viaA), []string{ga}) || !reflect.DeepEqual(ids(viaB), []string{gb}) {
++&#9;&#9;t.Errorf(&quot;issuer A saw %v, issuer B saw %v&quot;, ids(viaA), ids(viaB))
++&#9;}
++&#9;// Same pair with a different case or padding is another account, not a match.
++&#9;for _, subject := range []string{&quot;SAME-SUBJECT&quot;, &quot; same-subject&quot;, &quot;same-subject &quot;} {
++&#9;&#9;h := newHandler(t, e.app, provision.PolicyBoth, stubAuth{id: httpapi.Identity{Issuer: testIssuer, Subject: subject}})
++&#9;&#9;if got := list(t, h); len(got) != 0 {
++&#9;&#9;&#9;t.Errorf(&quot;subject %q matched an account: %+v&quot;, subject, got)
++&#9;&#9;}
++&#9;}
++}
++
++func TestIdentityComesOnlyFromTheAuthenticator(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;bob := e.user(t, testIssuer, &quot;bob&quot;)
++&#9;e.group(t, alice, &quot;Equipe d&#x27;Alice&quot;)
++&#9;bobGroup := e.group(t, bob, &quot;Equipe de Bob&quot;)
++&#9;h := newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;bob&quot;))
++
++&#9;rec := do(h, http.MethodGet, spaces.Pattern+&quot;?user=alice&amp;subject=alice&amp;tenant_id=&quot;+alice+&quot;&amp;issuer=&quot;+testIssuer,
++&#9;&#9;&quot;X-User&quot;, &quot;alice&quot;, &quot;X-Forwarded-User&quot;, &quot;alice&quot;, &quot;X-Subject&quot;, &quot;alice&quot;, &quot;X-Tenant-Id&quot;, alice,
++&#9;&#9;&quot;Authorization&quot;, &quot;Bearer alice&quot;, &quot;Cookie&quot;, &quot;sub=alice&quot;)
++&#9;got := decode(t, rec)
++&#9;if !reflect.DeepEqual(ids(got), []string{bobGroup}) || strings.Contains(rec.Body.String(), &quot;Alice&quot;) {
++&#9;&#9;t.Errorf(&quot;browser input changed the answer: %s&quot;, rec.Body)
++&#9;}
++}
++
++func TestOrderIsDeterministic(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;// Inserted out of order on purpose. Personal first, then groups by name
++&#9;// ignoring case, then by raw name, then by id.
++&#9;zed := e.group(t, alice, &quot;Zed&quot;)
++&#9;beta := e.group(t, alice, &quot;beta&quot;)
++&#9;upper := e.group(t, alice, &quot;Alpha&quot;)
++&#9;lower := e.group(t, alice, &quot;alpha&quot;)
++&#9;personal := e.personal(t, alice, &quot;&quot;)
++&#9;twins := []string{e.group(t, alice, &quot;Jumeaux&quot;), e.group(t, alice, &quot;Jumeaux&quot;), e.group(t, alice, &quot;Jumeaux&quot;)}
++&#9;sort.Strings(twins)
++
++&#9;want := append([]string{personal, upper, lower, beta}, twins...)
++&#9;want = append(want, zed)
++&#9;h := newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;))
++&#9;for i := 0; i &lt; 5; i++ {
++&#9;&#9;if got := ids(list(t, h)); !reflect.DeepEqual(got, want) {
++&#9;&#9;&#9;t.Fatalf(&quot;call %d: got %v, want %v&quot;, i, got, want)
++&#9;&#9;}
++&#9;}
++}
++
++func TestHeadHasNoBody(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;e.group(t, alice, &quot;Equipe&quot;)
++&#9;rec := do(newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;)), http.MethodHead, spaces.Pattern)
++&#9;if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
++&#9;&#9;t.Errorf(&quot;HEAD = %d with %d body bytes, want 200 and none&quot;, rec.Code, rec.Body.Len())
++&#9;}
++}
++
++func TestOutagesAreUnavailableAndRevealNothing(t *testing.T) {
++&#9;t.Run(&quot;pool closed&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;&#9;e.group(t, alice, &quot;Equipe&quot;)
++&#9;&#9;h := newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;))
++&#9;&#9;list(t, h)
++&#9;&#9;e.app.Close()
++&#9;&#9;wantProblem(t, do(h, http.MethodGet, spaces.Pattern), http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;})
++
++&#9;t.Run(&quot;database refuses the role&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;&#9;e.group(t, alice, &quot;Equipe secrete&quot;)
++&#9;&#9;h := newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;))
++&#9;&#9;list(t, h)
++&#9;&#9;e.exec(t, `REVOKE SELECT ON memberships FROM gw_app`)
++&#9;&#9;rec := do(h, http.MethodGet, spaces.Pattern)
++&#9;&#9;wantProblem(t, rec, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;for _, leak := range []string{&quot;permission&quot;, &quot;memberships&quot;, &quot;SQLSTATE&quot;, &quot;secrete&quot;} {
++&#9;&#9;&#9;if strings.Contains(rec.Body.String(), leak) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;body leaks %q: %s&quot;, leak, rec.Body)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;server unreachable&quot;, func(t *testing.T) {
++&#9;&#9;h := newHandler(t, unreachableDB(t), provision.PolicyBoth, asAccount(&quot;alice&quot;))
++&#9;&#9;wantProblem(t, do(h, http.MethodGet, spaces.Pattern), http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;})
++
++&#9;t.Run(&quot;group without a name&quot;, func(t *testing.T) {
++&#9;&#9;// An unknown label is never replaced by a blank or a guess, and it does
++&#9;&#9;// not turn into a partial list that hides a space.
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.relaxNameRule(t) // 0002 forbids an unnamed group: corrupt the data
++&#9;&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;&#9;e.personal(t, alice, &quot;&quot;)
++&#9;&#9;e.bareGroup(t, alice)
++&#9;&#9;wantProblem(t, do(newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;)), http.MethodGet, spaces.Pattern),
++&#9;&#9;&#9;http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;})
++
++&#9;t.Run(&quot;canceled request&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;alice := e.user(t, testIssuer, &quot;alice&quot;)
++&#9;&#9;e.group(t, alice, &quot;Equipe&quot;)
++&#9;&#9;h := newHandler(t, e.app, provision.PolicyBoth, asAccount(&quot;alice&quot;))
++&#9;&#9;req := httptest.NewRequest(http.MethodGet, spaces.Pattern, nil)
++&#9;&#9;ctx, cancel := contextCanceled()
++&#9;&#9;defer cancel()
++&#9;&#9;rec := httptest.NewRecorder()
++&#9;&#9;h.ServeHTTP(rec, req.WithContext(ctx))
++&#9;&#9;wantProblem(t, rec, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;})
++}
++
++func contextCanceled() (context.Context, context.CancelFunc) {
++&#9;ctx, cancel := context.WithCancel(context.Background())
++&#9;cancel()
++&#9;return ctx, cancel
++}</pre></details></section>
+</main>
