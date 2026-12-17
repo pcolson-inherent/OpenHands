@@ -73,7 +73,7 @@ export class A2AClient {
 
   async agentCard() {
     const res = await this.fetchImpl(`${this.baseUrl}${this.path}/.well-known/agent-card.json`, {
-      headers: this.#headers(),
+      redirect: "error", headers: this.#headers(),
     });
     await this.#throwIfHttpError(res);
     return res.json();
@@ -110,7 +110,7 @@ export class A2AClient {
   #request(method, params, extensions) {
     const body = { jsonrpc: "2.0", id: randomUUID(), method, params };
     const extra = extensions?.length ? { "a2a-extensions": extensions.join(",") } : {};
-    return { body, init: { method: "POST", headers: this.#headers(extra), body: JSON.stringify(body) } };
+    return { body, init: { redirect: "error", method: "POST", headers: this.#headers(extra), body: JSON.stringify(body) } };
   }
 
   #rpcError(payload, status) {

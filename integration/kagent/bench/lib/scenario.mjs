@@ -8,7 +8,8 @@
 // {a2a, sessions}. The same steps run against the local reference model
 // (evidenceClass "local-model") and, when guarded and explicitly enabled,
 // against a real kagent (evidenceClass "live").
-import { HITL_EXTENSION, collectUntilTerminal, isTerminal, taskInfo, textMessage } from "./a2a-client.mjs";
+import { SessionApiError } from "./sessions-api.mjs";
+import { A2AError, HITL_EXTENSION, collectUntilTerminal, isTerminal, taskInfo, textMessage } from "./a2a-client.mjs";
 import { identityKey } from "./jwt.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -54,7 +55,7 @@ export async function runScenario({ target, onStep }) {
       const out = (await fn()) ?? {};
       results.push({ id, title, owner, gate, status: out.status ?? "pass", detail: out.detail ?? "" });
     } catch (error) {
-      results.push({ id, title, owner, gate, status: "fail", detail: String(error.message ?? error) });
+      results.push({ id, title, owner, gate, status: "fail", detail: target.evidenceClass === "live" ? "check failed" : String(error.message ?? error) });
     }
   }
 
@@ -66,7 +67,11 @@ export async function runScenario({ target, onStep }) {
       observedByB.push(JSON.stringify(value ?? null));
     } catch (error) {
       observedByB.push(`${error.message ?? ""} ${error.body ?? ""}`);
-      return;
+      if (error instanceof SessionApiError && ["permission_denied", "not_found"].includes(error.code)) return;
+      if (error instanceof A2AError && ["denied", "not_found"].includes(error.kind)) return;
+      // The reference model uses a placeholder RPC code. Never infer live access control from it.
+      if (target.evidenceClass === "local-model" && error instanceof A2AError && error.rpcCode === -32001) return;
+      throw new Error("no explicit access denial received");
     }
     throw new Error("operation succeeded for B");
   }
@@ -229,6 +234,9 @@ export async function runScenario({ target, onStep }) {
         list = await B.sessions.listSessions({ allCreators: true });
       } catch (error) {
         observedByB.push(String(error.message));
+        if (!(error instanceof SessionApiError && error.code === "permission_denied")) {
+          throw new Error("no explicit all_creators denial received");
+        }
         return { detail: "refused by the authorizer" };
       }
       observedByB.push(JSON.stringify(list));

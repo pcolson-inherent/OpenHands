@@ -30,7 +30,7 @@ Chaque énoncé du livrable, sa classe de preuve et sa source. Classes : **live*
 | Prérequis Kubernetes : feature gates `ClusterTrustBundle`, `ClusterTrustBundleProjection`, `PodCertificateRequest`, API `certificates.k8s.io/v1beta1`, PostgreSQL préparé, étiquette `ate.dev/api-access=true`, `ingressAllowedSPIFFEIDs` | `helm/README.md` ; `kagent-dev/substrate` `charts/substrate/README.md` à v1.0.0 |
 | Valeurs par défaut du chart : `runAsNonRoot`, `readOnlyRootFilesystem`, `drop ALL` | `helm/kagent/values.yaml` lignes 78-92 |
 
-## Testé en local (modèle de référence et serveur gRPC factice, 46 tests)
+## Testé en local (modèle de référence et serveur gRPC factice, 47 tests)
 
 | Énoncé | Test |
 |---|---|

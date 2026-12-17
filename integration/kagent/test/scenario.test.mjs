@@ -85,3 +85,30 @@ test("control: sessions without creator partitioning are blocked", async () => {
   }
   assert.ok(failures.includes("b.no_canary_leak"));
 });
+
+test("transport failures cannot establish isolation or expose upstream errors", async () => {
+  const fake = await startFakeKagent({});
+  try {
+    const target = fake.target();
+    const clients = target.clients.bind(target);
+    target.clients = (user, options) => {
+      const pair = clients(user, options);
+      if (user === "B") {
+        const offline = async () => { throw new Error("private-upstream-detail"); };
+        pair.sessions.getSession = offline;
+        const list = pair.sessions.listSessions.bind(pair.sessions);
+        pair.sessions.listSessions = (opts) => opts?.allCreators ? offline() : list(opts);
+        pair.a2a.getTask = offline;
+      }
+      return pair;
+    };
+    const report = await runScenario({ target });
+    assert.equal(report.verdict.gate, "BLOCKED");
+    for (const id of ["b.get_session_denied", "b.task_get_denied", "b.list_all_creators_hidden"]) {
+      assert.ok(failed(report).includes(id), id);
+    }
+    assert.ok(!JSON.stringify(report).includes("private-upstream-detail"));
+  } finally {
+    await fake.close();
+  }
+});
