@@ -14,7 +14,7 @@ interface PurgeOptions {
 
 /**
  * Forgets everything the signed in account left in this browser: the backend
- * registry scope, every cached query and every stored key. Managed mode only.
+ * registry scope, every cached query and stored Canvas data. Managed mode only.
  */
 export function purgeManagedBrowserData(
   queryClient: QueryClient,

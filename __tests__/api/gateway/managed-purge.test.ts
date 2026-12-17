@@ -9,10 +9,7 @@ import {
   purgeInactiveManagedQueries,
   purgeManagedBrowserData,
 } from "#/api/gateway/managed-purge";
-import {
-  MANAGED_PRESERVED_STORAGE_KEYS,
-  purgeManagedBrowserStorage,
-} from "#/api/gateway/managed-storage";
+import { purgeManagedBrowserStorage } from "#/api/gateway/managed-storage";
 import { GATEWAY_QUERY_KEYS } from "#/hooks/query/query-keys";
 
 const SCOPE = {
@@ -25,7 +22,7 @@ function fillStorage() {
   window.localStorage.setItem("openhands-pinned-conversations", "[1]");
   window.localStorage.setItem("oh:home-prompt-draft", "secret draft");
   window.sessionStorage.setItem("openhands-active-backend", "{}");
-  window.localStorage.setItem(MANAGED_PRESERVED_STORAGE_KEYS[0], "fr");
+  window.localStorage.setItem("i18nextLng", "fr");
 }
 
 beforeEach(() => {
@@ -43,7 +40,7 @@ afterEach(() => {
 });
 
 describe("managed browser storage purge", () => {
-  it("removes everything but the language preference", () => {
+  it("removes Canvas data and keeps the language preference", () => {
     fillStorage();
 
     const removed = purgeManagedBrowserStorage();
@@ -52,6 +49,29 @@ describe("managed browser storage purge", () => {
     expect(window.localStorage.length).toBe(1);
     expect(window.localStorage.getItem("i18nextLng")).toBe("fr");
     expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("preserves unrelated storage on a shared origin", () => {
+    window.localStorage.setItem("other:draft", "keep");
+    window.sessionStorage.setItem("other:selection", "keep");
+    purgeManagedBrowserStorage();
+    expect(window.localStorage.getItem("other:draft")).toBe("keep");
+    expect(window.sessionStorage.getItem("other:selection")).toBe("keep");
+  });
+
+  it("purges the tab even if local storage access throws", () => {
+    window.sessionStorage.setItem("oh:tab", "secret");
+    const getter = vi
+      .spyOn(window, "localStorage", "get")
+      .mockImplementation(() => {
+        throw new DOMException("blocked", "SecurityError");
+      });
+    try {
+      expect(purgeManagedBrowserStorage()).toBe(1);
+      expect(window.sessionStorage.length).toBe(0);
+    } finally {
+      getter.mockRestore();
+    }
   });
 
   it("leaves local mode storage untouched", () => {
@@ -85,7 +105,7 @@ describe("managed browser storage purge", () => {
 });
 
 describe("managed data purge", () => {
-  it("forgets the backend, every cached query and every stored key", () => {
+  it("forgets the backend, every cached query and stored Canvas data", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(["settings", "managed:x"], { secret: true });
     queryClient.setQueryData(GATEWAY_QUERY_KEYS.access, { session: true });

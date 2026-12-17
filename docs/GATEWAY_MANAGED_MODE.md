@@ -60,14 +60,15 @@ accounts or two spaces.
 - **Leaving a space** drops the cached data nothing observes any more. The
   space now shown keeps its own.
 - **Signing out** (after the gateway accepts it) clears the registry, every
-  cached query and every key in `localStorage` and `sessionStorage` except the
-  language preference. A refused sign out clears nothing.
+  cached query and Canvas keys in `localStorage` and `sessionStorage`
+  (`openhands-*`, `oh:*`, `conversation-state-*` and `archived-conversations`).
+  Language and unrelated applications’ keys survive. A refused sign out clears nothing.
 - **A lost session** (401, expiry) clears the same data, keeping only the
   access check the sign in screen still observes.
 - **A different account** than the one the page showed (the session cookie
   was replaced in another tab) clears the same data and reloads the page, so
   nothing held in memory survives.
-- **A new page load** removes any stored key before the app reads storage, so
+- **A new page load** removes those same keys before the app reads storage, so
   data left by an earlier session or another account is never shown.
 
 ## Gateway contract used

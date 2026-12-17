@@ -1,15 +1,12 @@
 import { isGatewayEnabled } from "./gateway-config";
 
-/**
- * The only browser storage managed mode keeps: the language preference. It
- * holds no account or space data. Everything else is removed, so a second
- * account in the same browser never meets what the first one left behind.
- */
-export const MANAGED_PRESERVED_STORAGE_KEYS: readonly string[] = ["i18nextLng"];
+// Other applications can share this origin. Only remove Canvas data.
+const CANVAS_PREFIXES = ["openhands-", "oh:", "conversation-state-"];
 
-function clearStorage(storage: Storage | undefined): number {
+function clearStorage(name: "localStorage" | "sessionStorage"): number {
   let removed = 0;
   try {
+    const storage = window[name];
     if (!storage) return 0;
     const keys: string[] = [];
     for (let index = 0; index < storage.length; index += 1) {
@@ -17,21 +14,22 @@ function clearStorage(storage: Storage | undefined): number {
       if (key !== null) keys.push(key);
     }
     for (const key of keys) {
-      if (!MANAGED_PRESERVED_STORAGE_KEYS.includes(key)) {
+      if (
+        key === "archived-conversations" ||
+        CANVAS_PREFIXES.some((prefix) => key.startsWith(prefix))
+      ) {
         storage.removeItem(key);
         removed += 1;
       }
     }
   } catch {
-    /* storage can be blocked; nothing is stored there then */
+    /* Storage access can be blocked independently for each store. */
   }
   return removed;
 }
 
-/** Removes every stored key but the preserved ones; returns how many went. */
+/** Returns the number of Canvas keys removed. */
 export function purgeManagedBrowserStorage(): number {
   if (typeof window === "undefined" || !isGatewayEnabled()) return 0;
-  return (
-    clearStorage(window.localStorage) + clearStorage(window.sessionStorage)
-  );
+  return clearStorage("localStorage") + clearStorage("sessionStorage");
 }

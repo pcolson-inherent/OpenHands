@@ -14,7 +14,7 @@ export function GatewayApp() {
   const queryClient = useQueryClient();
 
   // Signing out forgets everything the account left in this browser: its
-  // backend, every cached query and every stored key. It runs once the spaces
+  // backend, every cached query and stored Canvas data. It runs once the spaces
   // screen is gone, so no observer starts a new check in between.
   React.useEffect(() => {
     if (signedOut) purgeManagedBrowserData(queryClient);
