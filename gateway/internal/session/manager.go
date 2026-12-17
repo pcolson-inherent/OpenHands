@@ -175,6 +175,7 @@ func (m *Manager) resolve(ctx context.Context, token string) (rec Record, viaPre
 		m.cfg.Logger.Warn("session: replay of a rotated cookie, revoking the session", "session", rec.ID)
 		if err := m.revoke(ctx, rec.ID, ErrRevoked); err != nil {
 			m.cfg.Logger.Error("session: cannot revoke replayed session", "error", err)
+			return Record{}, false, errStoreFailure
 		}
 		return Record{}, false, errNoSession
 	}

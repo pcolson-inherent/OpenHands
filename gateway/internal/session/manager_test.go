@@ -619,20 +619,33 @@ type failedDelete struct{ session.Store }
 func (s failedDelete) Revoke(context.Context, string) error { return errStoreDown }
 
 func TestLogoutKeepsCookieForRetryWhenDeleteFails(t *testing.T) {
-	e := newEnv(t)
-	c := e.login("alice")
-	token := e.csrfToken(c)
-	store := e.store.Store
-	e.store.Store = failedDelete{store}
-	logout := func() *httptest.ResponseRecorder {
-		return e.do("POST", "/auth/logout", cookie(c), origin(testOrigin), csrf(token))
-	}
-	if w := logout(); w.Code != 503 || maybeSessionCookie(w) != nil {
-		t.Errorf("failed logout lost cookie, status %d", w.Code)
-	}
-	e.store.Store = store
-	if w := logout(); w.Code != 204 || sessionCookie(t, w).MaxAge >= 0 {
-		t.Fatal("logout retry failed")
+	for _, scenario := range []string{"current", "previous after grace"} {
+		t.Run(scenario, func(t *testing.T) {
+			e := newEnv(t)
+			c := e.login("alice")
+			token := e.csrfToken(c)
+			current := c
+			if scenario == "previous after grace" {
+				e.clock.Advance(16 * time.Minute)
+				current = sessionCookie(t, e.whoami(c))
+				e.clock.Advance(11 * time.Second)
+			}
+			store := e.store.Store
+			e.store.Store = failedDelete{store}
+			logout := func() *httptest.ResponseRecorder {
+				return e.do("POST", "/auth/logout", cookie(c), origin(testOrigin), csrf(token))
+			}
+			if w := logout(); w.Code != 503 || maybeSessionCookie(w) != nil {
+				t.Errorf("failed logout lost cookie, status %d", w.Code)
+			}
+			e.store.Store = store
+			if w := logout(); w.Code != 204 || sessionCookie(t, w).MaxAge >= 0 {
+				t.Fatal("logout retry failed")
+			}
+			if w := e.whoami(current); w.Code != http.StatusUnauthorized {
+				t.Fatalf("current cookie survived logout retry: %d", w.Code)
+			}
+		})
 	}
 }
 
