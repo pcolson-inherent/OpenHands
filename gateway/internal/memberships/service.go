@@ -39,6 +39,12 @@ type Member struct {
 //     of migration 0001 re-check the owner and personal tenant invariants at
 //     commit; a violation there rolls everything back as ErrConflict.
 //
+// Journal (optional, WithJournal): an allowed mutation writes its entry in step
+// 5, through the same transaction, before the commit: if the entry cannot be
+// written nothing changes (ErrUnavailable). A refusal of step 4 is written
+// after the transaction is rolled back, so it is traced although nothing was
+// written, and its own failure never turns the refusal into anything else.
+//
 // Nothing here talks to kagent: membership rights live in the gateway
 // database and access.Decide asks kagent for nothing on these actions. The
 // request carries the zero (unavailable) kagent level, so no code path can
@@ -46,7 +52,8 @@ type Member struct {
 type Service struct {
 	db      *sql.DB
 	archive ArchiveGuard
-	groups  bool // the account policy exposes groups
+	groups  bool    // the account policy exposes groups
+	journal Journal // optional trace of the mutations (WithJournal); nil when off
 }
 
 // NewService returns a Service. The archive guard is mandatory: with nil the
@@ -55,7 +62,10 @@ type Service struct {
 // default: under "personal" there are no groups and every operation is refused
 // before the database is touched (ReasonGroupsDisabled); "groups" and "both"
 // open group membership.
-func NewService(db *sql.DB, archive ArchiveGuard, policy provision.Policy) (*Service, error) {
+//
+// Options are explicit activations. Without any, the Service is exactly the one
+// of issue #10: nothing is journaled and migration 0027 is not needed.
+func NewService(db *sql.DB, archive ArchiveGuard, policy provision.Policy, opts ...ServiceOption) (*Service, error) {
 	if db == nil {
 		return nil, errors.New("memberships: nil database")
 	}
@@ -65,7 +75,13 @@ func NewService(db *sql.DB, archive ArchiveGuard, policy provision.Policy) (*Ser
 	if _, err := provision.ParsePolicy(string(policy)); err != nil {
 		return nil, errors.New("memberships: an account policy is required (personal, groups or both)")
 	}
-	return &Service{db: db, archive: archive, groups: policy != provision.PolicyPersonal}, nil
+	s := &Service{db: db, archive: archive, groups: policy != provision.PolicyPersonal}
+	for _, opt := range opts {
+		if err := opt(s); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // Add adds an existing account to a group with role. Only admin, member and
@@ -143,6 +159,7 @@ type op struct {
 	tenant  tenant.ID
 	target  *access.UserID // nil for Leave
 	newRole access.Role
+	corr    string // correlation id of the call, for the journal
 }
 
 // facts are the server-side records Decide ran on.
@@ -156,6 +173,9 @@ var errRetry = errors.New("memberships: transaction conflict")
 func (s *Service) execute(ctx context.Context, o op, apply func(context.Context, *sql.Tx, facts) error) error {
 	if !s.groups {
 		return &DeniedError{Reason: ReasonGroupsDisabled}
+	}
+	if s.journal != nil {
+		o.corr = correlationFor(ctx)
 	}
 	var err error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -176,13 +196,31 @@ func (s *Service) once(ctx context.Context, o op, apply func(context.Context, *s
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := s.run(ctx, tx, o, apply); err != nil {
+	var refused *JournalEntry
+	if err := s.run(ctx, tx, o, apply, &refused); err != nil {
+		if refused != nil {
+			// Release the connection and the tenant lock first: the refusal is
+			// then written on its own, after the rollback.
+			_ = tx.Rollback()
+			s.recordDenied(ctx, *refused)
+		}
 		return classify(err)
 	}
 	return classify(tx.Commit())
 }
 
-func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.Context, *sql.Tx, facts) error) error {
+// recordDenied writes the entry of a refusal. It must not change the outcome
+// of the call, so the error is dropped (the journal reports it itself), and it
+// completes even when the request was cancelled meanwhile.
+func (s *Service) recordDenied(ctx context.Context, e JournalEntry) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deniedTimeout)
+	defer cancel()
+	_ = s.journal.RecordDenied(ctx, s.db, e)
+}
+
+// run executes the steps of an operation in tx. When access.Decide refuses and
+// a journal is active, *refused is set to the entry of the refusal.
+func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.Context, *sql.Tx, facts) error, refused **JournalEntry) error {
 	rec, found, err := lockTenant(ctx, tx, o.tenant)
 	if err != nil {
 		return err
@@ -225,16 +263,33 @@ func (s *Service) run(ctx context.Context, tx *sql.Tx, o op, apply func(context.
 	}
 
 	if d := access.Decide(req); !d.Allowed {
-		switch {
-		case d.Reason == access.ReasonKagentUnavailable:
+		if d.Reason == access.ReasonKagentUnavailable {
 			return unavailable(errors.New("memberships: unexpected kagent dependency"))
-		case o.action == access.ActionMembershipLeave && d.Reason == access.ReasonRoleNotPermitted &&
-			f.actor != nil && f.actor.Role == access.RoleOwner:
+		}
+		s.noteRefusal(refused, o, f, d.Reason)
+		if o.action == access.ActionMembershipLeave && d.Reason == access.ReasonRoleNotPermitted &&
+			f.actor != nil && f.actor.Role == access.RoleOwner {
 			return ErrOwnerMustTransfer
 		}
 		return &DeniedError{Reason: d.Reason}
 	}
-	return apply(ctx, tx, f)
+	if err := apply(ctx, tx, f); err != nil {
+		return err
+	}
+	if s.journal != nil {
+		if err := s.journal.RecordAllowed(ctx, tx, o.entry(o.corr, f, "")); err != nil {
+			return unavailable(err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) noteRefusal(refused **JournalEntry, o op, f facts, reason access.Reason) {
+	if s.journal == nil {
+		return
+	}
+	e := o.entry(o.corr, f, reason)
+	*refused = &e
 }
 
 // lockTenant locks the tenant row and returns its stored record, without the

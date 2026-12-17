@@ -78,5 +78,22 @@ func TestManagedMembershipLifecycle(t *testing.T) {
  WHERE r.subject='user-1' AND t.kind='personal' AND m.role='owner'`) != 1 {
 		t.Fatal("leaving group removed personal ownership")
 	}
+	if db.count(t, `SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND operation='membership.change_role' AND outcome='deny' AND actor_id=$2`, group, user) != 1 {
+		t.Error("missing denied role escalation")
+	}
+	if db.count(t, `SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND operation='membership.change_role' AND outcome='allow' AND previous_role='reader' AND new_role='member'`, group) != 1 {
+		t.Error("missing role change")
+	}
+	if _, err := db.DB.Exec("DROP TABLE audit_events"); err != nil {
+		t.Fatal(err)
+	}
+	var formerOwner string
+	if err := db.DB.QueryRow("SELECT user_id FROM external_references WHERE subject='user-1'").Scan(&formerOwner); err != nil {
+		t.Fatal(err)
+	}
+	call(other, otherToken, "POST", "/members", `{"user_id":"`+formerOwner+`","role":"reader"}`, 503)
+	if db.count(t, "SELECT count(*) FROM memberships WHERE tenant_id=$1", group) != 1 {
+		t.Error("membership changed without audit")
+	}
 	g.assertNoSecretInLogs()
 }
