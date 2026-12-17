@@ -152,17 +152,29 @@ func (m *Manager) resolve(ctx context.Context, token string) (rec Record, viaPre
 	}
 	now := m.cfg.Now()
 
+	if m.dead(rec, now) {
+		deleted, err := m.cfg.Store.Expire(ctx, rec.ID, now, now.Add(-m.cfg.IdleTTL))
+		if err != nil {
+			return Record{}, false, errStoreFailure
+		}
+		if deleted {
+			m.flows.closeSession(rec.ID, ErrExpired)
+			return Record{}, false, errNoSession
+		}
+		// A concurrent touch, rotation or logout changed the snapshot.
+		rec, err = m.cfg.Store.GetByKey(ctx, key)
+		if errors.Is(err, ErrNotFound) {
+			return Record{}, false, errNoSession
+		}
+		if err != nil || m.dead(rec, now) {
+			return Record{}, false, errStoreFailure
+		}
+	}
 	if viaPrevious = rec.Key != key; viaPrevious && !now.Before(rec.PreviousValidUntil) {
 		// A rotated cookie value outside its grace: someone kept a copy.
 		m.cfg.Logger.Warn("session: replay of a rotated cookie, revoking the session", "session", rec.ID)
 		if err := m.revoke(ctx, rec.ID, ErrRevoked); err != nil {
 			m.cfg.Logger.Error("session: cannot revoke replayed session", "error", err)
-		}
-		return Record{}, false, errNoSession
-	}
-	if m.dead(rec, now) {
-		if err := m.revoke(ctx, rec.ID, ErrExpired); err != nil {
-			m.cfg.Logger.Error("session: cannot delete expired session", "error", err)
 		}
 		return Record{}, false, errNoSession
 	}
@@ -190,14 +202,16 @@ func (m *Manager) sessionOf(rec Record) *Session {
 // rotate replaces the cookie value once it is RotateAfter old. A failure is
 // not an authentication failure: the current value stays valid and rotation is
 // retried on the next request.
-func (m *Manager) rotate(ctx context.Context, w http.ResponseWriter, rec Record, viaPrevious bool) {
+func (m *Manager) rotate(ctx context.Context, w http.ResponseWriter, rec Record, viaPrevious bool, presented string) {
 	now := m.cfg.Now()
-	if viaPrevious || now.Sub(rec.RotatedAt) < m.cfg.RotateAfter {
+	if !viaPrevious && now.Sub(rec.RotatedAt) < m.cfg.RotateAfter {
 		return
 	}
-	token, err := randomToken()
-	if err != nil {
-		m.cfg.Logger.Error("session: cannot rotate", "error", err)
+	token := m.keys.successor(rec.ID, presented)
+	if viaPrevious {
+		if now.Before(rec.PreviousValidUntil) && digest(token) == rec.Key {
+			m.setCookie(w, token, rec.ExpiresAt.Sub(now))
+		}
 		return
 	}
 	switch err := m.cfg.Store.Rotate(ctx, rec.ID, rec.Key, digest(token), now.Add(m.cfg.RotationGrace), now); {

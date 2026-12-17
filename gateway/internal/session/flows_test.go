@@ -12,10 +12,10 @@ import (
 )
 
 // openFlow starts a /stream request in the background and returns once the
-// manager has registered it.
+// handler has started after session revalidation.
 func (e *env) openFlow(c *http.Cookie, opts ...reqOpt) (status <-chan int) {
 	e.t.Helper()
-	before := e.m.ActiveFlows()
+
 	ch := make(chan int, 1)
 	req := httptest.NewRequest("GET", "https://gateway.example/stream", nil)
 	req.AddCookie(c)
@@ -27,7 +27,13 @@ func (e *env) openFlow(c *http.Cookie, opts ...reqOpt) (status <-chan int) {
 		e.h.ServeHTTP(rec, req)
 		ch <- rec.Code
 	}()
-	eventually(e.t, "flow registration", func() bool { return e.m.ActiveFlows() == before+1 })
+	select {
+	case <-e.opened:
+	case code := <-ch:
+		e.t.Fatalf("stream refused: %d", code)
+	case <-time.After(3 * time.Second):
+		e.t.Fatal("stream did not start")
+	}
 	return ch
 }
 
@@ -224,4 +230,26 @@ func TestRunSweepsPeriodicallyAndStopsWithItsContext(t *testing.T) {
 	if _, err := e.store.GetByID(context.Background(), e.store.created[0].ID); !errors.Is(err, session.ErrNotFound) {
 		t.Errorf("expired session was not purged: %v", err)
 	}
+}
+
+func (s touchedDuringRead) GetByID(ctx context.Context, id string) (session.Record, error) {
+	rec, err := s.Store.GetByID(ctx, id)
+	if err == nil {
+		err = s.Store.Touch(ctx, id, rec.LastSeenAt.Add(29*time.Minute))
+	}
+	return rec, err
+}
+
+func TestSweepPreservesFlowWhenAnotherReplicaRenewsActivity(t *testing.T) {
+	e := newEnv(t)
+	c := e.login("alice")
+	flow := e.openFlow(c)
+	e.clock.Advance(31 * time.Minute)
+	e.store.Store = touchedDuringRead{e.store.Store}
+	e.m.Sweep(context.Background())
+	e.expectOpen(flow)
+	if err := e.m.RevokeSubject(context.Background(), testLogin("alice").Identity.Issuer, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	e.expectClosed(flow, session.ErrRevoked)
 }

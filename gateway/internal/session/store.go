@@ -93,6 +93,9 @@ type Store interface {
 	// Rotate replaces Key=oldKey by newKey, keeps oldKey as PreviousKey until
 	// graceUntil and sets RotatedAt to at.
 	Rotate(ctx context.Context, id, oldKey, newKey string, graceUntil, at time.Time) error
+	// Expire atomically deletes only if absolute or idle expiry still holds.
+	// It returns true only for a deleted row.
+	Expire(ctx context.Context, id string, now, idleBefore time.Time) (bool, error)
 	// Revoke deletes one session. Unknown ids are not an error.
 	Revoke(ctx context.Context, id string) error
 	// RevokeSubject deletes every session of an identity and returns their ids.

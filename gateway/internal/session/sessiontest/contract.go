@@ -41,6 +41,24 @@ func RunStoreContract(t *testing.T, newStore func(t *testing.T) session.Store) {
 		t.Run(name, func(t *testing.T) { f(t, newStore(t)) })
 	}
 
+	run("expiry checks the latest activity atomically", func(t *testing.T, s session.Store) {
+		if err := s.Create(ctx, record("id1", "k1", "alice")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Touch(ctx, "id1", t0.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if deleted, err := s.Expire(ctx, "id1", t0.Add(time.Hour), t0); err != nil || deleted {
+			t.Fatalf("renewed session: deleted=%v err=%v", deleted, err)
+		}
+		if deleted, err := s.Expire(ctx, "id1", t0.Add(time.Hour), t0.Add(time.Minute)); err != nil || !deleted {
+			t.Fatalf("idle session: deleted=%v err=%v", deleted, err)
+		}
+		if _, err := s.GetByKey(ctx, "k1"); !errors.Is(err, session.ErrNotFound) {
+			t.Fatalf("key survived expiry: %v", err)
+		}
+	})
+
 	run("create then get by key and id", func(t *testing.T, s session.Store) {
 		if err := s.Create(ctx, record("id1", "k1", "alice")); err != nil {
 			t.Fatal(err)

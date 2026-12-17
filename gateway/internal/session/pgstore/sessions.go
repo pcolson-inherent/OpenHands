@@ -248,6 +248,16 @@ func (s *SessionStore) Rotate(ctx context.Context, id, oldKey, newKey string, gr
 	return err
 }
 
+func (s *SessionStore) Expire(ctx context.Context, id string, now, idleBefore time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM web_sessions WHERE id = $1 AND (expires_at <= $2 OR last_seen_at <= $3)`, id, now, idleBefore)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // Revoke implements session.Store. The keys go with the session (cascade).
 func (s *SessionStore) Revoke(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM web_sessions WHERE id = $1`, id)

@@ -76,6 +76,7 @@ type env struct {
 	clock  *fakeClock
 	h      http.Handler
 	logs   *strings.Builder
+	opened chan struct{}
 	closed chan error // causes reported by the /stream handler
 	logout atomic.Value
 }
@@ -87,6 +88,7 @@ func newEnv(t *testing.T, mutate ...func(*session.Config)) *env {
 		clock:  &fakeClock{t: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)},
 		store:  &spyStore{Store: session.NewMemoryStore(100)},
 		logs:   &strings.Builder{},
+		opened: make(chan struct{}, 8),
 		closed: make(chan error, 8),
 	}
 	cfg := session.Config{
@@ -137,6 +139,7 @@ func newEnv(t *testing.T, mutate ...func(*session.Config)) *env {
 	mux.Handle("GET /stream", m.Stream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
+		e.opened <- struct{}{}
 		<-r.Context().Done()
 		e.closed <- context.Cause(r.Context())
 	})))

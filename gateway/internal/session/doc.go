@@ -11,9 +11,8 @@
 // # Guarantees
 //
 //   - The browser holds one opaque cookie, "__Host-gateway-session" (Secure,
-//     HttpOnly, SameSite=Lax, Path=/, no Domain): 256 random bits and nothing
-//     else. No OIDC token, claim or identifier ever reaches a cookie, a header,
-//     a body or a log.
+//     HttpOnly, SameSite=Lax, Path=/, no Domain): a random 256-bit initial value.
+//     The cookie carries no OIDC token, claim or account identifier.
 //   - The store sees the SHA-256 digest of that value, never the value, and the
 //     access, refresh and ID tokens only AES-256-GCM sealed under TokenKey and
 //     bound to the session id: a database leak yields neither usable cookies
@@ -25,7 +24,9 @@
 //   - The cookie value is rotated every RotateAfter (default 15m) and at every
 //     login (an existing session presented at login is revoked: no fixation).
 //     The previous value stays valid RotationGrace (default 10s) for requests in
-//     flight; presenting it later is a replay and revokes the whole session.
+//     flight. During grace a retry can recover the same successor using a
+//     dedicated HMAC key and the prior cookie. Recovery never extends grace.
+//     Presenting it after grace revokes the whole session.
 //   - Mutations (anything but GET, HEAD, OPTIONS, TRACE) with a session need an
 //     allowed Origin and the session's CSRF token in X-CSRF-Token. Streams
 //     (SSE, WebSocket) need an allowed Origin, mandatory on a WebSocket

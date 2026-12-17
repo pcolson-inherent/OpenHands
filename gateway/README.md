@@ -108,6 +108,8 @@ with the server context. Changing the key invalidates pending logins.
 The browser receives an opaque Secure, HttpOnly, SameSite=Lax cookie.
 The default lifetimes are eight hours absolute and thirty minutes idle.
 Rotation happens after fifteen minutes with ten seconds of overlap.
+During overlap, any holder of the previous cookie can recover the same
+successor on either replica. This does not extend the deadline.
 A later replay revokes the session. Mutations require an allowed origin
 and a session-bound CSRF token. WebSocket handshakes require Origin.
 Local logout cancels local streams immediately. Other replicas recheck

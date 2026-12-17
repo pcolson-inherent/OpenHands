@@ -128,6 +128,17 @@ func (s *MemoryStore) deleteLocked(id string) {
 	delete(s.byID, id)
 }
 
+func (s *MemoryStore) Expire(_ context.Context, id string, now, idleBefore time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.byID[id]
+	if !ok || (r.ExpiresAt.After(now) && r.LastSeenAt.After(idleBefore)) {
+		return false, nil
+	}
+	s.deleteLocked(id)
+	return true, nil
+}
+
 // Revoke implements Store.
 func (s *MemoryStore) Revoke(_ context.Context, id string) error {
 	s.mu.Lock()

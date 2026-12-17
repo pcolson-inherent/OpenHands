@@ -16,8 +16,9 @@ import (
 // keys derives independent sub keys from TokenKey, one per purpose, so that a
 // value valid for one purpose can never be replayed for another.
 type keys struct {
-	aead cipher.AEAD
-	csrf []byte
+	aead     cipher.AEAD
+	csrf     []byte
+	rotation []byte
 }
 
 func derive(master []byte, purpose string) []byte {
@@ -35,7 +36,15 @@ func newKeys(master []byte) (*keys, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &keys{aead: aead, csrf: derive(master, "csrf/v1")}, nil
+	return &keys{aead: aead, csrf: derive(master, "csrf/v1"), rotation: derive(master, "rotation/v1")}, nil
+}
+
+// A replica can reissue a lost rotation response only with the original
+// cookie. The database contains only digests of both values.
+func (k *keys) successor(id, presented string) string {
+	mac := hmac.New(sha256.New, k.rotation)
+	mac.Write([]byte(id + "\x00" + presented))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // seal encrypts the tokens. The session id is authenticated as additional

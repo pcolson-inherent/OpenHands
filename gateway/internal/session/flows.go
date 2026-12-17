@@ -99,8 +99,16 @@ func (m *Manager) Sweep(ctx context.Context) {
 			m.cfg.Logger.Error("session: cannot validate open flows, closing them", "error", err)
 			m.flows.closeSession(id, ErrUnavailable)
 		case m.dead(rec, m.cfg.Now()):
-			if err := m.revoke(ctx, id, ErrExpired); err != nil {
-				m.cfg.Logger.Error("session: cannot delete expired session", "error", err)
+			now := m.cfg.Now()
+			deleted, err := m.cfg.Store.Expire(ctx, id, now, now.Add(-m.cfg.IdleTTL))
+			if err != nil {
+				m.flows.closeSession(id, ErrUnavailable)
+			} else if deleted {
+				m.flows.closeSession(id, ErrExpired)
+			} else if current, err := m.cfg.Store.GetByID(ctx, id); errors.Is(err, ErrNotFound) {
+				m.flows.closeSession(id, ErrRevoked)
+			} else if err != nil || m.dead(current, now) {
+				m.flows.closeSession(id, ErrUnavailable)
 			}
 		}
 	}

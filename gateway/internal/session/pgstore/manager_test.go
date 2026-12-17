@@ -119,7 +119,7 @@ func TestManagerOnTheDurableStoreAcrossReplicas(t *testing.T) {
 		t.Fatalf("rotation: %d %v", code, set)
 	}
 	rotated := set[0]
-	if code, _, _ := whoami(a, cookie); code != http.StatusOK {
+	if code, recovered, _ := whoami(a, cookie); code != http.StatusOK || len(recovered) != 1 || recovered[0].Value != rotated.Value {
 		t.Fatalf("the previous cookie is refused within the grace period: %d", code)
 	}
 	if code, _, _ := whoami(a, rotated); code != http.StatusOK {

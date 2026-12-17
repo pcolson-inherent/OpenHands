@@ -61,9 +61,11 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		st := &reqState{}
 		var rec Record
 		var viaPrevious bool
+		var presented string
 		if c, err := r.Cookie(m.cookieName); err == nil {
 			var err error
-			rec, viaPrevious, err = m.resolve(r.Context(), c.Value)
+			presented = c.Value
+			rec, viaPrevious, err = m.resolve(r.Context(), presented)
 			switch {
 			case err == nil:
 				st.sess = m.sessionOf(rec)
@@ -92,7 +94,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		}
 
 		if st.sess != nil {
-			m.rotate(r.Context(), w, rec, viaPrevious)
+			m.rotate(r.Context(), w, rec, viaPrevious, presented)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, st)))
 	})
@@ -202,12 +204,12 @@ func (m *Manager) LogoutHandler() http.Handler {
 			writeProblem(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
-		m.clearCookie(w)
 		if st.unavailable {
 			writeProblem(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
 		if st.sess == nil {
+			m.clearCookie(w)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -220,6 +222,7 @@ func (m *Manager) LogoutHandler() http.Handler {
 			writeProblem(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
+		m.clearCookie(w)
 		if hook != nil && tokErr == nil {
 			url, err := hook(r.Context(), tokens)
 			if err != nil {
@@ -256,6 +259,17 @@ func (m *Manager) Stream(next http.Handler) http.Handler {
 		f := &flow{sessionID: s.ID, cancel: cancel}
 		m.flows.add(f)
 		defer m.flows.remove(f)
+		// Register first so a logout during this lookup also cancels ctx.
+		current, err := m.cfg.Store.GetByID(ctx, s.ID)
+		if errors.Is(err, ErrNotFound) || errors.Is(context.Cause(ctx), ErrRevoked) || (err == nil && m.dead(current, m.cfg.Now())) {
+			w.Header().Set("WWW-Authenticate", `Session realm="canvas"`)
+			writeProblem(w, http.StatusUnauthorized, "unauthenticated")
+			return
+		}
+		if err != nil || ctx.Err() != nil {
+			writeProblem(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

@@ -220,11 +220,15 @@ func TestIdentifierIsRotatedPeriodicallyWithAGraceForInFlightRequests(t *testing
 	// A request that left before the new cookie arrived still carries the old one.
 	e.clock.Advance(5 * time.Second)
 	rec = e.whoami(old)
-	if rec.Code != http.StatusOK || maybeSessionCookie(rec) != nil {
+	if retry := maybeSessionCookie(rec); rec.Code != http.StatusOK || retry == nil || retry.Value != fresh.Value {
 		t.Fatalf("in-flight request with the previous cookie: %d / %v", rec.Code, maybeSessionCookie(rec))
 	}
 	if rec := e.whoami(fresh); rec.Code != http.StatusOK {
 		t.Fatalf("new cookie refused: %d", rec.Code)
+	}
+	e.clock.Advance(5 * time.Second)
+	if w := e.whoami(old); w.Code != http.StatusUnauthorized {
+		t.Fatal("recovery extended the original grace period")
 	}
 }
 
@@ -587,5 +591,67 @@ func TestLogsNeverContainSecrets(t *testing.T) {
 		if strings.Contains(out, secret) {
 			t.Errorf("log leaks %q:\n%s", secret, out)
 		}
+	}
+}
+
+func TestRevocationBetweenMiddlewareAndStreamPreventsDispatch(t *testing.T) {
+	e := newEnv(t)
+	c := e.login("alice")
+	req := httptest.NewRequest("GET", "/stream", nil)
+	req.AddCookie(c)
+	origin(testOrigin)(req)
+	w := httptest.NewRecorder()
+	e.m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := e.m.RevokeSubject(r.Context(), testLogin("alice").Identity.Issuer, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		e.m.Stream(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("revoked stream dispatched")
+		})).ServeHTTP(w, r)
+	})).ServeHTTP(w, req)
+	if w.Code != 401 || e.m.ActiveFlows() != 0 {
+		t.Fatalf("status %d, active %d", w.Code, e.m.ActiveFlows())
+	}
+}
+
+type failedDelete struct{ session.Store }
+
+func (s failedDelete) Revoke(context.Context, string) error { return errStoreDown }
+
+func TestLogoutKeepsCookieForRetryWhenDeleteFails(t *testing.T) {
+	e := newEnv(t)
+	c := e.login("alice")
+	token := e.csrfToken(c)
+	store := e.store.Store
+	e.store.Store = failedDelete{store}
+	logout := func() *httptest.ResponseRecorder {
+		return e.do("POST", "/auth/logout", cookie(c), origin(testOrigin), csrf(token))
+	}
+	if w := logout(); w.Code != 503 || maybeSessionCookie(w) != nil {
+		t.Errorf("failed logout lost cookie, status %d", w.Code)
+	}
+	e.store.Store = store
+	if w := logout(); w.Code != 204 || sessionCookie(t, w).MaxAge >= 0 {
+		t.Fatal("logout retry failed")
+	}
+}
+
+type touchedDuringRead struct{ session.Store }
+
+func (s touchedDuringRead) GetByKey(ctx context.Context, key string) (session.Record, error) {
+	rec, err := s.Store.GetByKey(ctx, key)
+	if err == nil {
+		err = s.Store.Touch(ctx, rec.ID, rec.LastSeenAt.Add(29*time.Minute))
+	}
+	return rec, err
+}
+
+func TestIdleCheckPreservesConcurrentActivity(t *testing.T) {
+	e := newEnv(t)
+	c := e.login("alice")
+	e.clock.Advance(31 * time.Minute)
+	e.store.Store = touchedDuringRead{e.store.Store}
+	if w := e.whoami(c); w.Code != 200 {
+		t.Fatalf("renewed session expired: %d", w.Code)
 	}
 }
