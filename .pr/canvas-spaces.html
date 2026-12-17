@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Two tabs, two spaces</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Two tabs, two spaces</b><a href="#f0">/.env.sample · +6 −0</a><a href="#f1">gateway/gateway-client.test.ts · +245 −0</a><a href="#f2">gateway/gateway-app.test.tsx · +460 −0</a><a href="#f3">providers/gateway-mode-providers.test.tsx · +46 −0</a><a href="#f4">__tests__/root-gateway.test.tsx · +92 −0</a><a href="#f5">docs/GATEWAY_MANAGED_MODE.md · +78 −0</a><a href="#f6">gateway/canvas-browser.mjs · +64 −0</a><a href="#f7">gateway/canvas_test.go · +51 −0</a><a href="#f8">gateway/managed_test.go · +5 −0</a><a href="#f9">gateway/gateway-client.ts · +216 −0</a><a href="#f10">gateway/gateway-config.ts · +20 −0</a><a href="#f11">gateway/gateway-navigation.ts · +7 −0</a><a href="#f12">gateway/gateway-types.ts · +30 −0</a><a href="#f13">gateway/gateway-app.tsx · +19 −0</a><a href="#f14">gateway/gateway-fullscreen.tsx · +10 −0</a><a href="#f15">gateway/gateway-header.tsx · +110 −0</a><a href="#f16">gateway/gateway-loading.tsx · +19 −0</a><a href="#f17">gateway/gateway-login-screen.tsx · +40 −0</a><a href="#f18">gateway/gateway-spaces.tsx · +104 −0</a><a href="#f19">gateway/gateway-status-card.tsx · +30 −0</a><a href="#f20">gateway/gateway-unavailable-screen.tsx · +28 −0</a><a href="#f21">gateway/space-workspace.tsx · +50 −0</a><a href="#f22">providers/agent-server-ui-providers.tsx · +3 −1</a><a href="#f23">src/entry.client.tsx · +13 −3</a><a href="#f24">query/query-keys.ts · +6 −0</a><a href="#f25">query/use-gateway-access.ts · +100 −0</a><a href="#f26">i18n/translation.json · +468 −0</a><a href="#f27">src/root.tsx · +21 −0</a><a href="#f28">routes/gateway-app.tsx · +11 −0</a><a href="#f29">utils/gateway-paths.ts · +28 −0</a></nav><main><h1>Two tabs, two spaces</h1><p>The default <a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/root.tsx#L345">root</a> still opens local Canvas. Managed builds instead show the identity and spaces returned by the gateway. A tab stores only its selected space in the URL.</p>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Two tabs, two spaces</b><a href="#f0">/.env.sample · +6 −0</a><a href="#f1">gateway/gateway-client.test.ts · +245 −0</a><a href="#f2">gateway/gateway-app.test.tsx · +460 −0</a><a href="#f3">providers/gateway-mode-providers.test.tsx · +46 −0</a><a href="#f4">__tests__/root-gateway.test.tsx · +92 −0</a><a href="#f5">docs/GATEWAY_MANAGED_MODE.md · +79 −0</a><a href="#f6">gateway/canvas-browser.mjs · +77 −0</a><a href="#f7">gateway/canvas_test.go · +51 −0</a><a href="#f8">gateway/managed_test.go · +5 −0</a><a href="#f9">gateway/gateway-client.ts · +216 −0</a><a href="#f10">gateway/gateway-config.ts · +20 −0</a><a href="#f11">gateway/gateway-navigation.ts · +7 −0</a><a href="#f12">gateway/gateway-types.ts · +30 −0</a><a href="#f13">gateway/gateway-app.tsx · +19 −0</a><a href="#f14">gateway/gateway-fullscreen.tsx · +10 −0</a><a href="#f15">gateway/gateway-header.tsx · +110 −0</a><a href="#f16">gateway/gateway-loading.tsx · +19 −0</a><a href="#f17">gateway/gateway-login-screen.tsx · +40 −0</a><a href="#f18">gateway/gateway-spaces.tsx · +104 −0</a><a href="#f19">gateway/gateway-status-card.tsx · +30 −0</a><a href="#f20">gateway/gateway-unavailable-screen.tsx · +28 −0</a><a href="#f21">gateway/space-workspace.tsx · +50 −0</a><a href="#f22">providers/agent-server-ui-providers.tsx · +3 −1</a><a href="#f23">src/entry.client.tsx · +13 −3</a><a href="#f24">query/query-keys.ts · +6 −0</a><a href="#f25">query/use-gateway-access.ts · +100 −0</a><a href="#f26">i18n/translation.json · +468 −0</a><a href="#f27">src/root.tsx · +21 −0</a><a href="#f28">routes/gateway-app.tsx · +11 −0</a><a href="#f29">utils/gateway-paths.ts · +28 −0</a><a href="#f30">/vite.config.ts · +14 −0</a></nav><main><h1>Two tabs, two spaces</h1><p>The default <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/root.tsx#L345">root</a> still opens local Canvas. Managed builds instead show the identity and spaces returned by the gateway. A tab stores only its selected space in the URL.</p>
 <svg viewBox="0 0 760 170" role="img" aria-label="The personal tab stays open. The revoked group URL shows a neutral unavailable screen."><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Personal tab → Reload → Personal space</text><text x="380" y="132">Group tab → Leave through API → Reload → Space unavailable</text></svg>
-<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/hooks/query/use-gateway-access.ts#L56">access query</a> verifies the session around the tenant list. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-spaces.tsx#L48">screen</a> resolves the URL against that list before rendering a name. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/gateway/cmd/gateway/canvas-browser.mjs#L1">Chromium test</a> uses a real gateway and temporary database with a simulated OIDC issuer. No model executes.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/.env.sample#L1">.env.sample:1</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/.env.sample b/.env.sample
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/hooks/query/use-gateway-access.ts#L56">access query</a> verifies the session around the tenant list. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-spaces.tsx#L48">screen</a> resolves the URL against that list before rendering a name. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/gateway/cmd/gateway/canvas-browser.mjs#L1">Chromium test</a> uses a real gateway and temporary database with a simulated OIDC issuer. No model executes.</p><p>The managed build uses <a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/vite.config.ts#L163">system fonts</a>. Chromium checks attempted destinations and verifies that both tabs lose the group name after removal.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/.env.sample#L1">.env.sample:1</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/.env.sample b/.env.sample
 index a229f96..c253e33 100644
 --- a/.env.sample
 +++ b/.env.sample
@@ -18,7 +18,7 @@ index a229f96..c253e33 100644
  # Public PostHog client key compiled into source builds. Precompiled library
  # consumers can instead pass apiKey/apiHost/uiHost to AgentServerUIProviders.
  # VITE_POSTHOG_API_KEY=&quot;phc_...&quot;</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/__tests__/api/gateway/gateway-client.test.ts#L1">__tests__/api/gateway/gateway-client.test.ts:1</a><details><summary>Source changes · +245 −0</summary><pre>diff --git a/__tests__/api/gateway/gateway-client.test.ts b/__tests__/api/gateway/gateway-client.test.ts
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/__tests__/api/gateway/gateway-client.test.ts#L1">__tests__/api/gateway/gateway-client.test.ts:1</a><details><summary>Source changes · +245 −0</summary><pre>diff --git a/__tests__/api/gateway/gateway-client.test.ts b/__tests__/api/gateway/gateway-client.test.ts
 new file mode 100644
 index 0000000..903814b
 --- /dev/null
@@ -269,7 +269,7 @@ index 0000000..903814b
 +    );
 +  });
 +});</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/__tests__/components/features/gateway/gateway-app.test.tsx#L1">__tests__/components/features/gateway/gateway-app.test.tsx:1</a><details><summary>Source changes · +460 −0</summary><pre>diff --git a/__tests__/components/features/gateway/gateway-app.test.tsx b/__tests__/components/features/gateway/gateway-app.test.tsx
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/__tests__/components/features/gateway/gateway-app.test.tsx#L1">__tests__/components/features/gateway/gateway-app.test.tsx:1</a><details><summary>Source changes · +460 −0</summary><pre>diff --git a/__tests__/components/features/gateway/gateway-app.test.tsx b/__tests__/components/features/gateway/gateway-app.test.tsx
 new file mode 100644
 index 0000000..da65493
 --- /dev/null
@@ -735,7 +735,7 @@ index 0000000..da65493
 +    });
 +  });
 +});</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/__tests__/components/providers/gateway-mode-providers.test.tsx#L1">__tests__/components/providers/gateway-mode-providers.test.tsx:1</a><details><summary>Source changes · +46 −0</summary><pre>diff --git a/__tests__/components/providers/gateway-mode-providers.test.tsx b/__tests__/components/providers/gateway-mode-providers.test.tsx
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/__tests__/components/providers/gateway-mode-providers.test.tsx#L1">__tests__/components/providers/gateway-mode-providers.test.tsx:1</a><details><summary>Source changes · +46 −0</summary><pre>diff --git a/__tests__/components/providers/gateway-mode-providers.test.tsx b/__tests__/components/providers/gateway-mode-providers.test.tsx
 new file mode 100644
 index 0000000..420f558
 --- /dev/null
@@ -787,7 +787,7 @@ index 0000000..420f558
 +    expect(requested.filter((path) =&gt; path.startsWith(&quot;/api/&quot;))).toEqual([]);
 +  });
 +});</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/__tests__/root-gateway.test.tsx#L1">__tests__/root-gateway.test.tsx:1</a><details><summary>Source changes · +92 −0</summary><pre>diff --git a/__tests__/root-gateway.test.tsx b/__tests__/root-gateway.test.tsx
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/__tests__/root-gateway.test.tsx#L1">__tests__/root-gateway.test.tsx:1</a><details><summary>Source changes · +92 −0</summary><pre>diff --git a/__tests__/root-gateway.test.tsx b/__tests__/root-gateway.test.tsx
 new file mode 100644
 index 0000000..269c8f5
 --- /dev/null
@@ -885,12 +885,12 @@ index 0000000..269c8f5
 +    },
 +  );
 +});</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/docs/GATEWAY_MANAGED_MODE.md#L1">docs/GATEWAY_MANAGED_MODE.md:1</a><details><summary>Source changes · +78 −0</summary><pre>diff --git a/docs/GATEWAY_MANAGED_MODE.md b/docs/GATEWAY_MANAGED_MODE.md
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/docs/GATEWAY_MANAGED_MODE.md#L1">docs/GATEWAY_MANAGED_MODE.md:1</a><details><summary>Source changes · +79 −0</summary><pre>diff --git a/docs/GATEWAY_MANAGED_MODE.md b/docs/GATEWAY_MANAGED_MODE.md
 new file mode 100644
-index 0000000..5c488bd
+index 0000000..d139ea1
 --- /dev/null
 +++ b/docs/GATEWAY_MANAGED_MODE.md
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,79 @@
 +# Managed mode (tenant gateway)
 +
 +Managed mode is a separate way of running Canvas for deployments where every
@@ -918,8 +918,9 @@ index 0000000..5c488bd
 +| `/spaces/:tenantId` | The space, or &quot;unavailable&quot; when the account cannot open it |
 +
 +The URL is the only place the selected space lives. A reload, or a second tab,
-+restores exactly the space in its own URL and nothing is stored in
-+`localStorage` or `sessionStorage`. Each tab therefore keeps its own selection.
++restores exactly the space in its own URL without persisting account or space data in
++`localStorage` or `sessionStorage`. The language preference can persist separately.
++Managed builds use system fonts and do not request Google Fonts.
 +
 +A space the account cannot open (removed, archived, never granted, malformed id)
 +gets one screen that shows no name, role or history. The same goes for an
@@ -969,12 +970,12 @@ index 0000000..5c488bd
 +The test then leaves the group through the authenticated API, reloads the
 +former URL, checks that the name is absent and signs out. No model runs.
 +To record both tabs, set GATEWAY_VIDEO_DIR to an absolute, empty directory.</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/gateway/cmd/gateway/canvas-browser.mjs#L1">gateway/cmd/gateway/canvas-browser.mjs:1</a><details><summary>Source changes · +64 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas-browser.mjs b/gateway/cmd/gateway/canvas-browser.mjs
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/gateway/cmd/gateway/canvas-browser.mjs#L1">gateway/cmd/gateway/canvas-browser.mjs:1</a><details><summary>Source changes · +77 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas-browser.mjs b/gateway/cmd/gateway/canvas-browser.mjs
 new file mode 100644
-index 0000000..23c30ef
+index 0000000..4f500de
 --- /dev/null
 +++ b/gateway/cmd/gateway/canvas-browser.mjs
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,77 @@
 +import assert from &quot;node:assert/strict&quot;;
 +import { chromium } from &quot;playwright&quot;;
 +import { expect } from &quot;@playwright/test&quot;;
@@ -989,12 +990,20 @@ index 0000000..23c30ef
 +  locale: &quot;en-US&quot;,
 +  recordVideo: dir ? { dir, size } : undefined,
 +});
-+const allowed = new Set([origin, new URL(issuer).origin]);
-+await context.route(&quot;**/*&quot;, (route) =&gt;
-+  allowed.has(new URL(route.request().url()).origin)
-+    ? route.continue()
-+    : route.abort(),
-+);
++const unexpected = new Set();
++const issuerOrigin = new URL(issuer).origin;
++await context.route(&quot;**/*&quot;, (route) =&gt; {
++  const url = new URL(route.request().url());
++  const appPath =
++    /^\/(?:$|assets\/|locales\/|spaces\/[a-f0-9-]+$|auth\/(?:session|login|callback|logout)$|v1\/tenants$|favicon\.(?:ico|svg)$)/;
++  if (
++    (url.origin === origin &amp;&amp; appPath.test(url.pathname)) ||
++    (url.origin === issuerOrigin &amp;&amp; url.pathname === &quot;/auth&quot;)
++  )
++    return route.continue();
++  unexpected.add(url.origin === origin ? url.pathname : url.origin);
++  return route.abort();
++});
 +const page = await context.newPage();
 +const hold = async () =&gt; {
 +  if (dir) await page.waitForTimeout(1000);
@@ -1031,15 +1040,20 @@ index 0000000..23c30ef
 +  await page.reload();
 +  await expect(page.getByTestId(&quot;gateway-space-unavailable&quot;)).toBeVisible();
 +  await expect(page.locator(&quot;body&quot;)).not.toContainText(&quot;Platform&quot;);
++  await other.reload();
++  await expect(other.getByTestId(&quot;gateway-space&quot;)).toBeVisible();
++  await expect(other.locator(&quot;body&quot;)).not.toContainText(&quot;Platform&quot;);
++  assert.equal(other.url(), personal);
 +  await hold();
 +  await page.getByTestId(&quot;gateway-header&quot;).getByRole(&quot;button&quot;).click();
 +  await expect(page.getByTestId(&quot;gateway-signed-out&quot;)).toBeVisible();
 +  await hold();
++  assert.deepEqual([...unexpected], []);
 +} finally {
 +  await context.close();
 +  await browser.close();
 +}</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/gateway/cmd/gateway/canvas_test.go#L14">gateway/cmd/gateway/canvas_test.go:14</a><details><summary>Source changes · +51 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas_test.go b/gateway/cmd/gateway/canvas_test.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/gateway/cmd/gateway/canvas_test.go#L14">gateway/cmd/gateway/canvas_test.go:14</a><details><summary>Source changes · +51 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas_test.go b/gateway/cmd/gateway/canvas_test.go
 new file mode 100644
 index 0000000..3cbb09e
 --- /dev/null
@@ -1096,7 +1110,7 @@ index 0000000..3cbb09e
 +&#9;&#9;t.Fatal(err)
 +&#9;}
 +}</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
 index a8fc3be..384dc14 100644
 --- a/gateway/cmd/gateway/managed_test.go
 +++ b/gateway/cmd/gateway/managed_test.go
@@ -1119,7 +1133,7 @@ index a8fc3be..384dc14 100644
  &#9;&#9;addr, _ := target.Load().(string)
  &#9;&#9;(&amp;httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
  &#9;&#9;&#9;pr.SetURL(&amp;url.URL{Scheme: &quot;http&quot;, Host: addr})</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/api/gateway/gateway-client.ts#L1">src/api/gateway/gateway-client.ts:1</a><details><summary>Source changes · +216 −0</summary><pre>diff --git a/src/api/gateway/gateway-client.ts b/src/api/gateway/gateway-client.ts
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/api/gateway/gateway-client.ts#L1">src/api/gateway/gateway-client.ts:1</a><details><summary>Source changes · +216 −0</summary><pre>diff --git a/src/api/gateway/gateway-client.ts b/src/api/gateway/gateway-client.ts
 new file mode 100644
 index 0000000..cfc61d7
 --- /dev/null
@@ -1341,7 +1355,7 @@ index 0000000..cfc61d7
 +  if (!returnTo || !isLocalPath(returnTo)) return GATEWAY_LOGIN_PATH;
 +  return `${GATEWAY_LOGIN_PATH}?${GATEWAY_RETURN_TO_PARAM}=${encodeURIComponent(returnTo)}`;
 +}</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/api/gateway/gateway-config.ts#L1">src/api/gateway/gateway-config.ts:1</a><details><summary>Source changes · +20 −0</summary><pre>diff --git a/src/api/gateway/gateway-config.ts b/src/api/gateway/gateway-config.ts
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/api/gateway/gateway-config.ts#L1">src/api/gateway/gateway-config.ts:1</a><details><summary>Source changes · +20 −0</summary><pre>diff --git a/src/api/gateway/gateway-config.ts b/src/api/gateway/gateway-config.ts
 new file mode 100644
 index 0000000..7c10d65
 --- /dev/null
@@ -1367,7 +1381,7 @@ index 0000000..7c10d65
 +
 +export const GATEWAY_CSRF_HEADER = &quot;X-CSRF-Token&quot;;
 +export const GATEWAY_RETURN_TO_PARAM = &quot;return_to&quot;;</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/api/gateway/gateway-navigation.ts#L1">src/api/gateway/gateway-navigation.ts:1</a><details><summary>Source changes · +7 −0</summary><pre>diff --git a/src/api/gateway/gateway-navigation.ts b/src/api/gateway/gateway-navigation.ts
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/api/gateway/gateway-navigation.ts#L1">src/api/gateway/gateway-navigation.ts:1</a><details><summary>Source changes · +7 −0</summary><pre>diff --git a/src/api/gateway/gateway-navigation.ts b/src/api/gateway/gateway-navigation.ts
 new file mode 100644
 index 0000000..38ec673
 --- /dev/null
@@ -1380,7 +1394,7 @@ index 0000000..38ec673
 +export function redirectBrowserTo(url: string): void {
 +  window.location.assign(url);
 +}</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/api/gateway/gateway-types.ts#L1">src/api/gateway/gateway-types.ts:1</a><details><summary>Source changes · +30 −0</summary><pre>diff --git a/src/api/gateway/gateway-types.ts b/src/api/gateway/gateway-types.ts
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/api/gateway/gateway-types.ts#L1">src/api/gateway/gateway-types.ts:1</a><details><summary>Source changes · +30 −0</summary><pre>diff --git a/src/api/gateway/gateway-types.ts b/src/api/gateway/gateway-types.ts
 new file mode 100644
 index 0000000..b04d937
 --- /dev/null
@@ -1416,7 +1430,7 @@ index 0000000..b04d937
 +  /** Provider logout URL to follow, when the gateway relays one. */
 +  redirect: string | null;
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-app.tsx#L1">src/components/features/gateway/gateway-app.tsx:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-app.tsx b/src/components/features/gateway/gateway-app.tsx
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-app.tsx#L1">src/components/features/gateway/gateway-app.tsx:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-app.tsx b/src/components/features/gateway/gateway-app.tsx
 new file mode 100644
 index 0000000..d9cf2b7
 --- /dev/null
@@ -1441,7 +1455,7 @@ index 0000000..d9cf2b7
 +  }
 +  return &lt;GatewaySpaces onSignedOut={() =&gt; setSignedOut(true)} /&gt;;
 +}</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-fullscreen.tsx#L1">src/components/features/gateway/gateway-fullscreen.tsx:1</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-fullscreen.tsx b/src/components/features/gateway/gateway-fullscreen.tsx
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-fullscreen.tsx#L1">src/components/features/gateway/gateway-fullscreen.tsx:1</a><details><summary>Source changes · +10 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-fullscreen.tsx b/src/components/features/gateway/gateway-fullscreen.tsx
 new file mode 100644
 index 0000000..c32b8f8
 --- /dev/null
@@ -1457,7 +1471,7 @@ index 0000000..c32b8f8
 +    &lt;/main&gt;
 +  );
 +}</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-header.tsx#L1">src/components/features/gateway/gateway-header.tsx:1</a><details><summary>Source changes · +110 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-header.tsx b/src/components/features/gateway/gateway-header.tsx
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-header.tsx#L1">src/components/features/gateway/gateway-header.tsx:1</a><details><summary>Source changes · +110 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-header.tsx b/src/components/features/gateway/gateway-header.tsx
 new file mode 100644
 index 0000000..201ea05
 --- /dev/null
@@ -1573,7 +1587,7 @@ index 0000000..201ea05
 +    &lt;/header&gt;
 +  );
 +}</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-loading.tsx#L1">src/components/features/gateway/gateway-loading.tsx:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-loading.tsx b/src/components/features/gateway/gateway-loading.tsx
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-loading.tsx#L1">src/components/features/gateway/gateway-loading.tsx:1</a><details><summary>Source changes · +19 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-loading.tsx b/src/components/features/gateway/gateway-loading.tsx
 new file mode 100644
 index 0000000..17f2262
 --- /dev/null
@@ -1598,7 +1612,7 @@ index 0000000..17f2262
 +    &lt;/GatewayFullscreen&gt;
 +  );
 +}</pre></details></section>
-<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-login-screen.tsx#L1">src/components/features/gateway/gateway-login-screen.tsx:1</a><details><summary>Source changes · +40 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-login-screen.tsx b/src/components/features/gateway/gateway-login-screen.tsx
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-login-screen.tsx#L1">src/components/features/gateway/gateway-login-screen.tsx:1</a><details><summary>Source changes · +40 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-login-screen.tsx b/src/components/features/gateway/gateway-login-screen.tsx
 new file mode 100644
 index 0000000..a0d2d31
 --- /dev/null
@@ -1644,7 +1658,7 @@ index 0000000..a0d2d31
 +    &lt;/GatewayFullscreen&gt;
 +  );
 +}</pre></details></section>
-<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-spaces.tsx#L1">src/components/features/gateway/gateway-spaces.tsx:1</a><details><summary>Source changes · +104 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-spaces.tsx b/src/components/features/gateway/gateway-spaces.tsx
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-spaces.tsx#L1">src/components/features/gateway/gateway-spaces.tsx:1</a><details><summary>Source changes · +104 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-spaces.tsx b/src/components/features/gateway/gateway-spaces.tsx
 new file mode 100644
 index 0000000..0a92a9f
 --- /dev/null
@@ -1754,7 +1768,7 @@ index 0000000..0a92a9f
 +    &lt;/div&gt;
 +  );
 +}</pre></details></section>
-<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-status-card.tsx#L1">src/components/features/gateway/gateway-status-card.tsx:1</a><details><summary>Source changes · +30 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-status-card.tsx b/src/components/features/gateway/gateway-status-card.tsx
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-status-card.tsx#L1">src/components/features/gateway/gateway-status-card.tsx:1</a><details><summary>Source changes · +30 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-status-card.tsx b/src/components/features/gateway/gateway-status-card.tsx
 new file mode 100644
 index 0000000..d2a4b16
 --- /dev/null
@@ -1790,7 +1804,7 @@ index 0000000..d2a4b16
 +    &lt;/section&gt;
 +  );
 +}</pre></details></section>
-<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/gateway-unavailable-screen.tsx#L1">src/components/features/gateway/gateway-unavailable-screen.tsx:1</a><details><summary>Source changes · +28 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-unavailable-screen.tsx b/src/components/features/gateway/gateway-unavailable-screen.tsx
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/gateway-unavailable-screen.tsx#L1">src/components/features/gateway/gateway-unavailable-screen.tsx:1</a><details><summary>Source changes · +28 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-unavailable-screen.tsx b/src/components/features/gateway/gateway-unavailable-screen.tsx
 new file mode 100644
 index 0000000..f9c48d0
 --- /dev/null
@@ -1824,7 +1838,7 @@ index 0000000..f9c48d0
 +    &lt;/GatewayFullscreen&gt;
 +  );
 +}</pre></details></section>
-<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/features/gateway/space-workspace.tsx#L1">src/components/features/gateway/space-workspace.tsx:1</a><details><summary>Source changes · +50 −0</summary><pre>diff --git a/src/components/features/gateway/space-workspace.tsx b/src/components/features/gateway/space-workspace.tsx
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/features/gateway/space-workspace.tsx#L1">src/components/features/gateway/space-workspace.tsx:1</a><details><summary>Source changes · +50 −0</summary><pre>diff --git a/src/components/features/gateway/space-workspace.tsx b/src/components/features/gateway/space-workspace.tsx
 new file mode 100644
 index 0000000..dc0d06e
 --- /dev/null
@@ -1880,7 +1894,7 @@ index 0000000..dc0d06e
 +    &lt;/div&gt;
 +  );
 +}</pre></details></section>
-<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/components/providers/agent-server-ui-providers.tsx#L1">src/components/providers/agent-server-ui-providers.tsx:1</a><details><summary>Source changes · +3 −1</summary><pre>diff --git a/src/components/providers/agent-server-ui-providers.tsx b/src/components/providers/agent-server-ui-providers.tsx
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/components/providers/agent-server-ui-providers.tsx#L1">src/components/providers/agent-server-ui-providers.tsx:1</a><details><summary>Source changes · +3 −1</summary><pre>diff --git a/src/components/providers/agent-server-ui-providers.tsx b/src/components/providers/agent-server-ui-providers.tsx
 index 487189b..a7abc80 100644
 --- a/src/components/providers/agent-server-ui-providers.tsx
 +++ b/src/components/providers/agent-server-ui-providers.tsx
@@ -1902,7 +1916,7 @@ index 487189b..a7abc80 100644
        {resolveCloudOrganization ? (
          &lt;CloudOrganizationBoundary&gt;{gatedChildren}&lt;/CloudOrganizationBoundary&gt;
        ) : (</pre></details></section>
-<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/entry.client.tsx#L1">src/entry.client.tsx:1</a><details><summary>Source changes · +13 −3</summary><pre>diff --git a/src/entry.client.tsx b/src/entry.client.tsx
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/entry.client.tsx#L1">src/entry.client.tsx:1</a><details><summary>Source changes · +13 −3</summary><pre>diff --git a/src/entry.client.tsx b/src/entry.client.tsx
 index 9915719..de4ace9 100644
 --- a/src/entry.client.tsx
 +++ b/src/entry.client.tsx
@@ -1953,7 +1967,7 @@ index 9915719..de4ace9 100644
            withStyleRoot={false}
          &gt;
            &lt;HydratedRouter /&gt;</pre></details></section>
-<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/hooks/query/query-keys.ts#L1">src/hooks/query/query-keys.ts:1</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/src/hooks/query/query-keys.ts b/src/hooks/query/query-keys.ts
+<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/hooks/query/query-keys.ts#L1">src/hooks/query/query-keys.ts:1</a><details><summary>Source changes · +6 −0</summary><pre>diff --git a/src/hooks/query/query-keys.ts b/src/hooks/query/query-keys.ts
 index ed53150..ea5ba98 100644
 --- a/src/hooks/query/query-keys.ts
 +++ b/src/hooks/query/query-keys.ts
@@ -1970,7 +1984,7 @@ index ed53150..ea5ba98 100644
  export const CONVERSATION_CONFIGURATION_QUERY_KEYS = {
    modelRouterAll: [&quot;conversation-configuration-model-router&quot;] as const,
    llmSessionRuntimeAll: [&quot;conversation-llm-session-runtime&quot;] as const,</pre></details></section>
-<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/hooks/query/use-gateway-access.ts#L1">src/hooks/query/use-gateway-access.ts:1</a><details><summary>Source changes · +100 −0</summary><pre>diff --git a/src/hooks/query/use-gateway-access.ts b/src/hooks/query/use-gateway-access.ts
+<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/hooks/query/use-gateway-access.ts#L1">src/hooks/query/use-gateway-access.ts:1</a><details><summary>Source changes · +100 −0</summary><pre>diff --git a/src/hooks/query/use-gateway-access.ts b/src/hooks/query/use-gateway-access.ts
 new file mode 100644
 index 0000000..494f189
 --- /dev/null
@@ -2076,7 +2090,7 @@ index 0000000..494f189
 +  if (expired) return { status: &quot;unauthenticated&quot; };
 +  return { status: &quot;ready&quot;, ...access.data };
 +}</pre></details></section>
-<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/i18n/translation.json#L1">src/i18n/translation.json:1</a><details><summary>Source changes · +468 −0</summary><pre>diff --git a/src/i18n/translation.json b/src/i18n/translation.json
+<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/i18n/translation.json#L1">src/i18n/translation.json:1</a><details><summary>Source changes · +468 −0</summary><pre>diff --git a/src/i18n/translation.json b/src/i18n/translation.json
 index 58f7a91..ca1cf9f 100644
 --- a/src/i18n/translation.json
 +++ b/src/i18n/translation.json
@@ -2554,7 +2568,7 @@ index 58f7a91..ca1cf9f 100644
 +    &quot;id&quot;: &quot;Tidak ada sesi agen yang dapat dimulai di ruang ini sampai terhubung ke kagent. Sementara itu, tidak ada yang berjalan di perangkat ini maupun di tempat lain.&quot;
    }
  }</pre></details></section>
-<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/root.tsx#L1">src/root.tsx:1</a><details><summary>Source changes · +21 −0</summary><pre>diff --git a/src/root.tsx b/src/root.tsx
+<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/root.tsx#L1">src/root.tsx:1</a><details><summary>Source changes · +21 −0</summary><pre>diff --git a/src/root.tsx b/src/root.tsx
 index fe18868..fd2182a 100644
 --- a/src/root.tsx
 +++ b/src/root.tsx
@@ -2601,7 +2615,7 @@ index fe18868..fd2182a 100644
    // Flag-based gate: in public mode (VITE_AUTH_REQUIRED=true) with no
    // session key yet, show the auth screen immediately — no network
    // round-trip needed.</pre></details></section>
-<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/routes/gateway-app.tsx#L1">src/routes/gateway-app.tsx:1</a><details><summary>Source changes · +11 −0</summary><pre>diff --git a/src/routes/gateway-app.tsx b/src/routes/gateway-app.tsx
+<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/routes/gateway-app.tsx#L1">src/routes/gateway-app.tsx:1</a><details><summary>Source changes · +11 −0</summary><pre>diff --git a/src/routes/gateway-app.tsx b/src/routes/gateway-app.tsx
 new file mode 100644
 index 0000000..f297f04
 --- /dev/null
@@ -2618,7 +2632,7 @@ index 0000000..f297f04
 +    &lt;/ReactRouterNavigationProvider&gt;
 +  );
 +}</pre></details></section>
-<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5bf9eae0368e6fb5dd840b926c9fb3aa7177f018/src/utils/gateway-paths.ts#L1">src/utils/gateway-paths.ts:1</a><details><summary>Source changes · +28 −0</summary><pre>diff --git a/src/utils/gateway-paths.ts b/src/utils/gateway-paths.ts
+<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/src/utils/gateway-paths.ts#L1">src/utils/gateway-paths.ts:1</a><details><summary>Source changes · +28 −0</summary><pre>diff --git a/src/utils/gateway-paths.ts b/src/utils/gateway-paths.ts
 new file mode 100644
 index 0000000..4c528bd
 --- /dev/null
@@ -2652,4 +2666,36 @@ index 0000000..4c528bd
 +  }
 +  return { kind: &quot;space&quot;, tenantId };
 +}</pre></details></section>
+<section id="f30"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d94e6fc478e4b96bb2116ebe90f354b1b328803d/vite.config.ts#L1">vite.config.ts:1</a><details><summary>Source changes · +14 −0</summary><pre>diff --git a/vite.config.ts b/vite.config.ts
+index 93b87af..92e8801 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -109,6 +109,7 @@ const appBuildConfig = {
+
+ export default defineConfig(({ command, mode }) =&gt; {
+   const {
++    VITE_GATEWAY_ENABLED,
+     VITE_BACKEND_HOST = &quot;127.0.0.1:8000&quot;,
+     VITE_USE_TLS = &quot;false&quot;,
+     VITE_FRONTEND_PORT = &quot;3001&quot;,
+@@ -157,6 +158,19 @@ export default defineConfig(({ command, mode }) =&gt; {
+       ),
+     },
+     plugins: [
++      !isLibraryBuild &amp;&amp;
++        VITE_GATEWAY_ENABLED === &quot;true&quot; &amp;&amp; {
++          name: &quot;managed-system-fonts&quot;,
++          enforce: &quot;pre&quot;,
++          transform(css, id) {
++            if (id.split(&quot;?&quot;)[0] !== resolve(&quot;src/index.css&quot;)) return null;
++            // Managed Canvas uses the existing system font stack.
++            return css.replace(
++              /^@import url\(&quot;https:\/\/fonts\.googleapis\.com\/[^&quot;]*&quot;\);$/gm,
++              &quot;&quot;,
++            );
++          },
++        },
+       {
+         name: &quot;bundle-newsreader-license&quot;,
+         apply: &quot;build&quot;,</pre></details></section>
 </main>
