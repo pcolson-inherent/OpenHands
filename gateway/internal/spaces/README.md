@@ -3,7 +3,8 @@
 En mode géré, `GET /v1/tenants` liste les espaces accessibles au compte connecté.
 Le champ facultatif `can_create_group` vaut `true` uniquement si la politique
 autorise les groupes et si le compte figure dans `GATEWAY_GROUP_CREATORS`.
-Une valeur absente implique un refus. Le serveur vérifie à nouveau chaque création.
+Une valeur absente implique un refus. Le montage HTTP de la création de groupes
+fait partie du lot #8. Le service de création vérifie la même liste à chaque appel.
 
 ## Contrat JSON
 
