@@ -89,6 +89,10 @@ func TestEveryNonPublicOperationDeclaresTheFailClosedErrors(t *testing.T) {
 				continue
 			}
 			for _, status := range []string{"401", "403", "503"} {
+				// The discovery endpoint returns an empty list for accounts with no spaces.
+				if path == "/v1/tenants" && status == "403" {
+					continue
+				}
 				if _, ok := op.Responses[status]; !ok {
 					t.Errorf("%s %s does not declare %s", strings.ToUpper(method), path, status)
 				}
@@ -127,9 +131,9 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
 
 	documented := map[string]bool{}
 	for path, ops := range s.Paths {
-		// Memberships run on the managed router in TestManagedMembershipLifecycle.
+		// Discovery and membership routes have managed HTTP tests in cmd/gateway.
 		switch path {
-		case "/v1/tenants/{tenant_id}/members", "/v1/tenants/{tenant_id}/members/{user_id}", "/v1/tenants/{tenant_id}/leave", "/v1/tenants/{tenant_id}/ownership-transfer":
+		case "/v1/tenants", "/v1/tenants/{tenant_id}/members", "/v1/tenants/{tenant_id}/members/{user_id}", "/v1/tenants/{tenant_id}/leave", "/v1/tenants/{tenant_id}/ownership-transfer":
 			continue
 		}
 		for method, op := range ops {

@@ -139,6 +139,21 @@
         }
       }
     },
+    "/v1/tenants": {
+      "get": {
+        "operationId": "listMySpaces",
+        "summary": "List active spaces for the signed-in account",
+        "security": [{ "webSession": [] }],
+        "responses": {
+          "200": {
+            "description": "Personal space first, then authorized groups. An empty list means no visible memberships. Group creation requires explicit permission.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SpaceList" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/v1/tenants/{tenant_id}/agents": {
       "get": {
         "operationId": "listTenantAgents",
@@ -236,6 +251,25 @@
       "Member": {"type": "object", "required": ["tenant_id", "user_id", "role"], "properties": {"tenant_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "user_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "role": {"type": "string", "enum": ["admin", "member", "reader"]}}, "additionalProperties": false},
       "OwnershipChange": {"type": "object", "required": ["tenant_id", "owner_user_id", "former_owner_role"], "properties": {"tenant_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "owner_user_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "former_owner_role": {"const": "admin"}}, "additionalProperties": false},
       "MembershipProblem": {"type": "object", "required": ["title", "status", "code"], "properties": {"title": {"type": "string"}, "status": {"type": "integer"}, "code": {"type": "string", "enum": ["invalid_tenant", "invalid_user", "invalid_role", "invalid_body", "payload_too_large", "unsupported_media_type", "forbidden", "not_found", "owner_must_transfer", "conflict", "unavailable", "origin_not_allowed", "invalid_csrf_token"]}, "request_id": {"type": "string"}}},
+      "SpaceList": {
+        "type": "object",
+        "required": ["tenants"],
+        "properties": {
+          "can_create_group": { "type": "boolean", "default": false },
+          "tenants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "kind", "role", "name"],
+              "properties": { "id": { "type": "string", "format": "uuid" } },
+              "oneOf": [
+                { "properties": { "kind": { "const": "personal" }, "name": { "type": "null" }, "role": { "const": "owner" } } },
+                { "properties": { "kind": { "const": "group" }, "name": { "type": "string", "minLength": 1 }, "role": { "enum": ["owner", "admin", "member", "reader"] } } }
+              ]
+            }
+          }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "RFC 9457 problem details. Never contains tokens, identity, or upstream error text.",

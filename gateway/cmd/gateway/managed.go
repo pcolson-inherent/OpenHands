@@ -24,6 +24,7 @@ import (
 	provisionpg "github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore"
 	"github.com/pcolson-inherent/openhands/gateway/internal/session"
 	sessionpg "github.com/pcolson-inherent/openhands/gateway/internal/session/pgstore"
+	"github.com/pcolson-inherent/openhands/gateway/internal/spaces"
 	"github.com/pcolson-inherent/openhands/gateway/internal/tenant"
 	"github.com/pcolson-inherent/openhands/gateway/internal/tenantscope"
 )
@@ -60,6 +61,7 @@ type managedStack struct {
 	pool    *pgxpool.Pool
 	db      *sql.DB
 
+	spaces       http.Handler
 	members      http.Handler
 	sessions     *session.Manager
 	auth         *oidc.Authenticator
@@ -145,6 +147,10 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 		return nil, err
 	}
 
+	m.spaces, err = spaces.New(spaces.Config{Authenticator: m.sessions, DB: m.db, Policy: cfg.Policy, GroupCreators: cfg.GroupCreators})
+	if err != nil {
+		return nil, err
+	}
 	var journal memberships.Journal
 	if cfg.Policy != provision.PolicyPersonal {
 		journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger})
@@ -239,6 +245,7 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
 // /auth/logout) and the session middleware around the gateway handler.
 func (m *managedStack) mount(gateway http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle(spaces.Pattern, m.spaces)
 	for _, pattern := range memberships.Patterns() {
 		mux.Handle(pattern, m.members)
 	}
