@@ -13,8 +13,9 @@ type cacheKey struct {
 	tenant tenant.ID
 	actor  access.UserID
 	// epoch is the rights the account held in the tenant when the entry was
-	// stored (Scope.epoch): its membership row and the archived state. An entry
-	// is reachable only by a scope of the same epoch.
+	// stored (Scope.epoch): its membership row (manual only, or manual and
+	// synchronized with GroupSync) and the archived state. An entry is reachable
+	// only by a scope of the same epoch.
 	epoch string
 	key   string
 }

@@ -26,12 +26,14 @@ import (
 //	POSTGRES_IMAGE              image to run (default postgres:18-alpine)
 //	TENANTSCOPE_PG_REQUIRED=1   fail instead of skipping when Docker is missing
 
-// The real migrations, applied in order: 0001 (identity and tenancy) and 0002
-// (group lifecycle: tenants.archived_at). The tests never write their own copy
-// of either.
+// The real migrations, applied in order: 0001 (identity and tenancy), 0002
+// (group lifecycle: tenants.archived_at) and 0011 (synchronized memberships and
+// the effective_memberships view). The tests never write their own copy of any
+// of them.
 var migrationPaths = []string{
 	"../../migrations/sql/0001_identity_tenancy.up.sql",
 	"../../migrations/sql/0002_groups.up.sql",
+	"../../migrations/sql/0011_group_sync.up.sql",
 }
 
 // fixtureSchema stands for the tables of a resource owner (sessions, notes...)
@@ -64,6 +66,7 @@ CREATE POLICY tenant_isolation ON note_items
     USING (tenant_id = NULLIF(current_setting('gateway.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('gateway.tenant_id', true), '')::uuid);
 GRANT SELECT ON users, external_references, tenants, memberships TO gw_app;
+GRANT SELECT ON synced_memberships, effective_memberships TO gw_app;
 -- Locking the tenant row (SELECT ... FOR SHARE, see GroupArchive) needs the
 -- UPDATE privilege on one column. The gateway role already archives groups, so
 -- the least it can be given for the check is the archived_at column.
