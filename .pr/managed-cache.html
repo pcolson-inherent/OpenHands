@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Managed Canvas · Account and space isolation</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Managed Canvas · Account and space isolation</b><a href="#f0">references/guide.md · +1 −0</a><a href="#f1">api/agent-server-config.test.ts · +41 −0</a><a href="#f2">backend-registry/managed-registry.test.ts · +216 −0</a><a href="#f3">gateway/managed-purge.test.ts · +173 −0</a><a href="#f4">gateway/gateway-app.test.tsx · +252 −1</a><a href="#f5">docs/GATEWAY_MANAGED_MODE.md · +33 −0</a><a href="#f6">gateway/canvas-browser.mjs · +24 −0</a><a href="#f7">gateway/canvas_test.go · +7 −1</a><a href="#f8">api/agent-server-config.ts · +15 −0</a><a href="#f9">backend-registry/active-store.ts · +47 −0</a><a href="#f10">backend-registry/health-storage.ts · +3 −2</a><a href="#f11">backend-registry/last-conversation-store.ts · +4 −2</a><a href="#f12">backend-registry/managed-backend.ts · +46 −0</a><a href="#f13">backend-registry/storage.ts · +8 −4</a><a href="#f14">backend-registry/types.ts · +17 −0</a><a href="#f15">backend-registry/url-selection.ts · +6 −3</a><a href="#f16">gateway/gateway-navigation.ts · +5 −0</a><a href="#f17">gateway/managed-boot-purge.ts · +4 −0</a><a href="#f18">gateway/managed-purge.ts · +50 −0</a><a href="#f19">gateway/managed-storage.ts · +35 −0</a><a href="#f20">gateway/gateway-app.tsx · +10 −2</a><a href="#f21">gateway/gateway-spaces.tsx · +8 −1</a><a href="#f22">src/entry.client.tsx · +2 −0</a><a href="#f23">hooks/use-managed-scope-sync.ts · +79 −0</a></nav><main><h1>One account, one authorized space</h1>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Managed Canvas · Account and space isolation</b><a href="#f0">references/guide.md · +1 −0</a><a href="#f1">api/agent-server-config.test.ts · +41 −0</a><a href="#f2">backend-registry/managed-registry.test.ts · +216 −0</a><a href="#f3">gateway/managed-purge.test.ts · +208 −0</a><a href="#f4">gateway/gateway-app.test.tsx · +252 −1</a><a href="#f5">docs/GATEWAY_MANAGED_MODE.md · +38 −0</a><a href="#f6">gateway/canvas-browser.mjs · +30 −0</a><a href="#f7">gateway/canvas_test.go · +7 −1</a><a href="#f8">api/agent-server-config.ts · +15 −0</a><a href="#f9">backend-registry/active-store.ts · +47 −0</a><a href="#f10">backend-registry/health-storage.ts · +3 −2</a><a href="#f11">backend-registry/last-conversation-store.ts · +4 −2</a><a href="#f12">backend-registry/managed-backend.ts · +46 −0</a><a href="#f13">backend-registry/storage.ts · +8 −4</a><a href="#f14">backend-registry/types.ts · +17 −0</a><a href="#f15">backend-registry/url-selection.ts · +6 −3</a><a href="#f16">gateway/gateway-navigation.ts · +5 −0</a><a href="#f17">gateway/managed-boot-purge.ts · +4 −0</a><a href="#f18">gateway/managed-purge.ts · +50 −0</a><a href="#f19">gateway/managed-storage.ts · +49 −0</a><a href="#f20">gateway/gateway-app.tsx · +10 −2</a><a href="#f21">gateway/gateway-spaces.tsx · +8 −1</a><a href="#f22">src/entry.client.tsx · +2 −0</a><a href="#f23">hooks/use-managed-scope-sync.ts · +79 −0</a></nav><main><h1>One account, one authorized space</h1>
 <p>Previously the backend registry could initialize from local settings even when the managed screen ignored them. Now managed Canvas waits for a verified session and a listed space before creating a backend identifier.</p>
 <svg viewBox="0 0 720 160" role="img" aria-label="Session and selected space identify a registry entry. Sign out clears it.">
 <rect x="4" y="12" width="216" height="90" rx="8" fill="#cdebea"/><text x="112" y="48">Issuer and subject</text><text x="112" y="75">+ listed tenant UUID</text>
@@ -9,7 +9,7 @@
 <h2>Boundary</h2><p>The local build keeps its original registry. Managed mode ignores injected hosts, keys and backend selection links. A backend ID partitions client caches. The gateway still authorizes each request.</p>
 <aside>Use a dedicated origin. Startup and logout remove Canvas storage keys, including legacy local settings on that origin. Language and unrelated storage survive. This change enables no execution route.</aside>
 <h2>Reproduction</h2><p>Chromium signs out while viewing a private group, signs in as a second subject and retries the former group and personal URLs in two tabs. Both are unavailable. A custom backend URL produces no outbound request. The test uses PostgreSQL and a simulated TLS issuer.</p>
-<h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/.agents/skills/frontend-api-contracts/references/guide.md#L1">.agents/skills/frontend-api-contracts/references/guide.md:1</a><details><summary>Source changes · +1 −0</summary><pre>diff --git a/.agents/skills/frontend-api-contracts/references/guide.md b/.agents/skills/frontend-api-contracts/references/guide.md
+<p>The logout check inspects pinned conversations, the repository selection store and a pending task draft before the second login. The unit test obtains four persistence names from Zustand and invokes the Canvas draft writers. It also checks that unrelated keys survive.</p><p>Changing spaces evicts queries that already lack observers. Queries still in use retain their scoped keys and normal garbage collection schedule.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/.agents/skills/frontend-api-contracts/references/guide.md#L1">.agents/skills/frontend-api-contracts/references/guide.md:1</a><details><summary>Source changes · +1 −0</summary><pre>diff --git a/.agents/skills/frontend-api-contracts/references/guide.md b/.agents/skills/frontend-api-contracts/references/guide.md
 index 4b8ce42..8491564 100644
 --- a/.agents/skills/frontend-api-contracts/references/guide.md
 +++ b/.agents/skills/frontend-api-contracts/references/guide.md
@@ -21,7 +21,7 @@ index 4b8ce42..8491564 100644
  - Shared `Dropdown` open behavior: when the menu opens, it clears the input/search text so callers can show the current selection via `placeholder` while still rendering the full option list. Generic dropdown tests should not expect the selected label to remain in the input after reopening unless the parent explicitly controls that display.
  - `useLoadOlderEvents` needs an immediate `isLoading` ref guard and a current-store `historyPagination.hasMore` check in addition to React state because `ChatInterface` can trigger pagination from `onScroll`, `onWheel`, and the no-overflow effect in the same tick; closure-based state alone allows duplicate page requests.
  - `ChatInterface` continuity tests should assert that conversation messages render without the full `chat-messages-skeleton`, not that `data-testid=&quot;loading-spinner&quot;` is absent: the lazy older-events indicator reuses the shared `LoadingSpinner` component and legitimately renders that inner test id while history backfill is running.</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/__tests__/api/agent-server-config.test.ts#L1">__tests__/api/agent-server-config.test.ts:1</a><details><summary>Source changes · +41 −0</summary><pre>diff --git a/__tests__/api/agent-server-config.test.ts b/__tests__/api/agent-server-config.test.ts
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/__tests__/api/agent-server-config.test.ts#L1">__tests__/api/agent-server-config.test.ts:1</a><details><summary>Source changes · +41 −0</summary><pre>diff --git a/__tests__/api/agent-server-config.test.ts b/__tests__/api/agent-server-config.test.ts
 index 4c3cffc..24ef7a0 100644
 --- a/__tests__/api/agent-server-config.test.ts
 +++ b/__tests__/api/agent-server-config.test.ts
@@ -70,7 +70,7 @@ index 4c3cffc..24ef7a0 100644
 +    expect(getAgentServerSessionApiKey()).toBe(&quot;baked-key&quot;);
 +  });
 +});</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/__tests__/api/backend-registry/managed-registry.test.ts#L1">__tests__/api/backend-registry/managed-registry.test.ts:1</a><details><summary>Source changes · +216 −0</summary><pre>diff --git a/__tests__/api/backend-registry/managed-registry.test.ts b/__tests__/api/backend-registry/managed-registry.test.ts
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/__tests__/api/backend-registry/managed-registry.test.ts#L1">__tests__/api/backend-registry/managed-registry.test.ts:1</a><details><summary>Source changes · +216 −0</summary><pre>diff --git a/__tests__/api/backend-registry/managed-registry.test.ts b/__tests__/api/backend-registry/managed-registry.test.ts
 new file mode 100644
 index 0000000..08b23a3
 --- /dev/null
@@ -292,12 +292,12 @@ index 0000000..08b23a3
 +    expect(getActiveBackend().backend).toEqual(storedLocalBackend);
 +  });
 +});</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/__tests__/api/gateway/managed-purge.test.ts#L1">__tests__/api/gateway/managed-purge.test.ts:1</a><details><summary>Source changes · +173 −0</summary><pre>diff --git a/__tests__/api/gateway/managed-purge.test.ts b/__tests__/api/gateway/managed-purge.test.ts
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/__tests__/api/gateway/managed-purge.test.ts#L1">__tests__/api/gateway/managed-purge.test.ts:1</a><details><summary>Source changes · +208 −0</summary><pre>diff --git a/__tests__/api/gateway/managed-purge.test.ts b/__tests__/api/gateway/managed-purge.test.ts
 new file mode 100644
-index 0000000..466cdc1
+index 0000000..d251fdb
 --- /dev/null
 +++ b/__tests__/api/gateway/managed-purge.test.ts
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,208 @@
 +import { QueryClient, QueryObserver } from &quot;@tanstack/react-query&quot;;
 +import { afterEach, beforeEach, describe, expect, it, vi } from &quot;vitest&quot;;
 +import {
@@ -311,6 +311,15 @@ index 0000000..466cdc1
 +} from &quot;#/api/gateway/managed-purge&quot;;
 +import { purgeManagedBrowserStorage } from &quot;#/api/gateway/managed-storage&quot;;
 +import { GATEWAY_QUERY_KEYS } from &quot;#/hooks/query/query-keys&quot;;
++import { useHomeStore } from &quot;#/stores/home-store&quot;;
++import { usePinnedConversationsStore } from &quot;#/stores/pinned-conversations-store&quot;;
++import { useArchivedConversationsStore } from &quot;#/stores/archived-conversations-store&quot;;
++import { useConversationPanelPreferencesStore } from &quot;#/stores/conversation-panel-preferences-store&quot;;
++import {
++  markConversationDraftEdited,
++  setConversationState,
++  setPendingTaskDraft,
++} from &quot;#/utils/conversation-local-storage&quot;;
 +
 +const SCOPE = {
 +  issuer: &quot;https://sso.example/realms/canvas&quot;,
@@ -318,8 +327,14 @@ index 0000000..466cdc1
 +  tenantId: &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;,
 +};
 +
++function storeKey(store: { persist: { getOptions(): { name?: string } } }) {
++  const { name } = store.persist.getOptions();
++  if (!name) throw new Error(&quot;Missing persistence key&quot;);
++  return name;
++}
++
 +function fillStorage() {
-+  window.localStorage.setItem(&quot;openhands-pinned-conversations&quot;, &quot;[1]&quot;);
++  window.localStorage.setItem(storeKey(usePinnedConversationsStore), &quot;[1]&quot;);
 +  window.localStorage.setItem(&quot;oh:home-prompt-draft&quot;, &quot;secret draft&quot;);
 +  window.sessionStorage.setItem(&quot;openhands-active-backend&quot;, &quot;{}&quot;);
 +  window.localStorage.setItem(&quot;i18nextLng&quot;, &quot;fr&quot;);
@@ -349,6 +364,26 @@ index 0000000..466cdc1
 +    expect(window.localStorage.length).toBe(1);
 +    expect(window.localStorage.getItem(&quot;i18nextLng&quot;)).toBe(&quot;fr&quot;);
 +    expect(window.sessionStorage.length).toBe(0);
++  });
++
++  it(&quot;clears the persisted Canvas stores and conversation drafts on logout&quot;, () =&gt; {
++    const stores = [
++      useHomeStore,
++      usePinnedConversationsStore,
++      useArchivedConversationsStore,
++      useConversationPanelPreferencesStore,
++    ];
++    for (const store of stores) {
++      localStorage.setItem(storeKey(store), &quot;private&quot;);
++    }
++    setPendingTaskDraft(&quot;pending&quot;, &quot;private&quot;);
++    markConversationDraftEdited(&quot;conversation&quot;);
++    setConversationState(&quot;conversation&quot;, { draftMessage: &quot;private&quot; });
++    expect(localStorage.length).toBe(stores.length + 3);
++
++    purgeManagedBrowserData(new QueryClient());
++
++    expect(Object.keys(localStorage)).toEqual([]);
 +  });
 +
 +  it(&quot;preserves unrelated storage on a shared origin&quot;, () =&gt; {
@@ -471,7 +506,7 @@ index 0000000..466cdc1
 +    ]);
 +  });
 +});</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/__tests__/components/features/gateway/gateway-app.test.tsx#L1">__tests__/components/features/gateway/gateway-app.test.tsx:1</a><details><summary>Source changes · +252 −1</summary><pre>diff --git a/__tests__/components/features/gateway/gateway-app.test.tsx b/__tests__/components/features/gateway/gateway-app.test.tsx
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/__tests__/components/features/gateway/gateway-app.test.tsx#L1">__tests__/components/features/gateway/gateway-app.test.tsx:1</a><details><summary>Source changes · +252 −1</summary><pre>diff --git a/__tests__/components/features/gateway/gateway-app.test.tsx b/__tests__/components/features/gateway/gateway-app.test.tsx
 index b6ab616..ea5fa87 100644
 --- a/__tests__/components/features/gateway/gateway-app.test.tsx
 +++ b/__tests__/components/features/gateway/gateway-app.test.tsx
@@ -743,11 +778,11 @@ index b6ab616..ea5fa87 100644
 +    });
 +  });
  });</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/docs/GATEWAY_MANAGED_MODE.md#L1">docs/GATEWAY_MANAGED_MODE.md:1</a><details><summary>Source changes · +33 −0</summary><pre>diff --git a/docs/GATEWAY_MANAGED_MODE.md b/docs/GATEWAY_MANAGED_MODE.md
-index 8cb0066..802459e 100644
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/docs/GATEWAY_MANAGED_MODE.md#L1">docs/GATEWAY_MANAGED_MODE.md:1</a><details><summary>Source changes · +38 −0</summary><pre>diff --git a/docs/GATEWAY_MANAGED_MODE.md b/docs/GATEWAY_MANAGED_MODE.md
+index 8cb0066..3d6693b 100644
 --- a/docs/GATEWAY_MANAGED_MODE.md
 +++ b/docs/GATEWAY_MANAGED_MODE.md
-@@ -38,6 +38,39 @@ it refreshes access. It checks the session before and after the space list.
+@@ -38,6 +38,44 @@ it refreshes access. It checks the session before and after the space list.
  If the identity or CSRF token changes, Canvas discards the result and offers
  a retry. The gateway authorizes each operation independently.
 
@@ -770,12 +805,17 @@ index 8cb0066..802459e 100644
 +  backend id is therefore keyed by account and space. While access is being
 +  checked, unavailable or refused, or the space is not listed, there is no
 +  backend at all.
-+- **Leaving a space** drops the cached data nothing observes any more. The
-+  space now shown keeps its own.
++- **Leaving a space** removes queries without observers at the time of the
++  switch, except the access check. Still-observed queries follow the normal
++  garbage collection schedule once detached. Backend keys isolate their data.
++  The current managed workspace does not mount Canvas conversation caches.
 +- **Signing out** (after the gateway accepts it) clears the registry, every
 +  cached query and Canvas keys in `localStorage` and `sessionStorage`
-+  (`openhands-*`, `oh:*`, `conversation-state-*` and `archived-conversations`).
-+  Language and unrelated applications’ keys survive. A refused sign out clears nothing.
++  (`openhands-*`, `oh:*`, `conversation-state-*`, `pending-task-draft-*`,
++  `conversation-draft-revision-*`, `archived-conversations`, `pinned-conversations`,
++  `home-store` and `conversation-panel-preferences`).
++  Language and unrelated applications’ keys survive. This storage cleanup
++  leaves cookies and third-party analytics keys alone. A refused sign out clears nothing.
 +- **A lost session** (401, expiry) clears the same data, keeping only the
 +  access check the sign in screen still observes.
 +- **A different account** than the one the page showed (the session cookie
@@ -787,17 +827,20 @@ index 8cb0066..802459e 100644
  ## Gateway contract used
 
  All calls are same origin, with the session cookie, at the origin root (they are</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/gateway/cmd/gateway/canvas-browser.mjs#L1">gateway/cmd/gateway/canvas-browser.mjs:1</a><details><summary>Source changes · +24 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas-browser.mjs b/gateway/cmd/gateway/canvas-browser.mjs
-index e0949de..20d0467 100644
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/gateway/cmd/gateway/canvas-browser.mjs#L1">gateway/cmd/gateway/canvas-browser.mjs:1</a><details><summary>Source changes · +30 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas-browser.mjs b/gateway/cmd/gateway/canvas-browser.mjs
+index e0949de..d888174 100644
 --- a/gateway/cmd/gateway/canvas-browser.mjs
 +++ b/gateway/cmd/gateway/canvas-browser.mjs
-@@ -108,9 +108,33 @@ try {
+@@ -108,9 +108,39 @@ try {
    await expect(page).toHaveURL(personal);
    await expect(page.locator(&quot;body&quot;)).not.toContainText(&quot;Temporary group&quot;);
    await hold();
 +  await nameGroup(&quot;Create a group&quot;, &quot;First account only&quot;);
 +  await page.evaluate(() =&gt; {
 +    localStorage.setItem(&quot;openhands-active-backend&quot;, &quot;private&quot;);
++    localStorage.setItem(&quot;pinned-conversations&quot;, &quot;private&quot;);
++    localStorage.setItem(&quot;home-store&quot;, &quot;private&quot;);
++    localStorage.setItem(&quot;pending-task-draft-private&quot;, &quot;private&quot;);
 +    sessionStorage.setItem(&quot;oh:home-prompt-draft&quot;, &quot;private&quot;);
 +  });
    await action(&quot;Sign out&quot;).click();
@@ -806,9 +849,12 @@ index e0949de..20d0467 100644
 +  assert.deepEqual(
 +    await page.evaluate(() =&gt; [
 +      localStorage.getItem(&quot;openhands-active-backend&quot;),
++      localStorage.getItem(&quot;pinned-conversations&quot;),
++      localStorage.getItem(&quot;home-store&quot;),
++      localStorage.getItem(&quot;pending-task-draft-private&quot;),
 +      sessionStorage.getItem(&quot;oh:home-prompt-draft&quot;),
 +    ]),
-+    [null, null],
++    [null, null, null, null, null],
 +  );
 +  const change = await context.request.post(origin + &quot;/test-next-account&quot;);
 +  assert.equal(change.status(), 204);
@@ -825,7 +871,7 @@ index e0949de..20d0467 100644
    assert.deepEqual([...unexpected], []);
  } finally {
    await context.close();</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/gateway/cmd/gateway/canvas_test.go#L14">gateway/cmd/gateway/canvas_test.go:14</a><details><summary>Source changes · +7 −1</summary><pre>diff --git a/gateway/cmd/gateway/canvas_test.go b/gateway/cmd/gateway/canvas_test.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/gateway/cmd/gateway/canvas_test.go#L14">gateway/cmd/gateway/canvas_test.go:14</a><details><summary>Source changes · +7 −1</summary><pre>diff --git a/gateway/cmd/gateway/canvas_test.go b/gateway/cmd/gateway/canvas_test.go
 index 1a2e799..8843c1d 100644
 --- a/gateway/cmd/gateway/canvas_test.go
 +++ b/gateway/cmd/gateway/canvas_test.go
@@ -852,7 +898,7 @@ index 1a2e799..8843c1d 100644
  &#9;g := startGateway(t, gatewayOptions{db: db, provider: p, canvas: canvas, configure: func(env map[string]string) {
  &#9;&#9;env[&quot;GATEWAY_GROUP_CREATORS&quot;] = `[[&quot;` + p.issuer() + `&quot;,&quot;user-1&quot;]]`
  &#9;}})</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/agent-server-config.ts#L3">src/api/agent-server-config.ts:3</a><details><summary>Source changes · +15 −0</summary><pre>diff --git a/src/api/agent-server-config.ts b/src/api/agent-server-config.ts
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/agent-server-config.ts#L3">src/api/agent-server-config.ts:3</a><details><summary>Source changes · +15 −0</summary><pre>diff --git a/src/api/agent-server-config.ts b/src/api/agent-server-config.ts
 index 7e5175a..590eac4 100644
 --- a/src/api/agent-server-config.ts
 +++ b/src/api/agent-server-config.ts
@@ -917,7 +963,7 @@ index 7e5175a..590eac4 100644
    return (
      import.meta.env.VITE_AUTH_REQUIRED === &quot;true&quot; ||
      (typeof window !== &quot;undefined&quot; &amp;&amp;</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/active-store.ts#L30">src/api/backend-registry/active-store.ts:30</a><details><summary>Source changes · +47 −0</summary><pre>diff --git a/src/api/backend-registry/active-store.ts b/src/api/backend-registry/active-store.ts
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/backend-registry/active-store.ts#L30">src/api/backend-registry/active-store.ts:30</a><details><summary>Source changes · +47 −0</summary><pre>diff --git a/src/api/backend-registry/active-store.ts b/src/api/backend-registry/active-store.ts
 index 3957b8b..93a5c03 100644
 --- a/src/api/backend-registry/active-store.ts
 +++ b/src/api/backend-registry/active-store.ts
@@ -1014,7 +1060,7 @@ index 3957b8b..93a5c03 100644
    const backends = readStoredBackends();
    snapshot = computeSnapshot(backends, readInitialSelection(backends));
    listeners.clear();</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/health-storage.ts#L4">src/api/backend-registry/health-storage.ts:4</a><details><summary>Source changes · +3 −2</summary><pre>diff --git a/src/api/backend-registry/health-storage.ts b/src/api/backend-registry/health-storage.ts
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/backend-registry/health-storage.ts#L4">src/api/backend-registry/health-storage.ts:4</a><details><summary>Source changes · +3 −2</summary><pre>diff --git a/src/api/backend-registry/health-storage.ts b/src/api/backend-registry/health-storage.ts
 index f7ee5b9..a7f5f50 100644
 --- a/src/api/backend-registry/health-storage.ts
 +++ b/src/api/backend-registry/health-storage.ts
@@ -1042,7 +1088,7 @@ index f7ee5b9..a7f5f50 100644
    try {
      if (Object.keys(map).length === 0) {
        window.localStorage.removeItem(BACKEND_HEALTH_STORAGE_KEY);</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/last-conversation-store.ts#L12">src/api/backend-registry/last-conversation-store.ts:12</a><details><summary>Source changes · +4 −2</summary><pre>diff --git a/src/api/backend-registry/last-conversation-store.ts b/src/api/backend-registry/last-conversation-store.ts
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/backend-registry/last-conversation-store.ts#L12">src/api/backend-registry/last-conversation-store.ts:12</a><details><summary>Source changes · +4 −2</summary><pre>diff --git a/src/api/backend-registry/last-conversation-store.ts b/src/api/backend-registry/last-conversation-store.ts
 index 9598446..6ad5619 100644
 --- a/src/api/backend-registry/last-conversation-store.ts
 +++ b/src/api/backend-registry/last-conversation-store.ts
@@ -1073,7 +1119,7 @@ index 9598446..6ad5619 100644
    try {
      window.localStorage.setItem(
        LAST_CONVERSATION_STORAGE_KEY,</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/managed-backend.ts#L6">src/api/backend-registry/managed-backend.ts:6</a><details><summary>Source changes · +46 −0</summary><pre>diff --git a/src/api/backend-registry/managed-backend.ts b/src/api/backend-registry/managed-backend.ts
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/backend-registry/managed-backend.ts#L6">src/api/backend-registry/managed-backend.ts:6</a><details><summary>Source changes · +46 −0</summary><pre>diff --git a/src/api/backend-registry/managed-backend.ts b/src/api/backend-registry/managed-backend.ts
 new file mode 100644
 index 0000000..da36109
 --- /dev/null
@@ -1125,7 +1171,7 @@ index 0000000..da36109
 +    managedScope: { ...scope, tenantId: scope.tenantId.toLowerCase() },
 +  };
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/storage.ts#L14">src/api/backend-registry/storage.ts:14</a><details><summary>Source changes · +8 −4</summary><pre>diff --git a/src/api/backend-registry/storage.ts b/src/api/backend-registry/storage.ts
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/backend-registry/storage.ts#L14">src/api/backend-registry/storage.ts:14</a><details><summary>Source changes · +8 −4</summary><pre>diff --git a/src/api/backend-registry/storage.ts b/src/api/backend-registry/storage.ts
 index daec346..e38ce83 100644
 --- a/src/api/backend-registry/storage.ts
 +++ b/src/api/backend-registry/storage.ts
@@ -1176,7 +1222,7 @@ index daec346..e38ce83 100644
 
    if (!selection) {
      removeStorageItem(window.sessionStorage, ACTIVE_BACKEND_STORAGE_KEY);</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/types.ts#L1">src/api/backend-registry/types.ts:1</a><details><summary>Source changes · +17 −0</summary><pre>diff --git a/src/api/backend-registry/types.ts b/src/api/backend-registry/types.ts
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/backend-registry/types.ts#L1">src/api/backend-registry/types.ts:1</a><details><summary>Source changes · +17 −0</summary><pre>diff --git a/src/api/backend-registry/types.ts b/src/api/backend-registry/types.ts
 index 07008ea..dc86dce 100644
 --- a/src/api/backend-registry/types.ts
 +++ b/src/api/backend-registry/types.ts
@@ -1211,7 +1257,7 @@ index 07008ea..dc86dce 100644
  }
 
  export interface BackendSelection {</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/url-selection.ts#L19">src/api/backend-registry/url-selection.ts:19</a><details><summary>Source changes · +6 −3</summary><pre>diff --git a/src/api/backend-registry/url-selection.ts b/src/api/backend-registry/url-selection.ts
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/backend-registry/url-selection.ts#L19">src/api/backend-registry/url-selection.ts:19</a><details><summary>Source changes · +6 −3</summary><pre>diff --git a/src/api/backend-registry/url-selection.ts b/src/api/backend-registry/url-selection.ts
 index 0461dca..1c4ff09 100644
 --- a/src/api/backend-registry/url-selection.ts
 +++ b/src/api/backend-registry/url-selection.ts
@@ -1250,7 +1296,7 @@ index 0461dca..1c4ff09 100644
    let params: URLSearchParams;
    try {
      params = new URLSearchParams(search);</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/gateway/gateway-navigation.ts#L5">src/api/gateway/gateway-navigation.ts:5</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/src/api/gateway/gateway-navigation.ts b/src/api/gateway/gateway-navigation.ts
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/gateway/gateway-navigation.ts#L5">src/api/gateway/gateway-navigation.ts:5</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/src/api/gateway/gateway-navigation.ts b/src/api/gateway/gateway-navigation.ts
 index 38ec673..9caeded 100644
 --- a/src/api/gateway/gateway-navigation.ts
 +++ b/src/api/gateway/gateway-navigation.ts
@@ -1263,7 +1309,7 @@ index 38ec673..9caeded 100644
 +export function reloadBrowser(): void {
 +  window.location.reload();
 +}</pre></details></section>
-<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/gateway/managed-boot-purge.ts#L1">src/api/gateway/managed-boot-purge.ts:1</a><details><summary>Source changes · +4 −0</summary><pre>diff --git a/src/api/gateway/managed-boot-purge.ts b/src/api/gateway/managed-boot-purge.ts
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/gateway/managed-boot-purge.ts#L1">src/api/gateway/managed-boot-purge.ts:1</a><details><summary>Source changes · +4 −0</summary><pre>diff --git a/src/api/gateway/managed-boot-purge.ts b/src/api/gateway/managed-boot-purge.ts
 new file mode 100644
 index 0000000..b7ca662
 --- /dev/null
@@ -1273,7 +1319,7 @@ index 0000000..b7ca662
 +
 +// Clear Canvas data before modules read storage during initialization.
 +purgeManagedBrowserStorage();</pre></details></section>
-<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/gateway/managed-purge.ts#L19">src/api/gateway/managed-purge.ts:19</a><details><summary>Source changes · +50 −0</summary><pre>diff --git a/src/api/gateway/managed-purge.ts b/src/api/gateway/managed-purge.ts
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/gateway/managed-purge.ts#L19">src/api/gateway/managed-purge.ts:19</a><details><summary>Source changes · +50 −0</summary><pre>diff --git a/src/api/gateway/managed-purge.ts b/src/api/gateway/managed-purge.ts
 new file mode 100644
 index 0000000..46bb017
 --- /dev/null
@@ -1329,16 +1375,30 @@ index 0000000..46bb017
 +    (part, index) =&gt; queryKey[index] === part,
 +  );
 +}</pre></details></section>
-<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/gateway/managed-storage.ts#L32">src/api/gateway/managed-storage.ts:32</a><details><summary>Source changes · +35 −0</summary><pre>diff --git a/src/api/gateway/managed-storage.ts b/src/api/gateway/managed-storage.ts
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/api/gateway/managed-storage.ts#L46">src/api/gateway/managed-storage.ts:46</a><details><summary>Source changes · +49 −0</summary><pre>diff --git a/src/api/gateway/managed-storage.ts b/src/api/gateway/managed-storage.ts
 new file mode 100644
-index 0000000..56ed027
+index 0000000..448ca68
 --- /dev/null
 +++ b/src/api/gateway/managed-storage.ts
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,49 @@
 +import { isGatewayEnabled } from &quot;./gateway-config&quot;;
 +
 +// Other applications can share this origin. Only remove Canvas data.
-+const CANVAS_PREFIXES = [&quot;openhands-&quot;, &quot;oh:&quot;, &quot;conversation-state-&quot;];
++// Do not import persisted stores here. They hydrate on import, before cleanup.
++// The purge tests check these names against the stores and real draft writers.
++const CANVAS_KEYS = new Set([
++  &quot;archived-conversations&quot;,
++  &quot;pinned-conversations&quot;,
++  &quot;home-store&quot;,
++  &quot;conversation-panel-preferences&quot;,
++]);
++const CANVAS_PREFIXES = [
++  &quot;openhands-&quot;,
++  &quot;oh:&quot;,
++  &quot;conversation-state-&quot;,
++  &quot;pending-task-draft-&quot;,
++  &quot;conversation-draft-revision-&quot;,
++];
 +
 +function clearStorage(name: &quot;localStorage&quot; | &quot;sessionStorage&quot;): number {
 +  let removed = 0;
@@ -1352,7 +1412,7 @@ index 0000000..56ed027
 +    }
 +    for (const key of keys) {
 +      if (
-+        key === &quot;archived-conversations&quot; ||
++        CANVAS_KEYS.has(key) ||
 +        CANVAS_PREFIXES.some((prefix) =&gt; key.startsWith(prefix))
 +      ) {
 +        storage.removeItem(key);
@@ -1370,7 +1430,7 @@ index 0000000..56ed027
 +  if (typeof window === &quot;undefined&quot; || !isGatewayEnabled()) return 0;
 +  return clearStorage(&quot;localStorage&quot;) + clearStorage(&quot;sessionStorage&quot;);
 +}</pre></details></section>
-<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/components/features/gateway/gateway-app.tsx#L11">src/components/features/gateway/gateway-app.tsx:11</a><details><summary>Source changes · +10 −2</summary><pre>diff --git a/src/components/features/gateway/gateway-app.tsx b/src/components/features/gateway/gateway-app.tsx
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/components/features/gateway/gateway-app.tsx#L11">src/components/features/gateway/gateway-app.tsx:11</a><details><summary>Source changes · +10 −2</summary><pre>diff --git a/src/components/features/gateway/gateway-app.tsx b/src/components/features/gateway/gateway-app.tsx
 index d9cf2b7..7edf361 100644
 --- a/src/components/features/gateway/gateway-app.tsx
 +++ b/src/components/features/gateway/gateway-app.tsx
@@ -1399,7 +1459,7 @@ index d9cf2b7..7edf361 100644
    if (signedOut) {
      return &lt;GatewayLoginScreen reason=&quot;signed-out&quot; onSignIn={signIn} /&gt;;
    }</pre></details></section>
-<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/components/features/gateway/gateway-spaces.tsx#L33">src/components/features/gateway/gateway-spaces.tsx:33</a><details><summary>Source changes · +8 −1</summary><pre>diff --git a/src/components/features/gateway/gateway-spaces.tsx b/src/components/features/gateway/gateway-spaces.tsx
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/components/features/gateway/gateway-spaces.tsx#L33">src/components/features/gateway/gateway-spaces.tsx:33</a><details><summary>Source changes · +8 −1</summary><pre>diff --git a/src/components/features/gateway/gateway-spaces.tsx b/src/components/features/gateway/gateway-spaces.tsx
 index 9f39444..bacfa7e 100644
 --- a/src/components/features/gateway/gateway-spaces.tsx
 +++ b/src/components/features/gateway/gateway-spaces.tsx
@@ -1433,7 +1493,7 @@ index 9f39444..bacfa7e 100644
    const selected =
      location.kind === &quot;space&quot;
        ? (tenants.find((tenant) =&gt; tenant.id === location.tenantId) ?? null)</pre></details></section>
-<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/entry.client.tsx#L1">src/entry.client.tsx:1</a><details><summary>Source changes · +2 −0</summary><pre>diff --git a/src/entry.client.tsx b/src/entry.client.tsx
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/entry.client.tsx#L1">src/entry.client.tsx:1</a><details><summary>Source changes · +2 −0</summary><pre>diff --git a/src/entry.client.tsx b/src/entry.client.tsx
 index de4ace9..137b094 100644
 --- a/src/entry.client.tsx
 +++ b/src/entry.client.tsx
@@ -1446,9 +1506,9 @@ index de4ace9..137b094 100644
  import { HydratedRouter } from &quot;react-router/dom&quot;;
  import { startTransition, StrictMode } from &quot;react&quot;;
  import { hydrateRoot } from &quot;react-dom/client&quot;;</pre></details></section>
-<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/hooks/use-managed-scope-sync.ts#L24">src/hooks/use-managed-scope-sync.ts:24</a><details><summary>Source changes · +79 −0</summary><pre>diff --git a/src/hooks/use-managed-scope-sync.ts b/src/hooks/use-managed-scope-sync.ts
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4b555b61661fd0aa91a7e1889b79da4010ae5cf9/src/hooks/use-managed-scope-sync.ts#L24">src/hooks/use-managed-scope-sync.ts:24</a><details><summary>Source changes · +79 −0</summary><pre>diff --git a/src/hooks/use-managed-scope-sync.ts b/src/hooks/use-managed-scope-sync.ts
 new file mode 100644
-index 0000000..f64eb63
+index 0000000..8971af2
 --- /dev/null
 +++ b/src/hooks/use-managed-scope-sync.ts
 @@ -0,0 +1,79 @@
@@ -1469,8 +1529,8 @@ index 0000000..f64eb63
 + * for the signed in account and the space the URL opens, and none while the
 + * access is being checked, unavailable or refused.
 + *
-+ * - Leaving a space drops the data nothing observes any more, so a space never
-+ *   sees what another one cached.
++ * - Leaving a space drops queries already without observers. Queries still
++ *   observed remain isolated by their keys until normal garbage collection.
 + * - A session that is gone drops everything the account cached.
 + * - A different account than the one this page showed (changed in another tab)
 + *   drops everything and reloads, so nothing held in memory survives.
@@ -1514,7 +1574,7 @@ index 0000000..f64eb63
 +    shownAccount.current = account;
 +
 +    if (tenantId === null) {
-+      // The space is gone (left, archived, refused): drop what it cached.
++      // The space is gone (left, archived, refused): drop inactive queries.
 +      if (shownTenant.current !== null)
 +        purgeInactiveManagedQueries(queryClient);
 +      shownTenant.current = null;
