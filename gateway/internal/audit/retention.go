@@ -41,6 +41,10 @@ func ParseRetentionDays(s string) (Retention, error) {
 	if err != nil {
 		return Retention{}, fmt.Errorf("%w: not a whole number of days", ErrInvalidRetention)
 	}
+	// Check days before conversion to nanoseconds can overflow.
+	if n < int64(MinRetention/(24*time.Hour)) || n > int64(MaxRetention/(24*time.Hour)) {
+		return Retention{}, ErrInvalidRetention
+	}
 	return NewRetention(time.Duration(n) * 24 * time.Hour)
 }
 

@@ -108,6 +108,10 @@ func (r *Reader) List(ctx context.Context, actor access.UserID, q Query) (Page, 
 			r.report(ErrIsolation)
 			return Page{}, ErrIsolation
 		}
+		if ev.Time.Before(q.Since) || (!q.Until.IsZero() && !ev.Time.Before(q.Until)) {
+			r.report(errors.New("audit: event outside requested time range"))
+			return Page{}, ErrUnavailable
+		}
 	}
 	return page, nil
 }

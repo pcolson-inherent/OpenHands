@@ -33,6 +33,7 @@ func TestRetentionDefaultsAndBounds(t *testing.T) {
 		{"1.5", 0, true},
 		{"99999999999999999999", 0, true},
 		{"3651", 0, true},
+		{"213600", 0, true}, // wraps to about 96 days if multiplied first
 	}
 	for _, c := range cases {
 		r, err := audit.ParseRetentionDays(c.in)

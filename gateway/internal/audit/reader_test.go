@@ -349,3 +349,21 @@ func TestReaderTracesWithTheRequestCorrelation(t *testing.T) {
 		t.Fatalf("trace lost the request correlation: %+v", evs)
 	}
 }
+
+func TestReaderRejectsExpiredEventsEvenIfStorageIgnoresTheCutoff(t *testing.T) {
+	f := newFx(t)
+	f.members.set(f.tA, f.alice, access.RoleAdmin)
+	old := f.record(f.entry(f.tA))
+	f.clock.Advance(audit.DefaultRetention + time.Hour)
+	r, err := audit.NewReader(audit.ReaderOptions{
+		Store: leakyStore{[]audit.Event{old}}, Authorizer: audit.NewMembershipAuthorizer(f.members), Logger: f.logger, Clock: f.clock.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := r.List(context.Background(), f.alice, audit.Query{Tenant: f.tA})
+	is(t, err, audit.ErrUnavailable)
+	if len(page.Events) != 0 {
+		t.Fatal("expired event returned")
+	}
+}
