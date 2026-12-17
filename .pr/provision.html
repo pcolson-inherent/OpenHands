@@ -1,0 +1,2483 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Personal spaces</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Personal spaces</b><a href="#f0">gateway/README.md · +15 −4</a><a href="#f1">gateway/go.mod · +9 −0</a><a href="#f2">gateway/go.sum · +26 −0</a><a href="#f3">provision/confidentiality_test.go · +70 −0</a><a href="#f4">provision/doc.go · +58 −0</a><a href="#f5">provision/identity.go · +100 −0</a><a href="#f6">pgstore/postgres_test.go · +176 −0</a><a href="#f7">pgstore/store.go · +221 −0</a><a href="#f8">pgstore/store_test.go · +436 −0</a><a href="#f9">provision/policy.go · +34 −0</a><a href="#f10">provision/provisioner.go · +165 −0</a><a href="#f11">provision/provisioner_test.go · +394 −0</a><a href="#f12">provisiontest/contract.go · +171 −0</a><a href="#f13">provisiontest/memory.go · +150 −0</a><a href="#f14">provisiontest/memory_test.go · +12 −0</a><a href="#f15">provision/session.go · +62 −0</a><a href="#f16">provision/session_test.go · +164 −0</a><a href="#f17">provision/store.go · +79 −0</a></nav><main><small>OPENHANDS / GATEWAY · ISSUE 7</small>
+<h1>Two logins, one private space</h1>
+<p>When two verified logins race, the issuer and subject pair decides the account. Email changes and matching addresses on another provider cannot redirect the user to someone else's tenant.</p>
+<svg viewBox="0 0 720 200" role="img" aria-label="Two verified logins converge on the same account. The policy determines whether to create a private tenant.">
+<path d="M155 45H190V98H225 M155 150H190V98 M450 98H480V45H510 M480 98V150H510" stroke="#356480" fill="none" stroke-width="2"/>
+<g fill="#e1ecfa"><rect y="20" width="155" height="50" rx="8"/><rect y="125" width="155" height="50" rx="8"/></g>
+<rect x="225" y="65" width="225" height="66" rx="9" fill="#efe4fc"/>
+<rect x="510" y="12" width="210" height="66" rx="8" fill="#cff1dc"/><rect x="510" y="117" width="210" height="66" rx="8" fill="#ffe1ce"/>
+<text x="78" y="50">Browser A</text><text x="78" y="155">Browser B</text>
+<text x="337" y="93">Unique issuer + subject</text><text x="337" y="115">One account UUID</text>
+<text x="615" y="40">personal / both</text><text x="615" y="61">Ensure one private space</text><text x="615" y="145">groups</text><text x="615" y="166">Skip private creation</text></svg>
+<h2>At the transaction boundary</h2>
+<p>The losing insert deletes its unreferenced user row and reads the winner's account. A partial unique index selects the private tenant creator, who adds the owner membership in the same transaction. Failure rolls back both steps. Only serialization failures and deadlocks qualify for bounded retries.</p>
+<aside>The session creator runs after commit. If session creation fails, the next login reuses the account. Policy changes preserve stored spaces. Check current membership on every tenant request.</aside>
+<h2>Reproduce with Docker</h2><p>From gateway run <code>PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...</code>. The PostgreSQL contract, concurrent logins, email changes, rollback and exclusion of other members passed against migration 0001. Browser login remains disabled in the executable.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +15 −4</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index be63693..018c6c1 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -3,10 +3,21 @@
+ Go module that fronts Agent Canvas in the multi-user (managed) deployment.
+ It is separate from the local mode, which is untouched.
+
+-Scope of this lot (issue #3): versioned HTTP contract, probes, explicit tenant
+-selection and fail-closed behaviour. Out of scope and not implemented yet:
+-mounting the OIDC handlers and creating web sessions, tenant membership storage and migrations
+-(`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
++The gateway provides probes, a versioned HTTP contract and explicit tenant
++selection. Migration 0001 supplies account and membership storage. The binary
++keeps login and kagent execution disabled until their adapters are wired.
++
++## Account provisioning
++
++After OIDC verification, wrap the session creator with
++`provision.NewSessionCreator`. Parse the required policy at startup.
++`personal` and `both` create one private space per issuer and subject pair.
++`groups` creates the account alone. Switching policies preserves existing
++data. Check membership separately for every tenant request.
++
++Run `PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...` from this directory
++with Docker to require the PostgreSQL contract and concurrency tests. Each
++test gets a fresh database in a disposable container.
+
+ ## Contract</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/go.mod#L1">gateway/go.mod:1</a><details><summary>Source changes · +9 −0</summary><pre>diff --git a/gateway/go.mod b/gateway/go.mod
+index a7985e5..8c4682f 100644
+--- a/gateway/go.mod
++++ b/gateway/go.mod
+@@ -5,5 +5,14 @@ go 1.26.0
+ require (
+ &#9;github.com/coreos/go-oidc/v3 v3.22.0
+ &#9;github.com/go-jose/go-jose/v4 v4.1.9
++&#9;github.com/jackc/pgx/v5 v5.13.0
+ &#9;golang.org/x/oauth2 v0.38.0
+ )
++
++require (
++&#9;github.com/jackc/pgpassfile v1.0.0 // indirect
++&#9;github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
++&#9;github.com/jackc/puddle/v2 v2.2.3 // indirect
++&#9;golang.org/x/sync v0.22.0 // indirect
++&#9;golang.org/x/text v0.41.0 // indirect
++)</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/go.sum#L1">gateway/go.sum:1</a><details><summary>Source changes · +26 −0</summary><pre>diff --git a/gateway/go.sum b/gateway/go.sum
+index 762924c..8335679 100644
+--- a/gateway/go.sum
++++ b/gateway/go.sum
+@@ -1,6 +1,32 @@
+ github.com/coreos/go-oidc/v3 v3.22.0 h1:y8M77qLxyngarwgF2GyM8BNksxlcvofh5o/47cZNA+s=
+ github.com/coreos/go-oidc/v3 v3.22.0/go.mod h1:hXahH/nlbP1Mi2E5FvVsIQVa6ZM2UlLSDizduhbtoDw=
++github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
++github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
++github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+ github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
+ github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
++github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
++github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
++github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=
++github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761/go.mod h1:5TJZWKEWniPve33vlWYSoGYefn3gLQRzjfDlhSJ9ZKM=
++github.com/jackc/pgx/v5 v5.13.0 h1:Hl08k64maU0nrRyVUEbwCnK6/gT0EhMrtAqBHz9/gA4=
++github.com/jackc/pgx/v5 v5.13.0/go.mod h1:u2Fi6no03HCSBYE+ZVdLxbwdu3xyi2vU+K/YNJioSds=
++github.com/jackc/puddle/v2 v2.2.3 h1:f8HoREISb3l5eO9coPgK7U3hKLhWGokOFVcThl5jrao=
++github.com/jackc/puddle/v2 v2.2.3/go.mod h1:vriiEXHvEE654aYKXXjOvZM39qJ0q+azkZFrfEOc3H4=
++github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
++github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
++github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
++github.com/stretchr/testify v1.3.0/go.mod h1:M5WIy9Dh21IEIfnGCwXGc5bZfKNJtfHm1UVUgZn+9EI=
++github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
++github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
++github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
+ golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=
+ golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=
++golang.org/x/sync v0.22.0 h1:SZjpbeLmrCk4xhRSZFNZW5gFUeCeFgjekvI/+gfScek=
++golang.org/x/sync v0.22.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=
++golang.org/x/text v0.41.0 h1:vz/seA0lnX87Othu2f/0L24RcgrXD9/YFTSuGjj3rH8=
++golang.org/x/text v0.41.0/go.mod h1:jvf1O8ajNzZqhSrQBPbutR/EB83Cc0CFrezNQIwbb5M=
++gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
++gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
++gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
++gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/confidentiality_test.go#L18">gateway/internal/provision/confidentiality_test.go:18</a><details><summary>Source changes · +70 −0</summary><pre>diff --git a/gateway/internal/provision/confidentiality_test.go b/gateway/internal/provision/confidentiality_test.go
+new file mode 100644
+index 0000000..955d2c3
+--- /dev/null
++++ b/gateway/internal/provision/confidentiality_test.go
+@@ -0,0 +1,70 @@
++package provision_test
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/provisiontest&quot;
++)
++
++var secrets = []string{&quot;sub-alice&quot;, &quot;alice@example.test&quot;, &quot;Alice&quot;, &quot;/team-a&quot;, &quot;/team-b&quot;, &quot;keycloak.example.test&quot;}
++
++func assertNoSecret(t *testing.T, what, text string) {
++&#9;t.Helper()
++&#9;for _, s := range secrets {
++&#9;&#9;if strings.Contains(text, s) {
++&#9;&#9;&#9;t.Errorf(&quot;%s leaks %q: %s&quot;, what, s, text)
++&#9;&#9;}
++&#9;}
++}
++
++func TestIdentityDoesNotPrintItsData(t *testing.T) {
++&#9;id := alice()
++&#9;for _, verb := range []string{&quot;%v&quot;, &quot;%+v&quot;, &quot;%#v&quot;, &quot;%s&quot;} {
++&#9;&#9;assertNoSecret(t, &quot;fmt &quot;+verb, fmt.Sprintf(verb, id))
++&#9;&#9;assertNoSecret(t, &quot;fmt &quot;+verb+&quot; in a slice&quot;, fmt.Sprintf(verb, []provision.Identity{id}))
++&#9;}
++
++&#9;var buf bytes.Buffer
++&#9;slog.New(slog.NewJSONHandler(&amp;buf, nil)).Info(&quot;login&quot;, &quot;identity&quot;, id)
++&#9;assertNoSecret(t, &quot;slog&quot;, buf.String())
++}
++
++func TestResultDoesNotPrintGroups(t *testing.T) {
++&#9;res := mustProvision(t, newProvisioner(t, provisiontest.NewMemory(), provision.PolicyBoth), alice())
++&#9;assertNoSecret(t, &quot;Result&quot;, fmt.Sprintf(&quot;%v %+v %s&quot;, res, res, res))
++}
++
++type leakyStore struct{ provision.Store }
++
++func (leakyStore) InTx(context.Context, func(provision.Tx) error) error {
++&#9;return errors.New(`pq: duplicate key (issuer, subject)=(https://keycloak.example.test/realms/canvas, sub-alice) email alice@example.test dsn=postgres://gw:hunter2@db`)
++}
++
++func TestErrorsNeverCarryIdentityDataOrStoreText(t *testing.T) {
++&#9;_, err := newProvisioner(t, leakyStore{}, provision.PolicyBoth).Provision(context.Background(), alice())
++&#9;if !errors.Is(err, provision.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;err = %v, want ErrUnavailable&quot;, err)
++&#9;}
++&#9;assertNoSecret(t, &quot;store failure error&quot;, err.Error())
++&#9;if strings.Contains(err.Error(), &quot;hunter2&quot;) || strings.Contains(err.Error(), &quot;postgres&quot;) {
++&#9;&#9;t.Errorf(&quot;store text leaked: %s&quot;, err)
++&#9;}
++&#9;if errors.Unwrap(err) == nil {
++&#9;&#9;t.Error(&quot;the cause must stay reachable for the operator through Unwrap&quot;)
++&#9;}
++
++&#9;bad := alice()
++&#9;bad.Subject = &quot;&quot;
++&#9;_, err = newProvisioner(t, provisiontest.NewMemory(), provision.PolicyBoth).Provision(context.Background(), bad)
++&#9;assertNoSecret(t, &quot;invalid identity error&quot;, err.Error())
++
++&#9;_, err = provision.ParsePolicy(&quot;sub-alice&quot;)
++&#9;assertNoSecret(t, &quot;policy error&quot;, err.Error())
++}</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/doc.go#L1">gateway/internal/provision/doc.go:1</a><details><summary>Source changes · +58 −0</summary><pre>diff --git a/gateway/internal/provision/doc.go b/gateway/internal/provision/doc.go
+new file mode 100644
+index 0000000..15f3f4d
+--- /dev/null
++++ b/gateway/internal/provision/doc.go
+@@ -0,0 +1,58 @@
++// Package provision creates the gateway account and its private personal
++// tenant when a user logs in, in one idempotent transaction.
++//
++// # Identity
++//
++// An account is designated only by the OIDC pair (issuer, subject) of the
++// verified ID token, compared byte for byte. The gateway stores no email and
++// no name: Identity has no field for them, so an email can neither find, match
++// nor merge an account, and changing it at the identity provider keeps the same
++// account and the same space. The only personal data kept is the pair itself.
++//
++// # Policies
++//
++//&#9;personal  one private personal tenant per account
++//&#9;groups    no personal tenant; the verified groups are returned for the group service
++//&#9;both      personal tenant and groups
++//
++// The policy is explicit (ParsePolicy has no default). Changing it never
++// deletes data: a personal tenant created under &quot;both&quot; is kept but is not
++// reported under &quot;groups&quot;, and is reported again, unchanged, if &quot;personal&quot; or
++// &quot;both&quot; comes back.
++//
++// # What this package does not do
++//
++// It maps no group to a tenant, grants no group membership, contains no SQL
++// and does not call kagent: managed-mode execution still goes only through
++// kagent, and tenant authorization is decided elsewhere from stored
++// memberships, not from the result of this call.
++//
++// # Storage
++//
++// Store is the seam to the storage. Subpackage pgstore implements it on the #4
++// schema (users, external_references, tenants, memberships) with database/sql;
++// the schema itself guards the invariants: unique (issuer, subject), one
++// personal tenant per account, a personal tenant whose only member is its owner
++// and no account without its external reference at commit. Concurrent logins of
++// one identity end with one account and one personal tenant, and the losing
++// transaction leaves no orphan account. provisiontest.RunStoreContract is the
++// conformance suite any Store must pass; pgstore runs it against an ephemeral
++// PostgreSQL container.
++//
++// # Session wiring
++//
++// NewSessionCreator wraps the session layer (#6) as an oidc.SessionCreator. It
++// provisions the verified login first and only then delegates, with the Result
++// available through ResultFromContext. Any provisioning error is returned and no
++// session is created. A successful groups-only login can have zero memberships
++// and grants no implicit access to a tenant. The wrapper is not
++// mounted here: routes are wired by the caller. The configured policy string
++// must go through ParsePolicy at startup so that a typo stops the gateway.
++//
++// # Confidentiality
++//
++// Identity prints as a placeholder with fmt and slog. Errors returned here
++// have static text: no issuer, subject, group nor store message. The
++// store cause stays reachable with errors.Unwrap for the operator. Tenant and
++// account ids are random UUIDv4, never derived from claims.
++package provision</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/identity.go#L33">gateway/internal/provision/identity.go:33</a><details><summary>Source changes · +100 −0</summary><pre>diff --git a/gateway/internal/provision/identity.go b/gateway/internal/provision/identity.go
+new file mode 100644
+index 0000000..bb19fc2
+--- /dev/null
++++ b/gateway/internal/provision/identity.go
+@@ -0,0 +1,100 @@
++package provision
++
++import (
++&#9;&quot;fmt&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;sort&quot;
++&#9;&quot;unicode&quot;
++&#9;&quot;unicode/utf8&quot;
++)
++
++const (
++&#9;maxIssuer  = 2048
++&#9;maxSubject = 255 // OIDC Core: sub is at most 255 ASCII characters
++)
++
++// Identity is the part of the verified OIDC identity that provisioning needs,
++// copied from the gateway&#x27;s oidc.Identity (Issuer, Subject, Groups). Only the
++// pair (Issuer, Subject) designates an account. There is deliberately no email
++// or name field: the gateway stores neither, so they cannot be used to find,
++// match or merge an account, and they cannot reach the storage.
++//
++// Every field is personal data. The type prints as a fixed placeholder with
++// fmt and slog so that it cannot leak through a log line by accident.
++type Identity struct {
++&#9;Issuer  string
++&#9;Subject string
++&#9;Groups  []string
++}
++
++const redacted = &quot;[redacted identity]&quot;
++
++// String implements fmt.Stringer.
++func (Identity) String() string { return redacted }
++
++// GoString implements fmt.GoStringer (%#v).
++func (Identity) GoString() string { return redacted }
++
++// LogValue implements slog.LogValuer.
++func (Identity) LogValue() slog.Value { return slog.StringValue(redacted) }
++
++func (id Identity) validate() error {
++&#9;if err := validKey(id.Issuer, maxIssuer); err != nil {
++&#9;&#9;return fmt.Errorf(&quot;%w: issuer %s&quot;, ErrInvalidIdentity, err)
++&#9;}
++&#9;if err := validKey(id.Subject, maxSubject); err != nil {
++&#9;&#9;return fmt.Errorf(&quot;%w: subject %s&quot;, ErrInvalidIdentity, err)
++&#9;}
++&#9;return nil
++}
++
++// validKey checks a value that is compared exactly. It is never trimmed or
++// rewritten: two distinct strings stay two distinct keys.
++func validKey(s string, max int) error {
++&#9;switch {
++&#9;case s == &quot;&quot;:
++&#9;&#9;return fmt.Errorf(&quot;is empty&quot;)
++&#9;case len(s) &gt; max:
++&#9;&#9;return fmt.Errorf(&quot;is too long&quot;)
++&#9;case !utf8.ValidString(s):
++&#9;&#9;return fmt.Errorf(&quot;is not valid UTF-8&quot;)
++&#9;}
++&#9;blank := true
++&#9;for _, r := range s {
++&#9;&#9;if unicode.IsControl(r) {
++&#9;&#9;&#9;return fmt.Errorf(&quot;contains a control character&quot;)
++&#9;&#9;}
++&#9;&#9;if !unicode.IsSpace(r) {
++&#9;&#9;&#9;blank = false
++&#9;&#9;}
++&#9;}
++&#9;if blank {
++&#9;&#9;return fmt.Errorf(&quot;is blank&quot;)
++&#9;}
++&#9;return nil
++}
++
++// normalizeGroups returns the non-empty groups, deduplicated and sorted, so
++// that equal memberships compare equal. Groups are not trimmed or case folded.
++func normalizeGroups(in []string) []string {
++&#9;if len(in) == 0 {
++&#9;&#9;return nil
++&#9;}
++&#9;seen := make(map[string]struct{}, len(in))
++&#9;out := make([]string, 0, len(in))
++&#9;for _, g := range in {
++&#9;&#9;if g == &quot;&quot; || !utf8.ValidString(g) {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;if _, dup := seen[g]; dup {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;seen[g] = struct{}{}
++&#9;&#9;out = append(out, g)
++&#9;}
++&#9;if len(out) == 0 {
++&#9;&#9;return nil
++&#9;}
++&#9;sort.Strings(out)
++&#9;return out
++}</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/pgstore/postgres_test.go#L37">gateway/internal/provision/pgstore/postgres_test.go:37</a><details><summary>Source changes · +176 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/postgres_test.go b/gateway/internal/provision/pgstore/postgres_test.go
+new file mode 100644
+index 0000000..e0b8ba1
+--- /dev/null
++++ b/gateway/internal/provision/pgstore/postgres_test.go
+@@ -0,0 +1,176 @@
++package pgstore_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;path/filepath&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;_ &quot;github.com/jackc/pgx/v5/stdlib&quot; // database/sql driver &quot;pgx&quot;
++)
++
++// The tests run against a throwaway PostgreSQL container started by TestMain
++// from the image of the #4 migration tests, with a random name, a random
++// password, a port bound to 127.0.0.1 only and no volume. Nothing existing is
++// reused and the container is removed when the tests end. Every test gets its
++// own freshly migrated database.
++//
++//&#9;POSTGRES_IMAGE            image to run (default postgres:18-alpine)
++//&#9;PROVISION_PG_REQUIRED=1   fail instead of skipping when Docker is missing
++
++const migrationPath = &quot;../../../migrations/sql/0001_identity_tenancy.up.sql&quot;
++
++var (
++&#9;adminDSN string // server level DSN, database &quot;postgres&quot;
++&#9;skipWhy  string // why no server is available, if so
++&#9;dbCount  atomic.Int64
++)
++
++func TestMain(m *testing.M) {
++&#9;cleanup, err := startPostgres()
++&#9;if err != nil {
++&#9;&#9;if os.Getenv(&quot;PROVISION_PG_REQUIRED&quot;) == &quot;1&quot; {
++&#9;&#9;&#9;fmt.Fprintln(os.Stderr, &quot;pgstore tests: PostgreSQL is required:&quot;, err)
++&#9;&#9;&#9;os.Exit(1)
++&#9;&#9;}
++&#9;&#9;skipWhy = err.Error()
++&#9;}
++&#9;code := m.Run()
++&#9;if cleanup != nil {
++&#9;&#9;cleanup()
++&#9;}
++&#9;os.Exit(code)
++}
++
++func randomHex(n int) string {
++&#9;b := make([]byte, n)
++&#9;if _, err := rand.Read(b); err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;return hex.EncodeToString(b)
++}
++
++func docker(args ...string) (string, error) {
++&#9;out, err := exec.Command(&quot;docker&quot;, args...).CombinedOutput()
++&#9;return strings.TrimSpace(string(out)), err
++}
++
++func startPostgres() (cleanup func(), err error) {
++&#9;if _, err := exec.LookPath(&quot;docker&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker not found: %w&quot;, err)
++&#9;}
++&#9;image := os.Getenv(&quot;POSTGRES_IMAGE&quot;)
++&#9;if image == &quot;&quot; {
++&#9;&#9;image = &quot;postgres:18-alpine&quot;
++&#9;}
++&#9;name, password := &quot;provision-pgtest-&quot;+randomHex(6), randomHex(16)
++&#9;if out, err := docker(&quot;run&quot;, &quot;-d&quot;, &quot;--rm&quot;, &quot;--name&quot;, name,
++&#9;&#9;&quot;-e&quot;, &quot;POSTGRES_PASSWORD=&quot;+password,
++&#9;&#9;&quot;-p&quot;, &quot;127.0.0.1::5432&quot;,
++&#9;&#9;&quot;--tmpfs&quot;, &quot;/var/lib/postgresql&quot;,
++&#9;&#9;image, &quot;-c&quot;, &quot;fsync=off&quot;, &quot;-c&quot;, &quot;max_connections=200&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker run %s: %v: %s&quot;, image, err, out)
++&#9;}
++&#9;cleanup = func() { _, _ = docker(&quot;rm&quot;, &quot;-f&quot;, name) }
++
++&#9;out, err := docker(&quot;port&quot;, name, &quot;5432/tcp&quot;)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, fmt.Errorf(&quot;docker port: %v: %s&quot;, err, out)
++&#9;}
++&#9;addr := strings.Fields(strings.Split(out, &quot;\n&quot;)[0])[0] // &quot;127.0.0.1:49153&quot;
++&#9;dsn := fmt.Sprintf(&quot;postgres://postgres:%s@%s/%%s?sslmode=disable&quot;, password, addr)
++
++&#9;adminDSN = fmt.Sprintf(dsn, &quot;postgres&quot;)
++&#9;db, err := sql.Open(&quot;pgx&quot;, adminDSN)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, err
++&#9;}
++&#9;defer db.Close()
++&#9;deadline := time.Now().Add(90 * time.Second)
++&#9;for {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;&#9;err = db.PingContext(ctx)
++&#9;&#9;cancel()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;cleanup()
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;postgres did not become ready: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;time.Sleep(300 * time.Millisecond)
++&#9;}
++&#9;return cleanup, nil
++}
++
++func requirePostgres(t *testing.T) {
++&#9;t.Helper()
++&#9;if skipWhy != &quot;&quot; {
++&#9;&#9;t.Skip(&quot;no PostgreSQL available: &quot; + skipWhy)
++&#9;}
++}
++
++// openDB returns a pool on a new empty database with the #4 migration applied.
++func openDB(t *testing.T, maxConns int) *sql.DB {
++&#9;t.Helper()
++&#9;requirePostgres(t)
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++
++&#9;admin, err := sql.Open(&quot;pgx&quot;, adminDSN)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer admin.Close()
++&#9;name := fmt.Sprintf(&quot;pgstore_%d&quot;, dbCount.Add(1))
++&#9;if _, err := admin.ExecContext(ctx, &quot;CREATE DATABASE &quot;+name); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;db, err := sql.Open(&quot;pgx&quot;, strings.Replace(adminDSN, &quot;/postgres?&quot;, &quot;/&quot;+name+&quot;?&quot;, 1))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;t.Cleanup(func() { db.Close() })
++&#9;db.SetMaxOpenConns(maxConns)
++
++&#9;migration, err := os.ReadFile(filepath.FromSlash(migrationPath))
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;the #4 migration is required next to the gateway: %v&quot;, err)
++&#9;}
++&#9;if _, err := db.ExecContext(ctx, string(migration)); err != nil {
++&#9;&#9;t.Fatalf(&quot;apply the #4 migration: %v&quot;, err)
++&#9;}
++&#9;return db
++}
++
++func count(t *testing.T, db *sql.DB, table string) int {
++&#9;t.Helper()
++&#9;var n int
++&#9;if err := db.QueryRow(&quot;SELECT count(*) FROM &quot; + table).Scan(&amp;n); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return n
++}
++
++// orphanUsers counts accounts without their external reference.
++func orphanUsers(t *testing.T, db *sql.DB) int {
++&#9;t.Helper()
++&#9;var n int
++&#9;err := db.QueryRow(`SELECT count(*) FROM users u
++&#9;&#9;WHERE NOT EXISTS (SELECT 1 FROM external_references r WHERE r.user_id = u.id)`).Scan(&amp;n)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return n
++}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/pgstore/store.go#L59">gateway/internal/provision/pgstore/store.go:59</a><details><summary>Source changes · +221 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/store.go b/gateway/internal/provision/pgstore/store.go
+new file mode 100644
+index 0000000..94bbeab
+--- /dev/null
++++ b/gateway/internal/provision/pgstore/store.go
+@@ -0,0 +1,221 @@
++// Package pgstore implements provision.Store on the PostgreSQL schema of #4
++// (users, external_references, tenants, memberships) with database/sql.
++//
++// It has no driver dependency: the caller opens the *sql.DB (pgx v5 through
++// github.com/jackc/pgx/v5/stdlib in the gateway) and owns its pool and
++// lifetime. Concurrent logins use separate pooled connections.
++//
++// # How the invariants hold under concurrency
++//
++// Nothing relies on application locks or on a read followed by a write. The
++// unique keys of the schema decide the winner and the loser adopts the
++// winner&#x27;s rows:
++//
++//   - account: a user row and its external reference are inserted in this
++//     order. If the reference conflicts on (issuer, subject), the statement
++//     waits for the competing transaction, does nothing, and this transaction
++//     deletes the user row it just added before reading the winner&#x27;s id. The
++//     loser therefore never commits an account without a reference, and the
++//     deferred triggers of #4 would refuse it if it tried.
++//   - personal tenant: the tenant row is inserted on conflict of the partial
++//     unique index of its owner. Only the transaction that inserted the tenant
++//     adds the owner membership, so the personal tenant always has exactly its
++//     owner as member. The schema refuses any other member.
++//
++// Transactions run at READ COMMITTED, where a conflicting insert waits for the
++// competing transaction and then sees its committed rows. Serialization
++// failures and deadlocks (SQLSTATE 40001, 40P01) are reported as
++// provision.ErrRetry; any other database error is returned unchanged and the
++// caller (provision.Provisioner) hides its text from clients.
++//
++// The store keeps no email, name or group: it receives none.
++//
++// # Tests
++//
++// store_test.go starts an ephemeral PostgreSQL container (default image
++// postgres:18-alpine, override with POSTGRES_IMAGE) on 127.0.0.1 with a random
++// port and password, applies gateway/migrations/sql/0001_identity_tenancy.up.sql
++// to a fresh database per test and removes the container at the end. No
++// existing database is used. Without Docker the tests skip; set
++// PROVISION_PG_REQUIRED=1 (CI) to fail instead.
++package pgstore
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Store is a provision.Store backed by PostgreSQL.
++type Store struct{ db *sql.DB }
++
++var _ provision.Store = (*Store)(nil)
++
++// New returns a Store using db. The schema of #4 must already be applied.
++func New(db *sql.DB) (*Store, error) {
++&#9;if db == nil {
++&#9;&#9;return nil, errors.New(&quot;pgstore: nil database&quot;)
++&#9;}
++&#9;return &amp;Store{db: db}, nil
++}
++
++// InTx implements provision.Store.
++func (s *Store) InTx(ctx context.Context, fn func(provision.Tx) error) error {
++&#9;tx, err := s.db.BeginTx(ctx, &amp;sql.TxOptions{Isolation: sql.LevelReadCommitted})
++&#9;if err != nil {
++&#9;&#9;return retryable(err)
++&#9;}
++&#9;defer tx.Rollback() // Also release the connection if the callback panics.
++&#9;if err := fn(&amp;pgTx{tx: tx}); err != nil {
++&#9;&#9;return retryable(err)
++&#9;}
++&#9;if err := tx.Commit(); err != nil {
++&#9;&#9;return retryable(err)
++&#9;}
++&#9;return nil
++}
++
++// retryable marks a lost conflict as provision.ErrRetry and keeps the cause
++// reachable with errors.Unwrap / errors.As.
++func retryable(err error) error {
++&#9;var state interface{ SQLState() string }
++&#9;if errors.As(err, &amp;state) {
++&#9;&#9;switch state.SQLState() {
++&#9;&#9;case &quot;40001&quot;, &quot;40P01&quot;: // serialization_failure, deadlock_detected
++&#9;&#9;&#9;return fmt.Errorf(&quot;%w: %w&quot;, provision.ErrRetry, err)
++&#9;&#9;}
++&#9;}
++&#9;return err
++}
++
++type pgTx struct{ tx *sql.Tx }
++
++// UpsertAccount implements provision.Tx.
++func (t *pgTx) UpsertAccount(ctx context.Context, a provision.AccountUpsert) (provision.AccountID, error) {
++&#9;candidate, err := canonical(string(a.CandidateID))
++&#9;if err != nil {
++&#9;&#9;return &quot;&quot;, fmt.Errorf(&quot;pgstore: candidate account id: %w&quot;, err)
++&#9;}
++
++&#9;// Common case: the account exists. No row is written.
++&#9;if id, found, err := t.accountOf(ctx, a.Issuer, a.Subject); err != nil || found {
++&#9;&#9;return provision.AccountID(id), err
++&#9;}
++
++&#9;if _, err := t.tx.ExecContext(ctx, `INSERT INTO users (id) VALUES ($1::uuid)`, candidate); err != nil {
++&#9;&#9;return &quot;&quot;, err
++&#9;}
++&#9;res, err := t.tx.ExecContext(ctx, `
++&#9;&#9;INSERT INTO external_references (user_id, issuer, subject)
++&#9;&#9;VALUES ($1::uuid, $2, $3)
++&#9;&#9;ON CONFLICT (issuer, subject) DO NOTHING`, candidate, a.Issuer, a.Subject)
++&#9;if err != nil {
++&#9;&#9;return &quot;&quot;, err
++&#9;}
++&#9;if n, err := res.RowsAffected(); err != nil {
++&#9;&#9;return &quot;&quot;, err
++&#9;} else if n == 1 {
++&#9;&#9;return provision.AccountID(candidate), nil
++&#9;}
++
++&#9;// Lost the race: a concurrent login committed this identity first. Drop the
++&#9;// user row added above so that no account without a reference remains, and
++&#9;// adopt the winner.
++&#9;if _, err := t.tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1::uuid`, candidate); err != nil {
++&#9;&#9;return &quot;&quot;, err
++&#9;}
++&#9;id, found, err := t.accountOf(ctx, a.Issuer, a.Subject)
++&#9;if err != nil {
++&#9;&#9;return &quot;&quot;, err
++&#9;}
++&#9;if !found {
++&#9;&#9;return &quot;&quot;, errors.New(&quot;pgstore: account vanished after an insert conflict&quot;)
++&#9;}
++&#9;return provision.AccountID(id), nil
++}
++
++func (t *pgTx) accountOf(ctx context.Context, issuer, subject string) (id string, found bool, err error) {
++&#9;err = t.tx.QueryRowContext(ctx,
++&#9;&#9;`SELECT user_id::text FROM external_references WHERE issuer = $1 AND subject = $2`,
++&#9;&#9;issuer, subject).Scan(&amp;id)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return &quot;&quot;, false, nil
++&#9;case err != nil:
++&#9;&#9;return &quot;&quot;, false, err
++&#9;}
++&#9;return id, true, nil
++}
++
++// EnsurePersonalTenant implements provision.Tx.
++func (t *pgTx) EnsurePersonalTenant(ctx context.Context, owner provision.AccountID, candidate tenant.ID) (tenant.ID, error) {
++&#9;ownerID, err := canonical(string(owner))
++&#9;if err != nil {
++&#9;&#9;return tenant.ID{}, fmt.Errorf(&quot;pgstore: owner account id: %w&quot;, err)
++&#9;}
++&#9;if candidate == (tenant.ID{}) {
++&#9;&#9;return tenant.ID{}, errors.New(&quot;pgstore: empty candidate tenant id&quot;)
++&#9;}
++
++&#9;if id, found, err := t.personalTenantOf(ctx, ownerID); err != nil || found {
++&#9;&#9;return id, err
++&#9;}
++
++&#9;res, err := t.tx.ExecContext(ctx, `
++&#9;&#9;INSERT INTO tenants (id, kind, personal_owner_user_id)
++&#9;&#9;VALUES ($1::uuid, &#x27;personal&#x27;, $2::uuid)
++&#9;&#9;ON CONFLICT (personal_owner_user_id) WHERE kind = &#x27;personal&#x27; DO NOTHING`,
++&#9;&#9;candidate.String(), ownerID)
++&#9;if err != nil {
++&#9;&#9;return tenant.ID{}, err
++&#9;}
++&#9;if n, err := res.RowsAffected(); err != nil {
++&#9;&#9;return tenant.ID{}, err
++&#9;} else if n == 1 {
++&#9;&#9;// Only the transaction that created the tenant adds its owner member.
++&#9;&#9;if _, err := t.tx.ExecContext(ctx,
++&#9;&#9;&#9;`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, &#x27;owner&#x27;)`,
++&#9;&#9;&#9;candidate.String(), ownerID); err != nil {
++&#9;&#9;&#9;return tenant.ID{}, err
++&#9;&#9;}
++&#9;&#9;return candidate, nil
++&#9;}
++
++&#9;id, found, err := t.personalTenantOf(ctx, ownerID)
++&#9;if err != nil {
++&#9;&#9;return tenant.ID{}, err
++&#9;}
++&#9;if !found {
++&#9;&#9;return tenant.ID{}, errors.New(&quot;pgstore: personal tenant vanished after an insert conflict&quot;)
++&#9;}
++&#9;return id, nil
++}
++
++func (t *pgTx) personalTenantOf(ctx context.Context, owner string) (id tenant.ID, found bool, err error) {
++&#9;var s string
++&#9;err = t.tx.QueryRowContext(ctx,
++&#9;&#9;`SELECT id::text FROM tenants WHERE kind = &#x27;personal&#x27; AND personal_owner_user_id = $1::uuid`,
++&#9;&#9;owner).Scan(&amp;s)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return tenant.ID{}, false, nil
++&#9;case err != nil:
++&#9;&#9;return tenant.ID{}, false, err
++&#9;}
++&#9;id, err = tenant.Parse(s)
++&#9;return id, err == nil, err
++}
++
++// canonical accepts only the canonical lowercase UUID form, like tenant.Parse,
++// so that a malformed id never reaches the database.
++func canonical(s string) (string, error) {
++&#9;id, err := tenant.Parse(s)
++&#9;if err != nil {
++&#9;&#9;return &quot;&quot;, err
++&#9;}
++&#9;return id.String(), nil
++}</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/pgstore/store_test.go#L24">gateway/internal/provision/pgstore/store_test.go:24</a><details><summary>Source changes · +436 −0</summary><pre>diff --git a/gateway/internal/provision/pgstore/store_test.go b/gateway/internal/provision/pgstore/store_test.go
+new file mode 100644
+index 0000000..92f2dc1
+--- /dev/null
++++ b/gateway/internal/provision/pgstore/store_test.go
+@@ -0,0 +1,436 @@
++package pgstore_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/provisiontest&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++const issuer = &quot;https://keycloak.example.test/realms/canvas&quot;
++
++func TestStorePassesTheContractOnTheRealSchema(t *testing.T) {
++&#9;provisiontest.RunStoreContract(t, func(t *testing.T) provision.Store {
++&#9;&#9;s, err := pgstore.New(openDB(t, 40))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return s
++&#9;})
++}
++
++func TestNewRequiresADatabase(t *testing.T) {
++&#9;if _, err := pgstore.New(nil); err == nil {
++&#9;&#9;t.Error(&quot;a nil database was accepted&quot;)
++&#9;}
++}
++
++func provisioner(t *testing.T, store provision.Store, policy provision.Policy) *provision.Provisioner {
++&#9;t.Helper()
++&#9;p, err := provision.New(store, policy)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return p
++}
++
++func TestConcurrentConnectionsGiveOneSpacePerIdentity(t *testing.T) {
++&#9;db := openDB(t, 40)
++&#9;store, _ := pgstore.New(db)
++&#9;p := provisioner(t, store, provision.PolicyPersonal)
++
++&#9;const identities, perIdentity = 6, 8
++&#9;type outcome struct {
++&#9;&#9;who int
++&#9;&#9;res provision.Result
++&#9;&#9;err error
++&#9;}
++&#9;start := make(chan struct{})
++&#9;out := make(chan outcome, identities*perIdentity)
++&#9;var wg sync.WaitGroup
++&#9;for who := 0; who &lt; identities; who++ {
++&#9;&#9;for i := 0; i &lt; perIdentity; i++ {
++&#9;&#9;&#9;wg.Add(1)
++&#9;&#9;&#9;go func() {
++&#9;&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;&#9;&lt;-start
++&#9;&#9;&#9;&#9;res, err := p.Provision(context.Background(), provision.Identity{Issuer: issuer, Subject: fmt.Sprintf(&quot;sub-%d&quot;, who)})
++&#9;&#9;&#9;&#9;out &lt;- outcome{who, res, err}
++&#9;&#9;&#9;}()
++&#9;&#9;}
++&#9;}
++&#9;close(start)
++&#9;wg.Wait()
++&#9;close(out)
++
++&#9;first := map[int]provision.Result{}
++&#9;for o := range out {
++&#9;&#9;if o.err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;login of identity %d: %v&quot;, o.who, o.err)
++&#9;&#9;}
++&#9;&#9;if f, ok := first[o.who]; !ok {
++&#9;&#9;&#9;first[o.who] = o.res
++&#9;&#9;} else if !reflect.DeepEqual(f, o.res) {
++&#9;&#9;&#9;t.Errorf(&quot;identity %d got two spaces: %v and %v&quot;, o.who, f, o.res)
++&#9;&#9;}
++&#9;}
++&#9;seen := map[string]bool{}
++&#9;for who, r := range first {
++&#9;&#9;if seen[r.PersonalTenant.String()] {
++&#9;&#9;&#9;t.Errorf(&quot;identity %d shares its personal tenant with another identity&quot;, who)
++&#9;&#9;}
++&#9;&#9;seen[r.PersonalTenant.String()] = true
++&#9;}
++&#9;for table, want := range map[string]int{&quot;users&quot;: identities, &quot;external_references&quot;: identities, &quot;tenants&quot;: identities, &quot;memberships&quot;: identities} {
++&#9;&#9;if got := count(t, db, table); got != want {
++&#9;&#9;&#9;t.Errorf(&quot;%s = %d, want %d&quot;, table, got, want)
++&#9;&#9;}
++&#9;}
++&#9;if n := orphanUsers(t, db); n != 0 {
++&#9;&#9;t.Errorf(&quot;%d orphan accounts left behind&quot;, n)
++&#9;}
++}
++
++func TestLoserOfAnIdentityRaceLeavesNoOrphanAccount(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;store, _ := pgstore.New(db)
++&#9;ctx := context.Background()
++&#9;candidate := func(n int) provision.AccountID {
++&#9;&#9;return provision.AccountID(fmt.Sprintf(&quot;00000000-0000-4000-8000-%012d&quot;, n))
++&#9;}
++&#9;tenantID := func(n int) tenant.ID {
++&#9;&#9;id, err := tenant.Parse(fmt.Sprintf(&quot;00000000-0000-4000-9000-%012d&quot;, n))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return id
++&#9;}
++
++&#9;firstInserted, firstMayCommit := make(chan struct{}), make(chan struct{})
++&#9;var winner, loser provision.AccountID
++&#9;var winnerTenant, loserTenant tenant.ID
++&#9;errs := make(chan error, 2)
++
++&#9;go func() { // login A: creates the account, then holds its transaction open
++&#9;&#9;errs &lt;- store.InTx(ctx, func(tx provision.Tx) (err error) {
++&#9;&#9;&#9;if winner, err = tx.UpsertAccount(ctx, provision.AccountUpsert{Issuer: issuer, Subject: &quot;sub&quot;, CandidateID: candidate(1)}); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if winnerTenant, err = tx.EnsurePersonalTenant(ctx, winner, tenantID(1)); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;close(firstInserted)
++&#9;&#9;&#9;&lt;-firstMayCommit
++&#9;&#9;&#9;return nil
++&#9;&#9;})
++&#9;}()
++&#9;&lt;-firstInserted
++
++&#9;go func() { // login B: same identity, parks on A&#x27;s uncommitted unique key
++&#9;&#9;errs &lt;- store.InTx(ctx, func(tx provision.Tx) (err error) {
++&#9;&#9;&#9;if loser, err = tx.UpsertAccount(ctx, provision.AccountUpsert{Issuer: issuer, Subject: &quot;sub&quot;, CandidateID: candidate(2)}); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;loserTenant, err = tx.EnsurePersonalTenant(ctx, loser, tenantID(2))
++&#9;&#9;&#9;return err
++&#9;&#9;})
++&#9;}()
++&#9;deadline := time.Now().Add(20 * time.Second)
++&#9;for {
++&#9;&#9;var waiting int
++&#9;&#9;if err := db.QueryRow(`SELECT count(*) FROM pg_stat_activity
++&#9;&#9;&#9;WHERE datname = current_database() AND wait_event_type = &#x27;Lock&#x27;`).Scan(&amp;waiting); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if waiting &gt; 0 {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;t.Fatal(&quot;the second login never reached the unique key held by the first&quot;)
++&#9;&#9;}
++&#9;&#9;time.Sleep(20 * time.Millisecond)
++&#9;}
++&#9;close(firstMayCommit)
++&#9;for i := 0; i &lt; 2; i++ {
++&#9;&#9;if err := &lt;-errs; err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++
++&#9;if winner != candidate(1) || loser != winner || loserTenant != winnerTenant || winnerTenant != tenantID(1) {
++&#9;&#9;t.Errorf(&quot;winner %s/%s, loser %s/%s: the loser must adopt the winner&#x27;s account and tenant&quot;, winner, winnerTenant, loser, loserTenant)
++&#9;}
++&#9;for table, want := range map[string]int{&quot;users&quot;: 1, &quot;external_references&quot;: 1, &quot;tenants&quot;: 1, &quot;memberships&quot;: 1} {
++&#9;&#9;if got := count(t, db, table); got != want {
++&#9;&#9;&#9;t.Errorf(&quot;%s = %d, want %d&quot;, table, got, want)
++&#9;&#9;}
++&#9;}
++&#9;if n := orphanUsers(t, db); n != 0 {
++&#9;&#9;t.Errorf(&quot;%d orphan accounts left behind&quot;, n)
++&#9;}
++}
++
++func TestDeadlockIsReportedAsARetryableConflict(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;store, _ := pgstore.New(db)
++&#9;ctx := context.Background()
++&#9;acct := func(n int) provision.AccountID {
++&#9;&#9;return provision.AccountID(fmt.Sprintf(&quot;00000000-0000-4000-8000-%012d&quot;, n))
++&#9;}
++
++&#9;// Two logins create the same two identities in opposite order.
++&#9;holding := [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
++&#9;errs := make(chan error, 2)
++&#9;run := func(me int, first, second string) {
++&#9;&#9;errs &lt;- store.InTx(ctx, func(tx provision.Tx) error {
++&#9;&#9;&#9;if _, err := tx.UpsertAccount(ctx, provision.AccountUpsert{Issuer: issuer, Subject: first, CandidateID: acct(me*10 + 1)}); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;holding[me] &lt;- struct{}{}
++&#9;&#9;&#9;&lt;-holding[1-me]
++&#9;&#9;&#9;_, err := tx.UpsertAccount(ctx, provision.AccountUpsert{Issuer: issuer, Subject: second, CandidateID: acct(me*10 + 2)})
++&#9;&#9;&#9;return err
++&#9;&#9;})
++&#9;}
++&#9;go run(0, &quot;a&quot;, &quot;b&quot;)
++&#9;go run(1, &quot;b&quot;, &quot;a&quot;)
++
++&#9;var retry, ok int
++&#9;for i := 0; i &lt; 2; i++ {
++&#9;&#9;switch err := &lt;-errs; {
++&#9;&#9;case err == nil:
++&#9;&#9;&#9;ok++
++&#9;&#9;case errors.Is(err, provision.ErrRetry):
++&#9;&#9;&#9;retry++
++&#9;&#9;default:
++&#9;&#9;&#9;t.Fatalf(&quot;unexpected error: %v&quot;, err)
++&#9;&#9;}
++&#9;}
++&#9;if retry != 1 || ok != 1 {
++&#9;&#9;t.Fatalf(&quot;retryable conflicts = %d, commits = %d; want 1 and 1&quot;, retry, ok)
++&#9;}
++&#9;if got := count(t, db, &quot;users&quot;); got != 2 {
++&#9;&#9;t.Errorf(&quot;users = %d, want 2 (the winner&#x27;s), nothing from the victim&quot;, got)
++&#9;}
++&#9;if n := orphanUsers(t, db); n != 0 {
++&#9;&#9;t.Errorf(&quot;%d orphan accounts left behind&quot;, n)
++&#9;}
++}
++
++func TestFailedTransactionLeavesNoRow(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;store, _ := pgstore.New(db)
++&#9;ctx := context.Background()
++&#9;boom := errors.New(&quot;boom&quot;)
++
++&#9;err := store.InTx(ctx, func(tx provision.Tx) error {
++&#9;&#9;a, err := tx.UpsertAccount(ctx, provision.AccountUpsert{Issuer: issuer, Subject: &quot;sub&quot;, CandidateID: &quot;00000000-0000-4000-8000-000000000001&quot;})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;id, _ := tenant.Parse(&quot;00000000-0000-4000-9000-000000000001&quot;)
++&#9;&#9;if _, err := tx.EnsurePersonalTenant(ctx, a, id); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;return boom
++&#9;})
++&#9;if !errors.Is(err, boom) {
++&#9;&#9;t.Fatalf(&quot;err = %v, want the callback error&quot;, err)
++&#9;}
++
++&#9;cctx, cancel := context.WithCancel(ctx)
++&#9;err = store.InTx(cctx, func(tx provision.Tx) error {
++&#9;&#9;if _, err := tx.UpsertAccount(cctx, provision.AccountUpsert{Issuer: issuer, Subject: &quot;other&quot;, CandidateID: &quot;00000000-0000-4000-8000-000000000002&quot;}); err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;cancel()
++&#9;&#9;return nil
++&#9;})
++&#9;if err == nil {
++&#9;&#9;t.Error(&quot;a canceled transaction committed&quot;)
++&#9;}
++
++&#9;for _, table := range []string{&quot;users&quot;, &quot;external_references&quot;, &quot;tenants&quot;, &quot;memberships&quot;} {
++&#9;&#9;if n := count(t, db, table); n != 0 {
++&#9;&#9;&#9;t.Errorf(&quot;%s has %d row(s) after failed transactions&quot;, table, n)
++&#9;&#9;}
++&#9;}
++}
++
++func TestGroupsPolicyStoresAccountsButNoPersonalSpace(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;store, _ := pgstore.New(db)
++&#9;groups := provisioner(t, store, provision.PolicyGroups)
++&#9;ctx := context.Background()
++
++&#9;a, err := groups.Provision(ctx, provision.Identity{Issuer: issuer, Subject: &quot;alice&quot;, Groups: []string{&quot;/team-b&quot;, &quot;/team-a&quot;}})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if _, err := groups.Provision(ctx, provision.Identity{Issuer: issuer, Subject: &quot;bob&quot;}); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if a.HasPersonalTenant() || !reflect.DeepEqual(a.Groups, []string{&quot;/team-a&quot;, &quot;/team-b&quot;}) {
++&#9;&#9;t.Errorf(&quot;result = %v, want groups and no personal tenant&quot;, a)
++&#9;}
++&#9;for table, want := range map[string]int{&quot;users&quot;: 2, &quot;external_references&quot;: 2, &quot;tenants&quot;: 0, &quot;memberships&quot;: 0} {
++&#9;&#9;if got := count(t, db, table); got != want {
++&#9;&#9;&#9;t.Errorf(&quot;%s = %d, want %d&quot;, table, got, want)
++&#9;&#9;}
++&#9;}
++
++&#9;// Moving to &quot;both&quot; adds the personal space of the same account; going back
++&#9;// to &quot;groups&quot; keeps it stored but does not report it.
++&#9;both, err := provisioner(t, store, provision.PolicyBoth).Provision(ctx, provision.Identity{Issuer: issuer, Subject: &quot;alice&quot;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;back, err := groups.Provision(ctx, provision.Identity{Issuer: issuer, Subject: &quot;alice&quot;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if both.AccountID != a.AccountID || !both.HasPersonalTenant() || back.HasPersonalTenant() {
++&#9;&#9;t.Errorf(&quot;policy switch: before %v, both %v, back %v&quot;, a, both, back)
++&#9;}
++&#9;if count(t, db, &quot;tenants&quot;) != 1 || count(t, db, &quot;users&quot;) != 2 {
++&#9;&#9;t.Error(&quot;switching policy created or removed accounts or tenants&quot;)
++&#9;}
++}
++
++func TestPersonalSpacesAreIsolated(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;store, _ := pgstore.New(db)
++&#9;p := provisioner(t, store, provision.PolicyPersonal)
++&#9;ctx := context.Background()
++
++&#9;alice, err := p.Provision(ctx, provision.Identity{Issuer: issuer, Subject: &quot;alice&quot;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;bob, err := p.Provision(ctx, provision.Identity{Issuer: issuer, Subject: &quot;bob&quot;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if alice.PersonalTenant == bob.PersonalTenant || alice.AccountID == bob.AccountID {
++&#9;&#9;t.Fatalf(&quot;alice %v and bob %v share an account or a space&quot;, alice, bob)
++&#9;}
++
++&#9;// Every personal tenant has exactly one member: its owner, role owner.
++&#9;rows, err := db.Query(`SELECT m.tenant_id::text, m.user_id::text, m.role FROM memberships m ORDER BY 1`)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer rows.Close()
++&#9;members := map[string][2]string{}
++&#9;for rows.Next() {
++&#9;&#9;var tn, user, role string
++&#9;&#9;if err := rows.Scan(&amp;tn, &amp;user, &amp;role); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;if _, dup := members[tn]; dup {
++&#9;&#9;&#9;t.Errorf(&quot;tenant %s has several members&quot;, tn)
++&#9;&#9;}
++&#9;&#9;members[tn] = [2]string{user, role}
++&#9;}
++&#9;if members[alice.PersonalTenant.String()] != [2]string{string(alice.AccountID), &quot;owner&quot;} ||
++&#9;&#9;members[bob.PersonalTenant.String()] != [2]string{string(bob.AccountID), &quot;owner&quot;} {
++&#9;&#9;t.Errorf(&quot;memberships = %v&quot;, members)
++&#9;}
++
++&#9;// The schema refuses to let another account into a private space.
++&#9;_, err = db.Exec(`INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1::uuid, $2::uuid, &#x27;member&#x27;)`,
++&#9;&#9;alice.PersonalTenant.String(), string(bob.AccountID))
++&#9;if err == nil {
++&#9;&#9;t.Error(&quot;bob joined alice&#x27;s personal tenant&quot;)
++&#9;}
++&#9;if n := count(t, db, &quot;memberships&quot;); n != 2 {
++&#9;&#9;t.Errorf(&quot;memberships = %d, want 2&quot;, n)
++&#9;}
++}
++
++type pgSessions struct{ got provision.Result }
++
++func (s *pgSessions) CreateSession(ctx context.Context, w http.ResponseWriter, _ *http.Request, _ oidc.Login) error {
++&#9;s.got, _ = provision.ResultFromContext(ctx)
++&#9;return nil
++}
++
++func TestOIDCLoginsKeepTheSameSpaceAndStoreNoEmail(t *testing.T) {
++&#9;db := openDB(t, 8)
++&#9;store, _ := pgstore.New(db)
++&#9;next := &amp;pgSessions{}
++&#9;sc, err := provision.NewSessionCreator(provisioner(t, store, provision.PolicyBoth), next)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;loginAs := func(subject, email string) provision.Result {
++&#9;&#9;t.Helper()
++&#9;&#9;l := oidc.Login{Identity: oidc.Identity{Issuer: issuer, Subject: subject, Email: email, EmailVerified: true, Name: &quot;Alice Martin&quot;, PreferredUsername: &quot;amartin&quot;, Groups: []string{&quot;/team-a&quot;}}}
++&#9;&#9;if err := sc.CreateSession(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, &quot;/&quot;, nil), l); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return next.got
++&#9;}
++
++&#9;before := loginAs(&quot;sub-alice&quot;, &quot;alice@example.test&quot;)
++&#9;after := loginAs(&quot;sub-alice&quot;, &quot;alice.new@example.test&quot;)
++&#9;other := loginAs(&quot;sub-other&quot;, &quot;alice@example.test&quot;) // same email, other subject: other account
++&#9;if !reflect.DeepEqual(before, after) {
++&#9;&#9;t.Errorf(&quot;email change: %v then %v, want the same space&quot;, before, after)
++&#9;}
++&#9;if other.AccountID == before.AccountID || other.PersonalTenant == before.PersonalTenant {
++&#9;&#9;t.Error(&quot;a shared email joined another account&#x27;s space&quot;)
++&#9;}
++
++&#9;for _, table := range []string{&quot;users&quot;, &quot;external_references&quot;, &quot;tenants&quot;, &quot;memberships&quot;} {
++&#9;&#9;rows, err := db.Query(fmt.Sprintf(&quot;SELECT t::text FROM %s t&quot;, table))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;for rows.Next() {
++&#9;&#9;&#9;var row string
++&#9;&#9;&#9;if err := rows.Scan(&amp;row); err != nil {
++&#9;&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;for _, pii := range []string{&quot;@&quot;, &quot;Alice&quot;, &quot;amartin&quot;, &quot;/team-a&quot;} {
++&#9;&#9;&#9;&#9;if strings.Contains(row, pii) {
++&#9;&#9;&#9;&#9;&#9;t.Errorf(&quot;%s stores %q: %s&quot;, table, pii, row)
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;rows.Close()
++&#9;}
++}
++
++func TestPanicReleasesTheOnlyConnectionBeforeContextCancellation(t *testing.T) {
++&#9;db := openDB(t, 1)
++&#9;store, _ := pgstore.New(db)
++&#9;ctx, cancel := context.WithCancel(context.Background())
++&#9;defer cancel()
++&#9;boom := errors.New(&quot;callback panic&quot;)
++&#9;func() {
++&#9;&#9;defer func() {
++&#9;&#9;&#9;if recover() != boom {
++&#9;&#9;&#9;&#9;t.Fatal(&quot;callback panic did not propagate&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;}()
++&#9;&#9;_ = store.InTx(ctx, func(provision.Tx) error { panic(boom) })
++&#9;}()
++&#9;probe, stop := context.WithTimeout(ctx, time.Second)
++&#9;defer stop()
++&#9;if err := db.PingContext(probe); err != nil {
++&#9;&#9;t.Fatalf(&quot;connection unavailable after panic: %v&quot;, err)
++&#9;}
++}</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/policy.go#L21">gateway/internal/provision/policy.go:21</a><details><summary>Source changes · +34 −0</summary><pre>diff --git a/gateway/internal/provision/policy.go b/gateway/internal/provision/policy.go
+new file mode 100644
+index 0000000..103fc89
+--- /dev/null
++++ b/gateway/internal/provision/policy.go
+@@ -0,0 +1,34 @@
++package provision
++
++import &quot;fmt&quot;
++
++// Policy selects which tenants a verified account is provisioned with.
++// The zero value is invalid: the deployment must choose explicitly.
++type Policy string
++
++const (
++&#9;// PolicyPersonal gives every account one private personal tenant.
++&#9;PolicyPersonal Policy = &quot;personal&quot;
++&#9;// PolicyGroups creates no personal tenant. Access comes only from the
++&#9;// verified groups, handled by the group service.
++&#9;PolicyGroups Policy = &quot;groups&quot;
++&#9;// PolicyBoth gives a personal tenant and exposes the verified groups.
++&#9;PolicyBoth Policy = &quot;both&quot;
++)
++
++// ParsePolicy accepts exactly &quot;personal&quot;, &quot;groups&quot; or &quot;both&quot;. There is no
++// default and no case folding: a typo must stop the gateway, not widen access.
++func ParsePolicy(s string) (Policy, error) {
++&#9;p := Policy(s)
++&#9;if !p.valid() {
++&#9;&#9;return &quot;&quot;, fmt.Errorf(&quot;%w: want personal, groups or both&quot;, ErrInvalidPolicy)
++&#9;}
++&#9;return p, nil
++}
++
++func (p Policy) valid() bool {
++&#9;return p == PolicyPersonal || p == PolicyGroups || p == PolicyBoth
++}
++
++func (p Policy) personal() bool { return p == PolicyPersonal || p == PolicyBoth }
++func (p Policy) groups() bool   { return p == PolicyGroups || p == PolicyBoth }</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisioner.go#L24">gateway/internal/provision/provisioner.go:24</a><details><summary>Source changes · +165 −0</summary><pre>diff --git a/gateway/internal/provision/provisioner.go b/gateway/internal/provision/provisioner.go
+new file mode 100644
+index 0000000..88c6df7
+--- /dev/null
++++ b/gateway/internal/provision/provisioner.go
+@@ -0,0 +1,165 @@
++package provision
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// maxAttempts bounds the re-runs of a transaction that lost a conflict.
++const maxAttempts = 4
++
++// IDGenerator returns a new canonical lowercase UUID. It must be unguessable:
++// ids are never derived from claims.
++type IDGenerator func() (string, error)
++
++// Option configures a Provisioner.
++type Option func(*Provisioner)
++
++// WithIDGenerator replaces the default random UUIDv4 generator (tests).
++func WithIDGenerator(g IDGenerator) Option { return func(p *Provisioner) { p.newID = g } }
++
++// Result is the outcome of a provisioning. It holds ids only.
++type Result struct {
++&#9;AccountID AccountID
++&#9;// PersonalTenant is the zero value when the policy gives no personal space.
++&#9;PersonalTenant tenant.ID
++&#9;// Groups are the verified group claims, normalised, when the policy uses
++&#9;// groups. This package does not map them to tenants nor store them.
++&#9;Groups []string
++}
++
++// HasPersonalTenant reports whether the account has a personal space under the
++// current policy.
++func (r Result) HasPersonalTenant() bool { return r.PersonalTenant != tenant.ID{} }
++
++// String omits group names: they are personal data.
++func (r Result) String() string {
++&#9;return fmt.Sprintf(&quot;provision.Result{account:%s personal:%q groups:%d}&quot;, r.AccountID, r.PersonalTenant.String(), len(r.Groups))
++}
++
++// Provisioner creates the account and its personal space at login.
++type Provisioner struct {
++&#9;store  Store
++&#9;policy Policy
++&#9;newID  IDGenerator
++}
++
++// New validates the policy and returns a Provisioner. It refuses a nil store
++// and an invalid policy so that misconfiguration stops the gateway at start.
++func New(store Store, policy Policy, opts ...Option) (*Provisioner, error) {
++&#9;if store == nil {
++&#9;&#9;return nil, errors.New(&quot;provision: nil store&quot;)
++&#9;}
++&#9;if !policy.valid() {
++&#9;&#9;return nil, fmt.Errorf(&quot;%w: want personal, groups or both&quot;, ErrInvalidPolicy)
++&#9;}
++&#9;p := &amp;Provisioner{store: store, policy: policy, newID: randomUUID}
++&#9;for _, o := range opts {
++&#9;&#9;o(p)
++&#9;}
++&#9;return p, nil
++}
++
++// Provision is idempotent. For a verified identity it ensures, in one
++// transaction, the account keyed by (issuer, subject) and, if the policy has a
++// personal space, its single personal tenant. Calling it again, concurrently or
++// after an email change, returns the same ids.
++//
++// The account is never found by email. On any failure no Result is returned
++// and the caller must refuse the login: ErrInvalidIdentity (do not retry) or
++// ErrUnavailable (store failure, retry later). Neither error text contains
++// identity data.
++func (p *Provisioner) Provision(ctx context.Context, id Identity) (Result, error) {
++&#9;if err := id.validate(); err != nil {
++&#9;&#9;return Result{}, err
++&#9;}
++
++&#9;var lastErr error
++&#9;for attempt := 0; attempt &lt; maxAttempts; attempt++ {
++&#9;&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;&#9;return Result{}, &amp;unavailableError{cause: err}
++&#9;&#9;}
++&#9;&#9;res, err := p.attempt(ctx, id)
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;return res, nil
++&#9;&#9;}
++&#9;&#9;lastErr = err
++&#9;&#9;if !errors.Is(err, ErrRetry) {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;}
++&#9;return Result{}, &amp;unavailableError{cause: lastErr}
++}
++
++func (p *Provisioner) attempt(ctx context.Context, id Identity) (Result, error) {
++&#9;// Candidates are drawn per attempt: a failed attempt is rolled back, so no
++&#9;// id from it survives.
++&#9;accountCand, err := p.newID()
++&#9;if err != nil {
++&#9;&#9;return Result{}, fmt.Errorf(&quot;account id: %w&quot;, err)
++&#9;}
++&#9;var tenantCand tenant.ID
++&#9;if p.policy.personal() {
++&#9;&#9;s, err := p.newID()
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return Result{}, fmt.Errorf(&quot;tenant id: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;if tenantCand, err = tenant.Parse(s); err != nil {
++&#9;&#9;&#9;return Result{}, fmt.Errorf(&quot;tenant id: %w&quot;, err)
++&#9;&#9;}
++&#9;}
++&#9;if !canonicalID(accountCand) {
++&#9;&#9;return Result{}, errors.New(&quot;account id is not a canonical uuid&quot;)
++&#9;}
++
++&#9;var res Result
++&#9;err = p.store.InTx(ctx, func(tx Tx) error {
++&#9;&#9;res = Result{} // fn can run again: never carry state between runs
++&#9;&#9;acct, err := tx.UpsertAccount(ctx, AccountUpsert{
++&#9;&#9;&#9;Issuer:      id.Issuer,
++&#9;&#9;&#9;Subject:     id.Subject,
++&#9;&#9;&#9;CandidateID: AccountID(accountCand),
++&#9;&#9;})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return err
++&#9;&#9;}
++&#9;&#9;res.AccountID = acct
++&#9;&#9;if p.policy.personal() {
++&#9;&#9;&#9;t, err := tx.EnsurePersonalTenant(ctx, acct, tenantCand)
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;res.PersonalTenant = t
++&#9;&#9;}
++&#9;&#9;if p.policy.groups() {
++&#9;&#9;&#9;res.Groups = normalizeGroups(id.Groups)
++&#9;&#9;}
++&#9;&#9;return nil
++&#9;})
++&#9;if err != nil {
++&#9;&#9;return Result{}, err
++&#9;}
++&#9;return res, nil
++}
++
++func canonicalID(s string) bool {
++&#9;_, err := tenant.Parse(s)
++&#9;return err == nil
++}
++
++// randomUUID returns a random (version 4) UUID in canonical lowercase form.
++func randomUUID() (string, error) {
++&#9;var b [16]byte
++&#9;if _, err := rand.Read(b[:]); err != nil {
++&#9;&#9;return &quot;&quot;, err
++&#9;}
++&#9;b[6] = b[6]&amp;0x0f | 0x40
++&#9;b[8] = b[8]&amp;0x3f | 0x80
++&#9;h := hex.EncodeToString(b[:])
++&#9;return h[0:8] + &quot;-&quot; + h[8:12] + &quot;-&quot; + h[12:16] + &quot;-&quot; + h[16:20] + &quot;-&quot; + h[20:], nil
++}</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisioner_test.go#L20">gateway/internal/provision/provisioner_test.go:20</a><details><summary>Source changes · +394 −0</summary><pre>diff --git a/gateway/internal/provision/provisioner_test.go b/gateway/internal/provision/provisioner_test.go
+new file mode 100644
+index 0000000..53255fb
+--- /dev/null
++++ b/gateway/internal/provision/provisioner_test.go
+@@ -0,0 +1,394 @@
++package provision_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/provisiontest&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++const issuer = &quot;https://keycloak.example.test/realms/canvas&quot;
++
++func alice() provision.Identity {
++&#9;return provision.Identity{Issuer: issuer, Subject: &quot;sub-alice&quot;, Groups: []string{&quot;/team-b&quot;, &quot;/team-a&quot;, &quot;/team-a&quot;, &quot;&quot;}}
++}
++
++func newProvisioner(t *testing.T, s provision.Store, p provision.Policy, opts ...provision.Option) *provision.Provisioner {
++&#9;t.Helper()
++&#9;pr, err := provision.New(s, p, opts...)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return pr
++}
++
++func mustProvision(t *testing.T, pr *provision.Provisioner, id provision.Identity) provision.Result {
++&#9;t.Helper()
++&#9;res, err := pr.Provision(context.Background(), id)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return res
++}
++
++func counts(m *provisiontest.Memory) (int, int) { return m.Counts() }
++
++func TestPersonalPolicyCreatesAccountAndOnePersonalTenant(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;res := mustProvision(t, newProvisioner(t, m, provision.PolicyPersonal), alice())
++
++&#9;if res.AccountID == &quot;&quot; || !res.HasPersonalTenant() {
++&#9;&#9;t.Fatalf(&quot;result = %v, want an account and a personal tenant&quot;, res)
++&#9;}
++&#9;if a, p := counts(m); a != 1 || p != 1 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/1&quot;, a, p)
++&#9;}
++&#9;if res.Groups != nil {
++&#9;&#9;t.Errorf(&quot;personal policy exposed groups %v&quot;, res.Groups)
++&#9;}
++}
++
++func TestRepeatedLoginReturnsTheSameSpace(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;pr := newProvisioner(t, m, provision.PolicyPersonal)
++&#9;first := mustProvision(t, pr, alice())
++&#9;second := mustProvision(t, pr, alice())
++
++&#9;if !reflect.DeepEqual(first, second) {
++&#9;&#9;t.Errorf(&quot;second login = %v, want %v&quot;, second, first)
++&#9;}
++&#9;if a, p := counts(m); a != 1 || p != 1 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/1&quot;, a, p)
++&#9;}
++}
++
++func TestAnotherSubjectOrIssuerNeverJoinsAnAccount(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;pr := newProvisioner(t, m, provision.PolicyPersonal)
++&#9;victim := mustProvision(t, pr, alice())
++
++&#9;otherSubject := alice()
++&#9;otherSubject.Subject = &quot;sub-mallory&quot;
++&#9;otherIssuer := alice()
++&#9;otherIssuer.Issuer = &quot;https://other.example.test/realms/canvas&quot;
++
++&#9;for name, id := range map[string]provision.Identity{&quot;other subject&quot;: otherSubject, &quot;other issuer&quot;: otherIssuer} {
++&#9;&#9;res := mustProvision(t, pr, id)
++&#9;&#9;if res.AccountID == victim.AccountID || res.PersonalTenant == victim.PersonalTenant {
++&#9;&#9;&#9;t.Errorf(&quot;%s joined the account or private space of another identity: %v&quot;, name, res)
++&#9;&#9;}
++&#9;}
++&#9;if a, p := counts(m); a != 3 || p != 3 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 3/3&quot;, a, p)
++&#9;}
++}
++
++func TestGroupsPolicyCreatesNoPersonalSpace(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;res := mustProvision(t, newProvisioner(t, m, provision.PolicyGroups), alice())
++
++&#9;if res.HasPersonalTenant() {
++&#9;&#9;t.Errorf(&quot;groups policy returned personal tenant %s&quot;, res.PersonalTenant)
++&#9;}
++&#9;if a, p := counts(m); a != 1 || p != 0 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/0&quot;, a, p)
++&#9;}
++&#9;if want := []string{&quot;/team-a&quot;, &quot;/team-b&quot;}; !reflect.DeepEqual(res.Groups, want) {
++&#9;&#9;t.Errorf(&quot;groups = %v, want %v (sorted, deduplicated, no empty)&quot;, res.Groups, want)
++&#9;}
++}
++
++func TestBothPolicyGivesPersonalSpaceAndGroups(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;res := mustProvision(t, newProvisioner(t, m, provision.PolicyBoth), alice())
++
++&#9;if !res.HasPersonalTenant() || len(res.Groups) != 2 {
++&#9;&#9;t.Errorf(&quot;result = %v, want personal tenant and 2 groups&quot;, res)
++&#9;}
++&#9;if _, p := counts(m); p != 1 {
++&#9;&#9;t.Errorf(&quot;personal tenants = %d, want 1&quot;, p)
++&#9;}
++}
++
++func TestSwitchingPolicyNeverDestroysNorDuplicatesASpace(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;id := alice()
++
++&#9;groupsOnly := mustProvision(t, newProvisioner(t, m, provision.PolicyGroups), id)
++&#9;both := mustProvision(t, newProvisioner(t, m, provision.PolicyBoth), id)
++&#9;back := mustProvision(t, newProvisioner(t, m, provision.PolicyGroups), id)
++&#9;again := mustProvision(t, newProvisioner(t, m, provision.PolicyPersonal), id)
++
++&#9;if groupsOnly.HasPersonalTenant() || back.HasPersonalTenant() {
++&#9;&#9;t.Error(&quot;groups policy reported a personal tenant&quot;)
++&#9;}
++&#9;if !both.HasPersonalTenant() || again.PersonalTenant != both.PersonalTenant {
++&#9;&#9;t.Errorf(&quot;personal tenant changed: %s then %s&quot;, both.PersonalTenant, again.PersonalTenant)
++&#9;}
++&#9;if a, p := counts(m); a != 1 || p != 1 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/1 (kept, not deleted)&quot;, a, p)
++&#9;}
++}
++
++func TestConcurrentLoginsOfOneIdentityGiveOneSpace(t *testing.T) {
++&#9;stores := map[string]*provisiontest.Memory{
++&#9;&#9;&quot;serializable transactions&quot;: provisiontest.NewMemory(),
++&#9;&#9;&quot;per-operation atomicity&quot;:   provisiontest.NewLooseMemory(),
++&#9;}
++&#9;for name, m := range stores {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;pr := newProvisioner(t, m, provision.PolicyBoth)
++&#9;&#9;&#9;const n = 64
++&#9;&#9;&#9;results := make([]provision.Result, n)
++&#9;&#9;&#9;start := make(chan struct{})
++&#9;&#9;&#9;var wg sync.WaitGroup
++&#9;&#9;&#9;for i := 0; i &lt; n; i++ {
++&#9;&#9;&#9;&#9;wg.Add(1)
++&#9;&#9;&#9;&#9;go func() {
++&#9;&#9;&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;&#9;&#9;&lt;-start
++&#9;&#9;&#9;&#9;&#9;res, err := pr.Provision(context.Background(), alice())
++&#9;&#9;&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;&#9;&#9;t.Error(err)
++&#9;&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;&#9;results[i] = res
++&#9;&#9;&#9;&#9;}()
++&#9;&#9;&#9;}
++&#9;&#9;&#9;close(start)
++&#9;&#9;&#9;wg.Wait()
++
++&#9;&#9;&#9;for i := 1; i &lt; n; i++ {
++&#9;&#9;&#9;&#9;if !reflect.DeepEqual(results[i], results[0]) {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;login %d = %v, login 0 = %v&quot;, i, results[i], results[0])
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if a, p := counts(m); a != 1 || p != 1 {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/1&quot;, a, p)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestConcurrentLoginsOfDifferentIdentitiesStayIsolated(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;pr := newProvisioner(t, m, provision.PolicyPersonal)
++&#9;const n = 40
++&#9;results := make([]provision.Result, n)
++&#9;var wg sync.WaitGroup
++&#9;for i := 0; i &lt; n; i++ {
++&#9;&#9;wg.Add(1)
++&#9;&#9;go func() {
++&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;id := provision.Identity{Issuer: issuer, Subject: fmt.Sprintf(&quot;sub-%d&quot;, i)}
++&#9;&#9;&#9;res, err := pr.Provision(context.Background(), id)
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;t.Error(err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;results[i] = res
++&#9;&#9;}()
++&#9;}
++&#9;wg.Wait()
++
++&#9;seenA, seenT := map[provision.AccountID]bool{}, map[tenant.ID]bool{}
++&#9;for _, r := range results {
++&#9;&#9;seenA[r.AccountID], seenT[r.PersonalTenant] = true, true
++&#9;}
++&#9;if len(seenA) != n || len(seenT) != n {
++&#9;&#9;t.Errorf(&quot;distinct accounts/tenants = %d/%d, want %d/%d&quot;, len(seenA), len(seenT), n, n)
++&#9;}
++}
++
++// retrying makes the first `failures` transactions run in full and then lose
++// the commit, as a serializable database does.
++type retrying struct {
++&#9;provision.Store
++&#9;failures int32
++&#9;calls    atomic.Int32
++}
++
++func (r *retrying) InTx(ctx context.Context, fn func(provision.Tx) error) error {
++&#9;if r.calls.Add(1) &lt;= r.failures {
++&#9;&#9;return r.Store.InTx(ctx, func(tx provision.Tx) error {
++&#9;&#9;&#9;if err := fn(tx); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return provision.ErrRetry
++&#9;&#9;})
++&#9;}
++&#9;return r.Store.InTx(ctx, fn)
++}
++
++func TestConflictsAreRetriedAndBounded(t *testing.T) {
++&#9;t.Run(&quot;recovers&quot;, func(t *testing.T) {
++&#9;&#9;m := provisiontest.NewMemory()
++&#9;&#9;pr := newProvisioner(t, &amp;retrying{Store: m, failures: 2}, provision.PolicyPersonal)
++&#9;&#9;res := mustProvision(t, pr, alice())
++&#9;&#9;if !res.HasPersonalTenant() {
++&#9;&#9;&#9;t.Fatalf(&quot;no personal tenant after retries: %v&quot;, res)
++&#9;&#9;}
++&#9;&#9;if a, p := counts(m); a != 1 || p != 1 {
++&#9;&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/1&quot;, a, p)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;gives up and fails closed&quot;, func(t *testing.T) {
++&#9;&#9;m := provisiontest.NewMemory()
++&#9;&#9;store := &amp;retrying{Store: m, failures: 1000}
++&#9;&#9;res, err := newProvisioner(t, store, provision.PolicyPersonal).Provision(context.Background(), alice())
++&#9;&#9;if !errors.Is(err, provision.ErrUnavailable) || !errors.Is(err, provision.ErrRetry) {
++&#9;&#9;&#9;t.Fatalf(&quot;err = %v, want ErrUnavailable wrapping ErrRetry&quot;, err)
++&#9;&#9;}
++&#9;&#9;if res.AccountID != &quot;&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;a result leaked with the error: %v&quot;, res)
++&#9;&#9;}
++&#9;&#9;if got := store.calls.Load(); got &lt; 2 || got &gt; 10 {
++&#9;&#9;&#9;t.Errorf(&quot;transaction ran %d times, want a small bound&quot;, got)
++&#9;&#9;}
++&#9;&#9;if a, p := counts(m); a != 0 || p != 0 {
++&#9;&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want nothing committed&quot;, a, p)
++&#9;&#9;}
++&#9;})
++}
++
++// failingTenant fails the personal tenant step after the account was written.
++type failingTenant struct{ provision.Store }
++
++func (f failingTenant) InTx(ctx context.Context, fn func(provision.Tx) error) error {
++&#9;return f.Store.InTx(ctx, func(tx provision.Tx) error { return fn(brokenTx{tx}) })
++}
++
++type brokenTx struct{ provision.Tx }
++
++func (brokenTx) EnsurePersonalTenant(context.Context, provision.AccountID, tenant.ID) (tenant.ID, error) {
++&#9;return tenant.ID{}, errors.New(&quot;disk full&quot;)
++}
++
++func TestAccountAndTenantAreCreatedInOneTransaction(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;_, err := newProvisioner(t, failingTenant{m}, provision.PolicyPersonal).Provision(context.Background(), alice())
++
++&#9;if !errors.Is(err, provision.ErrUnavailable) {
++&#9;&#9;t.Fatalf(&quot;err = %v, want ErrUnavailable&quot;, err)
++&#9;}
++&#9;if a, p := counts(m); a != 0 || p != 0 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want a full rollback&quot;, a, p)
++&#9;}
++}
++
++type countingStore struct {
++&#9;provision.Store
++&#9;calls atomic.Int32
++}
++
++func (c *countingStore) InTx(ctx context.Context, fn func(provision.Tx) error) error {
++&#9;c.calls.Add(1)
++&#9;return c.Store.InTx(ctx, fn)
++}
++
++func TestUnusableIdentityIsRefusedBeforeTheStore(t *testing.T) {
++&#9;cases := map[string]provision.Identity{
++&#9;&#9;&quot;no issuer&quot;:          {Subject: &quot;s&quot;},
++&#9;&#9;&quot;no subject&quot;:         {Issuer: issuer},
++&#9;&#9;&quot;blank subject&quot;:      {Issuer: issuer, Subject: &quot; \t&quot;},
++&#9;&#9;&quot;control in subject&quot;: {Issuer: issuer, Subject: &quot;a\x00b&quot;},
++&#9;&#9;&quot;newline in issuer&quot;:  {Issuer: issuer + &quot;\n&quot;, Subject: &quot;s&quot;},
++&#9;&#9;&quot;invalid utf-8&quot;:      {Issuer: issuer, Subject: &quot;a\xffb&quot;},
++&#9;&#9;&quot;subject too long&quot;:   {Issuer: issuer, Subject: strings.Repeat(&quot;s&quot;, 256)},
++&#9;&#9;&quot;issuer too long&quot;:    {Issuer: strings.Repeat(&quot;i&quot;, 2049), Subject: &quot;s&quot;},
++&#9;}
++&#9;for name, id := range cases {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;store := &amp;countingStore{Store: provisiontest.NewMemory()}
++&#9;&#9;&#9;_, err := newProvisioner(t, store, provision.PolicyPersonal).Provision(context.Background(), id)
++&#9;&#9;&#9;if !errors.Is(err, provision.ErrInvalidIdentity) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;err = %v, want ErrInvalidIdentity&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if store.calls.Load() != 0 {
++&#9;&#9;&#9;&#9;t.Error(&quot;the store was called for an unusable identity&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestPolicyAndStoreAreRequired(t *testing.T) {
++&#9;for _, bad := range []string{&quot;&quot;, &quot;PERSONAL&quot;, &quot;all&quot;, &quot;personal,groups&quot;, &quot; groups&quot;} {
++&#9;&#9;if _, err := provision.ParsePolicy(bad); !errors.Is(err, provision.ErrInvalidPolicy) {
++&#9;&#9;&#9;t.Errorf(&quot;ParsePolicy(%q) err = %v, want ErrInvalidPolicy&quot;, bad, err)
++&#9;&#9;}
++&#9;}
++&#9;for _, good := range []provision.Policy{provision.PolicyPersonal, provision.PolicyGroups, provision.PolicyBoth} {
++&#9;&#9;if p, err := provision.ParsePolicy(string(good)); err != nil || p != good {
++&#9;&#9;&#9;t.Errorf(&quot;ParsePolicy(%q) = %q, %v&quot;, good, p, err)
++&#9;&#9;}
++&#9;}
++&#9;if _, err := provision.New(provisiontest.NewMemory(), &quot;&quot;); !errors.Is(err, provision.ErrInvalidPolicy) {
++&#9;&#9;t.Errorf(&quot;New with the zero policy err = %v, want ErrInvalidPolicy&quot;, err)
++&#9;}
++&#9;if _, err := provision.New(nil, provision.PolicyPersonal); err == nil {
++&#9;&#9;t.Error(&quot;New accepted a nil store&quot;)
++&#9;}
++}
++
++func TestIDsAreRandomCanonicalAndNotDerivedFromClaims(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;pr := newProvisioner(t, m, provision.PolicyPersonal)
++&#9;seen := map[string]bool{}
++&#9;for i := 0; i &lt; 200; i++ {
++&#9;&#9;res := mustProvision(t, pr, provision.Identity{Issuer: issuer, Subject: fmt.Sprintf(&quot;u%d&quot;, i)})
++&#9;&#9;if _, err := tenant.Parse(string(res.AccountID)); err != nil {
++&#9;&#9;&#9;t.Fatalf(&quot;account id %q is not canonical: %v&quot;, res.AccountID, err)
++&#9;&#9;}
++&#9;&#9;if seen[string(res.AccountID)] || seen[res.PersonalTenant.String()] {
++&#9;&#9;&#9;t.Fatal(&quot;an id was reused&quot;)
++&#9;&#9;}
++&#9;&#9;seen[string(res.AccountID)], seen[res.PersonalTenant.String()] = true, true
++&#9;}
++
++&#9;// The same claims on a fresh store must not give the same ids.
++&#9;a := mustProvision(t, newProvisioner(t, provisiontest.NewMemory(), provision.PolicyPersonal), alice())
++&#9;b := mustProvision(t, newProvisioner(t, provisiontest.NewMemory(), provision.PolicyPersonal), alice())
++&#9;if a.PersonalTenant == b.PersonalTenant || a.AccountID == b.AccountID {
++&#9;&#9;t.Error(&quot;ids are a function of the claims&quot;)
++&#9;}
++}
++
++func TestBadGeneratedIDFailsClosed(t *testing.T) {
++&#9;for name, gen := range map[string]provision.IDGenerator{
++&#9;&#9;&quot;not a uuid&quot;:  func() (string, error) { return &quot;tenant-1&quot;, nil },
++&#9;&#9;&quot;nil uuid&quot;:    func() (string, error) { return &quot;00000000-0000-0000-0000-000000000000&quot;, nil },
++&#9;&#9;&quot;upper case&quot;:  func() (string, error) { return &quot;AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA&quot;, nil },
++&#9;&#9;&quot;rng failure&quot;: func() (string, error) { return &quot;&quot;, errors.New(&quot;no entropy&quot;) },
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;m := provisiontest.NewMemory()
++&#9;&#9;&#9;_, err := newProvisioner(t, m, provision.PolicyPersonal, provision.WithIDGenerator(gen)).Provision(context.Background(), alice())
++&#9;&#9;&#9;if !errors.Is(err, provision.ErrUnavailable) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;err = %v, want ErrUnavailable&quot;, err)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if a, p := counts(m); a != 0 || p != 0 {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 0/0&quot;, a, p)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestCanceledContextTouchesNothing(t *testing.T) {
++&#9;store := &amp;countingStore{Store: provisiontest.NewMemory()}
++&#9;ctx, cancel := context.WithCancel(context.Background())
++&#9;cancel()
++&#9;_, err := newProvisioner(t, store, provision.PolicyPersonal).Provision(ctx, alice())
++
++&#9;if !errors.Is(err, provision.ErrUnavailable) || !errors.Is(err, context.Canceled) {
++&#9;&#9;t.Errorf(&quot;err = %v, want ErrUnavailable wrapping context.Canceled&quot;, err)
++&#9;}
++&#9;if store.calls.Load() != 0 {
++&#9;&#9;t.Error(&quot;the store was called with a canceled context&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisiontest/contract.go#L14">gateway/internal/provision/provisiontest/contract.go:14</a><details><summary>Source changes · +171 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/contract.go b/gateway/internal/provision/provisiontest/contract.go
+new file mode 100644
+index 0000000..5056d60
+--- /dev/null
++++ b/gateway/internal/provision/provisiontest/contract.go
+@@ -0,0 +1,171 @@
++package provisiontest
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++func uuid(n int) string { return fmt.Sprintf(&quot;00000000-0000-4000-8000-%012x&quot;, n) }
++
++func tid(t *testing.T, n int) tenant.ID {
++&#9;t.Helper()
++&#9;id, err := tenant.Parse(uuid(n))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++// RunStoreContract checks the behaviour the provision package relies on. The
++// real store must pass it, against a database with the production schema (#4),
++// before Provision is wired to it. newStore must return an empty store.
++func RunStoreContract(t *testing.T, newStore func(t *testing.T) provision.Store) {
++&#9;ctx := context.Background()
++
++&#9;upsert := func(t *testing.T, s provision.Store, issuer, subject string, cand int) provision.AccountID {
++&#9;&#9;t.Helper()
++&#9;&#9;var id provision.AccountID
++&#9;&#9;err := s.InTx(ctx, func(tx provision.Tx) error {
++&#9;&#9;&#9;var err error
++&#9;&#9;&#9;id, err = tx.UpsertAccount(ctx, provision.AccountUpsert{
++&#9;&#9;&#9;&#9;Issuer: issuer, Subject: subject,
++&#9;&#9;&#9;&#9;CandidateID: provision.AccountID(uuid(cand)),
++&#9;&#9;&#9;})
++&#9;&#9;&#9;return err
++&#9;&#9;})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return id
++&#9;}
++&#9;ensure := func(t *testing.T, s provision.Store, owner provision.AccountID, cand int) tenant.ID {
++&#9;&#9;t.Helper()
++&#9;&#9;var id tenant.ID
++&#9;&#9;err := s.InTx(ctx, func(tx provision.Tx) error {
++&#9;&#9;&#9;var err error
++&#9;&#9;&#9;id, err = tx.EnsurePersonalTenant(ctx, owner, tid(t, cand))
++&#9;&#9;&#9;return err
++&#9;&#9;})
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return id
++&#9;}
++
++&#9;t.Run(&quot;upsert is keyed by the exact issuer and subject pair&quot;, func(t *testing.T) {
++&#9;&#9;s := newStore(t)
++&#9;&#9;a := upsert(t, s, &quot;https://idp/realm&quot;, &quot;sub-1&quot;, 1)
++&#9;&#9;if again := upsert(t, s, &quot;https://idp/realm&quot;, &quot;sub-1&quot;, 2); again != a {
++&#9;&#9;&#9;t.Errorf(&quot;same pair, new candidate: %s, want %s&quot;, again, a)
++&#9;&#9;}
++&#9;&#9;if other := upsert(t, s, &quot;https://idp/realm&quot;, &quot;sub-2&quot;, 3); other == a {
++&#9;&#9;&#9;t.Error(&quot;other subject joined the same account&quot;)
++&#9;&#9;}
++&#9;&#9;if other := upsert(t, s, &quot;https://other-idp/realm&quot;, &quot;sub-1&quot;, 4); other == a {
++&#9;&#9;&#9;t.Error(&quot;same subject, other issuer joined the same account&quot;)
++&#9;&#9;}
++&#9;&#9;if other := upsert(t, s, &quot;https://idp/realm&quot;, &quot;SUB-1&quot;, 5); other == a {
++&#9;&#9;&#9;t.Error(&quot;a case variant of the subject joined the same account&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;pairs that collide when concatenated stay distinct&quot;, func(t *testing.T) {
++&#9;&#9;s := newStore(t)
++&#9;&#9;a := upsert(t, s, &quot;a|b&quot;, &quot;c&quot;, 1)
++&#9;&#9;b := upsert(t, s, &quot;a&quot;, &quot;b|c&quot;, 2)
++&#9;&#9;c := upsert(t, s, &quot;a/b&quot;, &quot;c&quot;, 3)
++&#9;&#9;if a == b || a == c || b == c {
++&#9;&#9;&#9;t.Errorf(&quot;ambiguous keys merged: %s %s %s&quot;, a, b, c)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;personal tenant is one per owner and the first writer wins&quot;, func(t *testing.T) {
++&#9;&#9;s := newStore(t)
++&#9;&#9;owner := upsert(t, s, &quot;i&quot;, &quot;s&quot;, 1)
++&#9;&#9;first := ensure(t, s, owner, 10)
++&#9;&#9;if again := ensure(t, s, owner, 11); again != first {
++&#9;&#9;&#9;t.Errorf(&quot;second ensure returned %s, want %s&quot;, again, first)
++&#9;&#9;}
++&#9;&#9;other := upsert(t, s, &quot;i&quot;, &quot;s2&quot;, 2)
++&#9;&#9;if t2 := ensure(t, s, other, 12); t2 == first {
++&#9;&#9;&#9;t.Error(&quot;two owners share a personal tenant&quot;)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;a failed transaction leaves nothing behind&quot;, func(t *testing.T) {
++&#9;&#9;s := newStore(t)
++&#9;&#9;boom := errors.New(&quot;boom&quot;)
++&#9;&#9;err := s.InTx(ctx, func(tx provision.Tx) error {
++&#9;&#9;&#9;owner, err := tx.UpsertAccount(ctx, provision.AccountUpsert{Issuer: &quot;i&quot;, Subject: &quot;s&quot;, CandidateID: provision.AccountID(uuid(1))})
++&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if _, err := tx.EnsurePersonalTenant(ctx, owner, tid(t, 10)); err != nil {
++&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;}
++&#9;&#9;&#9;return boom
++&#9;&#9;})
++&#9;&#9;if !errors.Is(err, boom) {
++&#9;&#9;&#9;t.Fatalf(&quot;InTx error = %v, want boom&quot;, err)
++&#9;&#9;}
++&#9;&#9;if got := upsert(t, s, &quot;i&quot;, &quot;s&quot;, 2); got != provision.AccountID(uuid(2)) {
++&#9;&#9;&#9;t.Errorf(&quot;rolled back account survived as %s&quot;, got)
++&#9;&#9;}
++&#9;&#9;if got := ensure(t, s, provision.AccountID(uuid(2)), 11); got != tid(t, 11) {
++&#9;&#9;&#9;t.Errorf(&quot;rolled back tenant survived as %s&quot;, got)
++&#9;&#9;}
++&#9;})
++
++&#9;t.Run(&quot;concurrent logins of one identity end with one account and one tenant&quot;, func(t *testing.T) {
++&#9;&#9;s := newStore(t)
++&#9;&#9;const n = 32
++&#9;&#9;accounts := make([]provision.AccountID, n)
++&#9;&#9;tenants := make([]tenant.ID, n)
++&#9;&#9;start := make(chan struct{})
++&#9;&#9;var wg sync.WaitGroup
++&#9;&#9;errs := make(chan error, n)
++&#9;&#9;for i := 0; i &lt; n; i++ {
++&#9;&#9;&#9;wg.Add(1)
++&#9;&#9;&#9;go func() {
++&#9;&#9;&#9;&#9;defer wg.Done()
++&#9;&#9;&#9;&#9;&lt;-start
++&#9;&#9;&#9;&#9;for attempt := 0; attempt &lt; 8; attempt++ {
++&#9;&#9;&#9;&#9;&#9;err := s.InTx(ctx, func(tx provision.Tx) error {
++&#9;&#9;&#9;&#9;&#9;&#9;a, err := tx.UpsertAccount(ctx, provision.AccountUpsert{Issuer: &quot;i&quot;, Subject: &quot;s&quot;, CandidateID: provision.AccountID(uuid(100 + i))})
++&#9;&#9;&#9;&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;&#9;&#9;accounts[i] = a
++&#9;&#9;&#9;&#9;&#9;&#9;tenants[i], err = tx.EnsurePersonalTenant(ctx, a, tid(t, 200+i))
++&#9;&#9;&#9;&#9;&#9;&#9;return err
++&#9;&#9;&#9;&#9;&#9;})
++&#9;&#9;&#9;&#9;&#9;if errors.Is(err, provision.ErrRetry) {
++&#9;&#9;&#9;&#9;&#9;&#9;continue
++&#9;&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;&#9;if err != nil {
++&#9;&#9;&#9;&#9;&#9;&#9;errs &lt;- err
++&#9;&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;&#9;errs &lt;- errors.New(&quot;still conflicting after 8 attempts&quot;)
++&#9;&#9;&#9;}()
++&#9;&#9;}
++&#9;&#9;close(start)
++&#9;&#9;wg.Wait()
++&#9;&#9;close(errs)
++&#9;&#9;for err := range errs {
++&#9;&#9;&#9;t.Error(err)
++&#9;&#9;}
++&#9;&#9;for i := 1; i &lt; n; i++ {
++&#9;&#9;&#9;if accounts[i] != accounts[0] || tenants[i] != tenants[0] {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;login %d got %s/%s, login 0 got %s/%s&quot;, i, accounts[i], tenants[i], accounts[0], tenants[0])
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;})
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisiontest/memory.go#L27">gateway/internal/provision/provisiontest/memory.go:27</a><details><summary>Source changes · +150 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/memory.go b/gateway/internal/provision/provisiontest/memory.go
+new file mode 100644
+index 0000000..7386bfb
+--- /dev/null
++++ b/gateway/internal/provision/provisiontest/memory.go
+@@ -0,0 +1,150 @@
++// Package provisiontest holds the in-memory Store used by the provision tests
++// and the conformance suite that any real Store must pass.
++package provisiontest
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;sync&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++type key struct{ issuer, subject string } // a struct key cannot collide like &quot;a|b&quot;+&quot;c&quot;
++
++// AccountRecord is what Memory keeps for an account: its id and nothing else.
++type AccountRecord struct {
++&#9;ID provision.AccountID
++}
++
++type state struct {
++&#9;accounts map[key]AccountRecord
++&#9;personal map[provision.AccountID]tenant.ID
++&#9;tenants  map[tenant.ID]provision.AccountID
++}
++
++func newState() *state {
++&#9;return &amp;state{
++&#9;&#9;accounts: map[key]AccountRecord{},
++&#9;&#9;personal: map[provision.AccountID]tenant.ID{},
++&#9;&#9;tenants:  map[tenant.ID]provision.AccountID{},
++&#9;}
++}
++
++func (s *state) clone() *state {
++&#9;c := newState()
++&#9;for k, v := range s.accounts {
++&#9;&#9;c.accounts[k] = v
++&#9;}
++&#9;for k, v := range s.personal {
++&#9;&#9;c.personal[k] = v
++&#9;}
++&#9;for k, v := range s.tenants {
++&#9;&#9;c.tenants[k] = v
++&#9;}
++&#9;return c
++}
++
++// Memory is a Store whose transactions are serialized and atomic: a failed
++// InTx leaves no trace.
++type Memory struct {
++&#9;mu    sync.Mutex // serializes transactions
++&#9;data  *state
++&#9;loose bool
++&#9;opMu  sync.Mutex // loose mode: makes each single operation atomic
++}
++
++// NewMemory returns a serializable in-memory store.
++func NewMemory() *Memory { return &amp;Memory{data: newState()} }
++
++// NewLooseMemory returns a store that gives only per-operation atomicity, like
++// separate autocommit upserts: transactions run concurrently and a failed one
++// is NOT rolled back. It exists to show that Provision stays correct with just
++// the unique-key semantics of Tx, and must not be used as a conformance model.
++func NewLooseMemory() *Memory { return &amp;Memory{data: newState(), loose: true} }
++
++// InTx implements provision.Store.
++func (m *Memory) InTx(ctx context.Context, fn func(provision.Tx) error) error {
++&#9;if err := ctx.Err(); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;if m.loose {
++&#9;&#9;return fn(&amp;tx{m: m, s: m.data, lock: &amp;m.opMu})
++&#9;}
++&#9;m.mu.Lock()
++&#9;defer m.mu.Unlock()
++&#9;work := m.data.clone()
++&#9;if err := fn(&amp;tx{m: m, s: work}); err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;m.data = work
++&#9;return nil
++}
++
++// Counts returns the number of accounts and of personal tenants stored.
++func (m *Memory) Counts() (accounts, personalTenants int) {
++&#9;m.mu.Lock()
++&#9;defer m.mu.Unlock()
++&#9;m.opMu.Lock()
++&#9;defer m.opMu.Unlock()
++&#9;return len(m.data.accounts), len(m.data.personal)
++}
++
++// Account returns the stored account for the exact pair (issuer, subject).
++func (m *Memory) Account(issuer, subject string) (AccountRecord, bool) {
++&#9;m.mu.Lock()
++&#9;defer m.mu.Unlock()
++&#9;m.opMu.Lock()
++&#9;defer m.opMu.Unlock()
++&#9;r, ok := m.data.accounts[key{issuer, subject}]
++&#9;return r, ok
++}
++
++type tx struct {
++&#9;m    *Memory
++&#9;s    *state
++&#9;lock *sync.Mutex // nil when the whole transaction is already serialized
++}
++
++func (t *tx) do(f func()) {
++&#9;if t.lock != nil {
++&#9;&#9;t.lock.Lock()
++&#9;&#9;defer t.lock.Unlock()
++&#9;}
++&#9;f()
++}
++
++func (t *tx) UpsertAccount(_ context.Context, a provision.AccountUpsert) (id provision.AccountID, err error) {
++&#9;t.do(func() {
++&#9;&#9;k := key{a.Issuer, a.Subject}
++&#9;&#9;rec, ok := t.s.accounts[k]
++&#9;&#9;if !ok {
++&#9;&#9;&#9;if a.CandidateID == &quot;&quot; {
++&#9;&#9;&#9;&#9;err = errors.New(&quot;provisiontest: empty candidate account id&quot;)
++&#9;&#9;&#9;&#9;return
++&#9;&#9;&#9;}
++&#9;&#9;&#9;rec.ID = a.CandidateID
++&#9;&#9;}
++&#9;&#9;t.s.accounts[k] = rec
++&#9;&#9;id = rec.ID
++&#9;})
++&#9;return id, err
++}
++
++func (t *tx) EnsurePersonalTenant(_ context.Context, owner provision.AccountID, candidate tenant.ID) (id tenant.ID, err error) {
++&#9;t.do(func() {
++&#9;&#9;if existing, ok := t.s.personal[owner]; ok {
++&#9;&#9;&#9;id = existing
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;if _, taken := t.s.tenants[candidate]; taken {
++&#9;&#9;&#9;err = errors.New(&quot;provisiontest: tenant id already in use&quot;)
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;t.s.personal[owner] = candidate
++&#9;&#9;t.s.tenants[candidate] = owner
++&#9;&#9;id = candidate
++&#9;})
++&#9;return id, err
++}</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/provisiontest/memory_test.go#L10">gateway/internal/provision/provisiontest/memory_test.go:10</a><details><summary>Source changes · +12 −0</summary><pre>diff --git a/gateway/internal/provision/provisiontest/memory_test.go b/gateway/internal/provision/provisiontest/memory_test.go
+new file mode 100644
+index 0000000..d39821e
+--- /dev/null
++++ b/gateway/internal/provision/provisiontest/memory_test.go
+@@ -0,0 +1,12 @@
++package provisiontest_test
++
++import (
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/provisiontest&quot;
++)
++
++func TestMemoryPassesTheStoreContract(t *testing.T) {
++&#9;provisiontest.RunStoreContract(t, func(*testing.T) provision.Store { return provisiontest.NewMemory() })
++}</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/session.go#L17">gateway/internal/provision/session.go:17</a><details><summary>Source changes · +62 −0</summary><pre>diff --git a/gateway/internal/provision/session.go b/gateway/internal/provision/session.go
+new file mode 100644
+index 0000000..b6e0fc3
+--- /dev/null
++++ b/gateway/internal/provision/session.go
+@@ -0,0 +1,62 @@
++package provision
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
++)
++
++type resultKey struct{}
++
++// ResultFromContext returns the provisioning Result that NewSessionCreator
++// attached to the context it passes to the downstream SessionCreator. The
++// downstream session layer (#6) uses it to bind the session to the account and
++// its tenants. ok is false for any other context.
++func ResultFromContext(ctx context.Context) (Result, bool) {
++&#9;r, ok := ctx.Value(resultKey{}).(Result)
++&#9;return r, ok
++}
++
++type sessionCreator struct {
++&#9;p    *Provisioner
++&#9;next oidc.SessionCreator
++}
++
++// NewSessionCreator wraps next, the session layer (#6), so that no session is
++// created before the account and its tenants exist. For each verified login it
++// provisions the account keyed by (issuer, subject), then delegates to next
++// with the Result in the context (see ResultFromContext).
++//
++// Any provisioning error is returned as is and next is not called: the OIDC
++// callback then refuses the login, so there is never a session without a
++// provisioned account and never a degraded mode. The error text is static (see
++// ErrInvalidIdentity and ErrUnavailable). The email, name and other claims of
++// oidc.Login are ignored: only Issuer, Subject and Groups are read, and the
++// tokens are never touched.
++//
++// If next fails after provisioning, the account is kept: provisioning is
++// idempotent, so the next login returns the same ids.
++func NewSessionCreator(p *Provisioner, next oidc.SessionCreator) (oidc.SessionCreator, error) {
++&#9;if p == nil {
++&#9;&#9;return nil, errors.New(&quot;provision: nil provisioner&quot;)
++&#9;}
++&#9;if next == nil {
++&#9;&#9;return nil, errors.New(&quot;provision: nil session creator&quot;)
++&#9;}
++&#9;return &amp;sessionCreator{p: p, next: next}, nil
++}
++
++// CreateSession implements oidc.SessionCreator.
++func (s *sessionCreator) CreateSession(ctx context.Context, w http.ResponseWriter, r *http.Request, login oidc.Login) error {
++&#9;res, err := s.p.Provision(ctx, Identity{
++&#9;&#9;Issuer:  login.Identity.Issuer,
++&#9;&#9;Subject: login.Identity.Subject,
++&#9;&#9;Groups:  login.Identity.Groups,
++&#9;})
++&#9;if err != nil {
++&#9;&#9;return err
++&#9;}
++&#9;return s.next.CreateSession(context.WithValue(ctx, resultKey{}, res), w, r, login)
++}</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/session_test.go#L24">gateway/internal/provision/session_test.go:24</a><details><summary>Source changes · +164 −0</summary><pre>diff --git a/gateway/internal/provision/session_test.go b/gateway/internal/provision/session_test.go
+new file mode 100644
+index 0000000..3a505ee
+--- /dev/null
++++ b/gateway/internal/provision/session_test.go
+@@ -0,0 +1,164 @@
++package provision_test
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;reflect&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision/provisiontest&quot;
++)
++
++// recorder is the downstream SessionCreator (#6): it records what it was given.
++type recorder struct {
++&#9;calls   int
++&#9;result  provision.Result
++&#9;hasRes  bool
++&#9;failure error
++}
++
++func (r *recorder) CreateSession(ctx context.Context, w http.ResponseWriter, _ *http.Request, _ oidc.Login) error {
++&#9;r.calls++
++&#9;r.result, r.hasRes = provision.ResultFromContext(ctx)
++&#9;if r.failure != nil {
++&#9;&#9;return r.failure
++&#9;}
++&#9;http.SetCookie(w, &amp;http.Cookie{Name: &quot;sid&quot;, Value: &quot;opaque&quot;})
++&#9;return nil
++}
++
++func oidcLogin(subject, email string, groups ...string) oidc.Login {
++&#9;return oidc.Login{Identity: oidc.Identity{
++&#9;&#9;Issuer: issuer, Subject: subject, Email: email, EmailVerified: true, Name: &quot;Alice&quot;, Groups: groups,
++&#9;}}
++}
++
++func newSessions(t *testing.T, s provision.Store, policy provision.Policy, next oidc.SessionCreator) oidc.SessionCreator {
++&#9;t.Helper()
++&#9;sc, err := provision.NewSessionCreator(newProvisioner(t, s, policy), next)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return sc
++}
++
++func login(sc oidc.SessionCreator, l oidc.Login) (*httptest.ResponseRecorder, error) {
++&#9;w := httptest.NewRecorder()
++&#9;return w, sc.CreateSession(context.Background(), w, httptest.NewRequest(http.MethodGet, &quot;/callback&quot;, nil), l)
++}
++
++func TestSessionIsCreatedOnlyAfterProvisioning(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;next := &amp;recorder{}
++&#9;w, err := login(newSessions(t, m, provision.PolicyBoth, next), oidcLogin(&quot;sub-alice&quot;, &quot;alice@example.test&quot;, &quot;/team-b&quot;, &quot;/team-a&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;if next.calls != 1 || !next.hasRes || next.result.AccountID == &quot;&quot; || !next.result.HasPersonalTenant() {
++&#9;&#9;t.Fatalf(&quot;downstream got %d call(s), result %v (present %v); want one call with an account and a personal tenant&quot;, next.calls, next.result, next.hasRes)
++&#9;}
++&#9;if want := []string{&quot;/team-a&quot;, &quot;/team-b&quot;}; !reflect.DeepEqual(next.result.Groups, want) {
++&#9;&#9;t.Errorf(&quot;groups = %v, want %v&quot;, next.result.Groups, want)
++&#9;}
++&#9;if len(w.Result().Cookies()) != 1 {
++&#9;&#9;t.Error(&quot;the downstream session cookie was not set&quot;)
++&#9;}
++&#9;if a, p := m.Counts(); a != 1 || p != 1 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/1&quot;, a, p)
++&#9;}
++}
++
++func TestChangingEmailAtTheProviderKeepsTheSameSpace(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;next := &amp;recorder{}
++&#9;sc := newSessions(t, m, provision.PolicyPersonal, next)
++
++&#9;if _, err := login(sc, oidcLogin(&quot;sub-alice&quot;, &quot;alice@example.test&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;before := next.result
++&#9;if _, err := login(sc, oidcLogin(&quot;sub-alice&quot;, &quot;alice.new@example.test&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++
++&#9;if !reflect.DeepEqual(next.result, before) {
++&#9;&#9;t.Errorf(&quot;after the email change %v, want %v&quot;, next.result, before)
++&#9;}
++&#9;if a, p := m.Counts(); a != 1 || p != 1 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/1&quot;, a, p)
++&#9;}
++}
++
++func TestGroupsOnlyLoginHasNoPersonalSpace(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;next := &amp;recorder{}
++&#9;if _, err := login(newSessions(t, m, provision.PolicyGroups, next), oidcLogin(&quot;sub-alice&quot;, &quot;&quot;, &quot;/team-a&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if next.result.HasPersonalTenant() {
++&#9;&#9;t.Errorf(&quot;groups policy gave the personal tenant %s&quot;, next.result.PersonalTenant)
++&#9;}
++&#9;if a, p := m.Counts(); a != 1 || p != 0 {
++&#9;&#9;t.Errorf(&quot;accounts/personal tenants = %d/%d, want 1/0&quot;, a, p)
++&#9;}
++}
++
++func TestNoSessionIsCreatedWhenProvisioningFails(t *testing.T) {
++&#9;cases := map[string]struct {
++&#9;&#9;store provision.Store
++&#9;&#9;login oidc.Login
++&#9;&#9;want  error
++&#9;}{
++&#9;&#9;&quot;store down&quot;:       {leakyStore{}, oidcLogin(&quot;sub-alice&quot;, &quot;&quot;), provision.ErrUnavailable},
++&#9;&#9;&quot;unusable subject&quot;: {provisiontest.NewMemory(), oidcLogin(&quot;&quot;, &quot;&quot;), provision.ErrInvalidIdentity},
++&#9;}
++&#9;for name, c := range cases {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;next := &amp;recorder{}
++&#9;&#9;&#9;w, err := login(newSessions(t, c.store, provision.PolicyPersonal, next), c.login)
++
++&#9;&#9;&#9;if !errors.Is(err, c.want) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;err = %v, want %v&quot;, err, c.want)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;assertNoSecret(t, &quot;session error&quot;, err.Error())
++&#9;&#9;&#9;if next.calls != 0 {
++&#9;&#9;&#9;&#9;t.Error(&quot;a session was created without a provisioned account&quot;)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if len(w.Header()) != 0 || w.Body.Len() != 0 {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;the response was touched: headers %v&quot;, w.Header())
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestDownstreamFailureIsReturnedAndAccountStaysIdempotent(t *testing.T) {
++&#9;m := provisiontest.NewMemory()
++&#9;boom := errors.New(&quot;boom&quot;)
++&#9;failing := &amp;recorder{failure: boom}
++&#9;if _, err := login(newSessions(t, m, provision.PolicyPersonal, failing), oidcLogin(&quot;sub-alice&quot;, &quot;&quot;)); !errors.Is(err, boom) {
++&#9;&#9;t.Fatalf(&quot;err = %v, want the downstream error&quot;, err)
++&#9;}
++
++&#9;ok := &amp;recorder{}
++&#9;if _, err := login(newSessions(t, m, provision.PolicyPersonal, ok), oidcLogin(&quot;sub-alice&quot;, &quot;&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;if !reflect.DeepEqual(ok.result, failing.result) {
++&#9;&#9;t.Errorf(&quot;retry after a failed session got %v, want the same space %v&quot;, ok.result, failing.result)
++&#9;}
++}
++
++func TestSessionCreatorRequiresItsParts(t *testing.T) {
++&#9;pr := newProvisioner(t, provisiontest.NewMemory(), provision.PolicyPersonal)
++&#9;if _, err := provision.NewSessionCreator(nil, &amp;recorder{}); err == nil {
++&#9;&#9;t.Error(&quot;a nil provisioner was accepted&quot;)
++&#9;}
++&#9;if _, err := provision.NewSessionCreator(pr, nil); err == nil {
++&#9;&#9;t.Error(&quot;a nil downstream creator was accepted&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5ae122cdd96ae9df2b368bf5becb83771aa02963/gateway/internal/provision/store.go#L33">gateway/internal/provision/store.go:33</a><details><summary>Source changes · +79 −0</summary><pre>diff --git a/gateway/internal/provision/store.go b/gateway/internal/provision/store.go
+new file mode 100644
+index 0000000..fcf7413
+--- /dev/null
++++ b/gateway/internal/provision/store.go
+@@ -0,0 +1,79 @@
++package provision
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;errors&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// AccountID identifies a gateway account. It is an opaque canonical UUID
++// generated by the gateway, never derived from the OIDC claims.
++type AccountID string
++
++// Errors returned by Provision. Their text is static: it never contains an
++// issuer, a subject, an email, a group or the text of a store failure.
++var (
++&#9;// ErrInvalidIdentity reports an identity that cannot key an account.
++&#9;ErrInvalidIdentity = errors.New(&quot;provision: invalid identity&quot;)
++&#9;// ErrInvalidPolicy reports an unknown or missing tenant policy.
++&#9;ErrInvalidPolicy = errors.New(&quot;provision: invalid tenant policy&quot;)
++&#9;// ErrUnavailable reports that provisioning could not complete. The caller
++&#9;// must refuse the login: there is no degraded mode. The underlying cause is
++&#9;// reachable with errors.Unwrap but is deliberately not part of Error().
++&#9;ErrUnavailable = errors.New(&quot;provision: unavailable&quot;)
++&#9;// ErrRetry is returned by Store.InTx when the transaction lost a conflict
++&#9;// (serialization failure, deadlock) and may be re-run from the start.
++&#9;ErrRetry = errors.New(&quot;provision: transaction conflict&quot;)
++)
++
++// unavailableError hides the cause text but keeps it for errors.Is/As.
++type unavailableError struct{ cause error }
++
++func (e *unavailableError) Error() string        { return ErrUnavailable.Error() }
++func (e *unavailableError) Unwrap() error        { return e.cause }
++func (e *unavailableError) Is(target error) bool { return target == ErrUnavailable }
++
++// AccountUpsert is the input of Tx.UpsertAccount.
++type AccountUpsert struct {
++&#9;Issuer  string
++&#9;Subject string
++&#9;// CandidateID is used only if the account does not exist yet. When the
++&#9;// account already exists (including when a concurrent login created it
++&#9;// first) the stored id wins and CandidateID is discarded.
++&#9;CandidateID AccountID
++}
++
++// Store is the narrow transactional seam to the tenant membership storage.
++// This package contains no SQL and no schema: pgstore implements Store on the
++// #4 schema and must satisfy the contract documented on each method and
++// exercised by provisiontest.RunStoreContract.
++type Store interface {
++&#9;// InTx runs fn in one transaction. The transaction commits only if fn
++&#9;// returns nil; any error from fn rolls back every write made through tx.
++&#9;// A conflict that the caller may retry (serialization failure, deadlock)
++&#9;// must be reported as ErrRetry, from fn or from the commit. fn may run more
++&#9;// than once, so it must not have side effects outside tx.
++&#9;InTx(ctx context.Context, fn func(tx Tx) error) error
++}
++
++// Tx is the set of writes a login needs. Each method must be atomic and free
++// of any read-then-write window: under concurrent transactions two logins of
++// the same identity must end with one account and one personal tenant, which
++// the store guarantees with unique constraints, not with application locks.
++type Tx interface {
++&#9;// UpsertAccount returns the id of the account keyed by the exact pair
++&#9;// (Issuer, Subject), creating it if it does not exist. The key is the
++&#9;// pair, compared byte for byte, with no normalisation and no concatenation
++&#9;// that could make two pairs collide. Nothing else about the person is
++&#9;// stored. When several transactions create the same pair at once, exactly
++&#9;// one account survives and no other account row is left behind.
++&#9;UpsertAccount(ctx context.Context, a AccountUpsert) (AccountID, error)
++
++&#9;// EnsurePersonalTenant returns the personal tenant of owner, creating it
++&#9;// with candidate as id if the owner has none. There is at most one personal
++&#9;// tenant per account. The owner is its only member, recorded in the same
++&#9;// transaction, and the store must reject any later attempt to add another
++&#9;// member to a personal tenant.
++&#9;EnsurePersonalTenant(ctx context.Context, owner AccountID, candidate tenant.ID) (tenant.ID, error)
++}</pre></details></section>
+</main>
