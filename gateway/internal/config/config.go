@@ -19,6 +19,7 @@
 //	GATEWAY_OIDC_CLIENT_SECRET       optional secret of a confidential client
 //	GATEWAY_PUBLIC_ORIGIN            https origin browsers use, scheme://host[:port]
 //	GATEWAY_ACCOUNT_POLICY           personal, groups or both (no default)
+//	GATEWAY_GROUP_CREATORS           optional JSON array of [issuer, subject] pairs
 //	GATEWAY_DATABASE_URL             PostgreSQL DSN (secret)
 //	GATEWAY_SESSION_KEY              standard base64 of at least 32 random bytes (secret)
 //	GATEWAY_MAX_SESSIONS             positive capacity of the shared session store

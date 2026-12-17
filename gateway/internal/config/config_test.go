@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/config"
+	"github.com/pcolson-inherent/openhands/gateway/internal/groups"
 	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
 )
 
@@ -255,6 +256,38 @@ func TestBrowserOriginPorts(t *testing.T) {
 		want := "https://canvas.example" + suffix
 		if err != nil || cfg.Auth.PublicOrigin != want || cfg.Auth.RedirectURL != want+"/auth/callback" {
 			t.Errorf("port %s: origin %q, err %v", port, cfg.Auth.PublicOrigin, err)
+		}
+	}
+}
+
+func TestGroupCreationRequiresAnExplicitIdentity(t *testing.T) {
+	const issuer = "https://sso.example/realms/openhands"
+	const key = "GATEWAY_GROUP_CREATORS"
+	const subject = "private-subject"
+	for _, tc := range []struct {
+		raw            string
+		valid, allowed bool
+	}{
+		{"", true, false}, {"[]", true, false},
+		{`[["https://sso.example/realms/openhands","private-subject"]]`, true, true},
+		{`[["https://other.example","private-subject"]]`, false, false},
+		{`[["https://sso.example/realms/openhands",""]]`, false, false},
+		{`[["private-subject"]]`, false, false},
+		{`null`, false, false},
+	} {
+		cfg, err := config.Load(env(managedEnv(map[string]string{key: tc.raw})))
+		if (err == nil) != tc.valid || strings.Contains(fmt.Sprint(err, cfg), subject) {
+			t.Fatalf("invalid result or leaked subject for %q", tc.raw)
+		}
+		if err != nil {
+			continue
+		}
+		check := cfg.Auth.GroupCreators.AuthorizeGroupCreation
+		if (check(t.Context(), groups.Identity{Issuer: issuer, Subject: subject}) == nil) != tc.allowed {
+			t.Errorf("wrong creation permission for %q", tc.raw)
+		}
+		if check(t.Context(), groups.Identity{Issuer: "https://other.example", Subject: subject}) == nil {
+			t.Fatal("cross-issuer authorization")
 		}
 	}
 }

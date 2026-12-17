@@ -5,15 +5,6 @@
 // github.com/jackc/pgx/v5/stdlib in the gateway module) and owns its pool and
 // lifetime. The production code carries no driver dependency.
 //
-// Dependencies to add to gateway/go.mod at integration:
-//
-//	github.com/jackc/pgx/v5 v5.13.0
-//	github.com/jackc/pgpassfile v1.0.0 // indirect
-//	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-//	github.com/jackc/puddle/v2 v2.2.3 // indirect
-//	golang.org/x/sync v0.22.0 // indirect
-//	golang.org/x/text v0.41.0 // indirect
-//
 // Permissions and lifecycle transitions are checked inside the same
 // transaction that writes, under row locks on the group tenant and the actor's
 // membership. A concurrent role change or archive cannot slip between the
@@ -133,10 +124,30 @@ func (s *Store) GetGroupForMember(ctx context.Context, groupID tenant.ID, member
 	return group, role, nil
 }
 
+// A writer outside the gateway may lock a membership first. The deferred
+// owner check then needs the tenant row, opposite to the gateway lock order.
+// Only retry transactions PostgreSQL explicitly aborted as deadlock victims.
+// Each attempt reloads the actor's current role and the archive flag.
+func retryDeadlock(ctx context.Context, write func() (groups.Group, error)) (groups.Group, error) {
+	for attempt := 0; ; attempt++ {
+		group, err := write()
+		var state interface{ SQLState() string }
+		if err == nil || attempt >= 2 || ctx.Err() != nil || !errors.As(err, &state) || state.SQLState() != "40P01" {
+			return group, err
+		}
+	}
+}
+
 // UpdateGroupName implements groups.Storage. The membership right (owner or
 // admin) and active lifecycle predicate are checked under row locks in the
 // same transaction as the update.
 func (s *Store) UpdateGroupName(ctx context.Context, groupID tenant.ID, actor groups.Identity, name string, updatedAt time.Time) (groups.Group, error) {
+	return retryDeadlock(ctx, func() (groups.Group, error) {
+		return s.updateGroupName(ctx, groupID, actor, name, updatedAt)
+	})
+}
+
+func (s *Store) updateGroupName(ctx context.Context, groupID tenant.ID, actor groups.Identity, name string, updatedAt time.Time) (groups.Group, error) {
 	if err := validateGroupID(groupID); err != nil {
 		return groups.Group{}, err
 	}
@@ -195,6 +206,12 @@ func (s *Store) UpdateGroupName(ctx context.Context, groupID tenant.ID, actor gr
 // in one transaction under row locks; an owner repeating the operation gets the
 // already archived group back without a write.
 func (s *Store) ArchiveGroup(ctx context.Context, groupID tenant.ID, actor groups.Identity, archivedAt time.Time) (groups.Group, error) {
+	return retryDeadlock(ctx, func() (groups.Group, error) {
+		return s.archiveGroup(ctx, groupID, actor, archivedAt)
+	})
+}
+
+func (s *Store) archiveGroup(ctx context.Context, groupID tenant.ID, actor groups.Identity, archivedAt time.Time) (groups.Group, error) {
 	if err := validateGroupID(groupID); err != nil {
 		return groups.Group{}, err
 	}

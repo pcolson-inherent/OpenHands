@@ -10,13 +10,8 @@ ALTER TABLE tenants
 -- tenants are not groups and must keep group-only metadata empty. Backfill
 -- updated_at from created_at for every row.
 --
--- The deferred membership invariant trigger of migration 0001 would otherwise
--- leave pending trigger events after this UPDATE, and PostgreSQL refuses to
--- alter the table later in the same transaction while events are pending. The
--- backfill keeps every column that invariant reads unchanged, and ADD COLUMN
--- holds an ACCESS EXCLUSIVE lock that blocks concurrent writers, so the trigger
--- is disabled only for the backfill and re-enabled before commit.
-ALTER TABLE tenants DISABLE TRIGGER tenants_membership_invariant;
+-- Check ownership during backfill so no queued checks block the ALTER.
+SET CONSTRAINTS tenants_membership_invariant IMMEDIATE;
 
 UPDATE tenants
 SET name = CASE
@@ -25,8 +20,6 @@ SET name = CASE
     END,
     updated_at = created_at,
     archived_at = NULL;
-
-ALTER TABLE tenants ENABLE TRIGGER tenants_membership_invariant;
 
 ALTER TABLE tenants
     ALTER COLUMN updated_at SET DEFAULT now(),

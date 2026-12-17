@@ -1,14 +1,8 @@
 # Group tenant lifecycle (issue #8 / T02)
 
-Autonomous part of
-[`pcolson-inherent/OpenHands#8`](https://github.com/pcolson-inherent/OpenHands/issues/8):
-group tenant creation, rename, listing and archival behind testable storage and
-server-verified identity ports. It lives in the managed-mode Go gateway module
-from issue #3 (`github.com/pcolson-inherent/openhands/gateway`) and expects the
-PostgreSQL schema from issue #4 plus this lot's `0002_groups` migration; this
-branch adds only `gateway/internal/groups/` and
-`gateway/migrations/sql/0002_groups.{up,down}.sql` and does not modify the
-module, router or the issue #4 migration.
+Managed-mode group creation, rename, listing and archive use verified
+identities and PostgreSQL migrations 0001 and 0002. The optional
+`GATEWAY_GROUP_CREATORS` list names exact issuer and subject pairs.
 
 ## Rules implemented
 
@@ -142,9 +136,13 @@ tenants are backfilled with a deterministic `Group <uuid>` name and
 characters, forbid a group name on personal tenants, and forbid archiving a
 personal tenant. `0002_groups.down.sql` drops the constraints and columns,
 preserving the 0001 tables and rows. Migration 0002 runs in one transaction;
-around its backfill UPDATE it disables the 0001 deferred membership trigger to
-avoid pending trigger events blocking the subsequent ALTER TABLE, then
-re-enables it before commit.
+the membership constraint runs immediately during the backfill. This keeps
+ownership checks active and clears pending events before ALTER TABLE.
+
+The gateway locks the tenant before the membership. If a separate writer
+takes locks in reverse order and PostgreSQL aborts a rename or archive with
+40P01, the gateway retries the complete operation at most twice. Each attempt
+checks the current role and archive state again.
 
 ### Router and OpenAPI (issue #3)
 
@@ -185,9 +183,6 @@ re-enables it before commit.
 
 ## Out of scope / limits
 
-- The issue #4 foundation migration (`0001`) and gateway module wiring
-  (`go.mod`, router, OpenAPI, startup); the `pgx` requirement is documented for
-  integration but not added to `gateway/go.mod` by this branch.
 - Full role matrix and role-specific activity rights (issue #9); this lot
   applies the owner-only archival and owner/admin rename rules for groups.
 - Membership management, leaving and ownership transfer (issue #10), Keycloak
@@ -216,19 +211,8 @@ tenants, constraint enforcement, rollback and reapply, atomic group+owner
 creation, storage-level role checks, row-lock serialization of rights and
 archiving, service integration and non-disclosure.
 
-Because this branch does not own `gateway/go.mod`, the module and
-`internal/tenant` package from issue #3 are kept untouched and the package is
-tested by copying the gateway module and migrations outside the repository:
-archive `173882e`'s `gateway/`, archive `d7dad47`'s `gateway/migrations/`,
-copy this branch's `gateway/internal/groups/` and
-`gateway/migrations/sql/0002_groups.{up,down}.sql`, then add
-`github.com/jackc/pgx/v5 v5.13.0` to the temporary module and run:
-
 ```sh
 cd gateway
 go vet ./...
 GROUPS_PG_REQUIRED=1 go test -race -count=1 ./internal/groups/...
 ```
-
-Once the module branch is integrated, run `go test -race -count=1 ./...` from
-`gateway/` with `github.com/jackc/pgx/v5 v5.13.0` in `go.mod`.

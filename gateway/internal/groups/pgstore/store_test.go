@@ -488,6 +488,11 @@ func waitForLockWaiters(t *testing.T, db *sql.DB, want int, timeout time.Duratio
 }
 
 func TestStoreRenameWaitsForMembershipRoleLock(t *testing.T) {
+	t.Run("gateway lock order", func(t *testing.T) { renameDuringDemotion(t, true) })
+	t.Run("membership first", func(t *testing.T) { renameDuringDemotion(t, false) })
+}
+
+func renameDuringDemotion(t *testing.T, tenantFirst bool) {
 	db := openDB(t)
 	seedAccount(t, db, aliceUserID, "alice")
 	seedAccount(t, db, bobUserID, "bob")
@@ -507,6 +512,18 @@ func TestStoreRenameWaitsForMembershipRoleLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = blocker.Rollback() }()
+
+	if tenantFirst {
+		if _, err := blocker.ExecContext(ctx, `SELECT 1 FROM tenants WHERE id=$1 FOR NO KEY UPDATE`, groupA.String()); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		// Make the rename the first backend to detect the deliberately
+		// inverted lock order, so its transaction must retry.
+		if _, err := blocker.ExecContext(ctx, `SET LOCAL deadlock_timeout = '10s'`); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	var dummy int
 	if err := blocker.QueryRowContext(ctx, `

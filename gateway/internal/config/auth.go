@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pcolson-inherent/openhands/gateway/internal/groups"
 	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
 	"github.com/pcolson-inherent/openhands/gateway/internal/provision"
 )
@@ -24,6 +26,7 @@ const (
 	EnvAccountPolicy        = "GATEWAY_ACCOUNT_POLICY"
 	EnvDatabaseURL          = "GATEWAY_DATABASE_URL"
 	EnvSessionKey           = "GATEWAY_SESSION_KEY"
+	EnvGroupCreators        = "GATEWAY_GROUP_CREATORS"
 	EnvMaxSessions          = "GATEWAY_MAX_SESSIONS"
 	EnvMaxLoginTransactions = "GATEWAY_MAX_LOGIN_TRANSACTIONS"
 	EnvDBMaxConns           = "GATEWAY_DB_MAX_CONNS"
@@ -63,9 +66,10 @@ type Auth struct {
 	ClientSecret Secret
 	// PublicOrigin is the normalized https origin browsers reach the gateway
 	// at. It is the only origin allowed to send session-bound mutations.
-	PublicOrigin string
-	RedirectURL  string
-	Policy       provision.Policy
+	PublicOrigin  string
+	RedirectURL   string
+	Policy        provision.Policy
+	GroupCreators groups.CreationAuthorizer `json:"-"`
 
 	DatabaseURL Secret
 	// SessionKey holds the decoded key bytes shared by every replica.
@@ -114,6 +118,10 @@ func loadAuth(getenv func(string) string) (Auth, []error) {
 		} else {
 			fail(EnvAccountPolicy, errors.New("must be exactly personal, groups or both"))
 		}
+	}
+
+	if a.GroupCreators, err = groupCreators(getenv(EnvGroupCreators), a.IssuerURL); err != nil {
+		fail(EnvGroupCreators, err)
 	}
 
 	if dsn := strings.TrimSpace(getenv(EnvDatabaseURL)); dsn == "" {
@@ -242,4 +250,25 @@ func parseSessionKey(raw string) (Secret, error) {
 		return Secret{}, fmt.Errorf("must decode to at least %d bytes", minSessionKeySize)
 	}
 	return Secret{string(key)}, nil
+}
+
+// Bind creation rights to both claims so changing realms cannot transfer a grant.
+func groupCreators(raw, issuer string) (groups.CreationAuthorizer, error) {
+	if raw == "" {
+		return groups.DenyAllCreation{}, nil
+	}
+	var pairs [][]string
+	invalid := errors.New("expected a JSON array of [issuer, subject] pairs for the configured issuer")
+	if json.Unmarshal([]byte(raw), &pairs) != nil || pairs == nil {
+		return nil, invalid
+	}
+	allow := groups.NewCreationAllowlist()
+	for _, pair := range pairs {
+		if len(pair) != 2 || pair[0] != issuer || strings.TrimSpace(pair[1]) == "" || strings.ContainsRune(pair[1], 0) {
+			return nil, invalid
+		}
+		allow[groups.Identity{Issuer: issuer, Subject: pair[1]}] = struct{}{}
+	}
+	// Keep the subject list out of configuration diagnostics.
+	return groups.CreationAuthorizerFunc(allow.AuthorizeGroupCreation), nil
 }
