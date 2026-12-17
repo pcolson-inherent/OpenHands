@@ -161,3 +161,9 @@ test("the owner answers every pending tool exactly once", async () => {
     await fake.close();
   }
 });
+
+test("a single pending tool cannot validate the two-call approval flow", async () => {
+  const report = await run({ authorizer: "deny-all-creators", approvalCount: 1 });
+  assert.equal(report.verdict.gate, "BLOCKED");
+  assert.ok(failed(report).includes("a.approval_pending"));
+});

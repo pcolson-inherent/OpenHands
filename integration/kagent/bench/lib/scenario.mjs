@@ -170,7 +170,7 @@ export async function runScenario({ target, onStep }) {
     const paused = events.map((e) => e.statusUpdate).find((u) => u?.status?.state === "TASK_STATE_INPUT_REQUIRED");
     ensure(paused, "no input-required status received");
     const request = paused.status.message?.metadata?.[HITL_EXTENSION];
-    ensure(request?.type === "tool_approval_request" && request.tools?.length, "HITL request payload missing");
+    ensure(request?.type === "tool_approval_request" && Array.isArray(request.tools) && request.tools.length === 2, "expected exactly two pending HITL calls");
     ensure(paused.taskId && paused.contextId === ctx.sessionId, "unexpected approval context");
     const ids = request.tools.map((tool) => {
       ensure(tool.name === "bench_noop" && typeof tool.id === "string" && tool.id.trim(), "unexpected tool");

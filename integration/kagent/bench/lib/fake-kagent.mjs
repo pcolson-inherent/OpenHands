@@ -39,7 +39,7 @@ class RpcFailure extends Error {
   }
 }
 
-export async function startFakeKagent({ mode = "faithful", authorizer = "noop" } = {}) {
+export async function startFakeKagent({ mode = "faithful", authorizer = "noop", approvalCount = 2 } = {}) {
   const sessions = new Map(); // id -> {id, creator, agent, name, contextId}
   const tasks = new Map(); // id -> task + {_script, _timer}
   const openingIndex = new Map(); // creator|agent|messageId -> session id
@@ -132,7 +132,7 @@ export async function startFakeKagent({ mode = "faithful", authorizer = "noop" }
       const hitl = {
         type: "tool_approval_request",
         hint: "Allow the test calls?",
-        tools: [1, 2].map((n) => ({ id: `tool-${n}`, call_id: `call-${n}`, name: "bench_noop", args: {} })),
+        tools: Array.from({ length: approvalCount }, (_, index) => index + 1).map((n) => ({ id: `tool-${n}`, call_id: `call-${n}`, name: "bench_noop", args: {} })),
       };
       const status = {
         state: "TASK_STATE_INPUT_REQUIRED",
