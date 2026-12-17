@@ -99,12 +99,12 @@ SQL
   local rc_one=0
   local rc_two=0
   timeout 20 docker exec -i "${CONTAINER_ID}" \
-    psql -X -v ON_ERROR_STOP=1 -U postgres -d gateway_test \
+    psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U postgres -d gateway_test \
     < "${TMP_DIR}/${label}_1.sql" \
     > "${TMP_DIR}/${label}_1.log" 2>&1 &
   local pid_one=$!
   timeout 20 docker exec -i "${CONTAINER_ID}" \
-    psql -X -v ON_ERROR_STOP=1 -U postgres -d gateway_test \
+    psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U postgres -d gateway_test \
     < "${TMP_DIR}/${label}_2.sql" \
     > "${TMP_DIR}/${label}_2.log" 2>&1 &
   local pid_two=$!
@@ -125,6 +125,23 @@ SQL
     cat "${TMP_DIR}/${label}_1.log" "${TMP_DIR}/${label}_2.log" >&2
     fail "${label}: both concurrent owner removals committed"
   fi
+  # With ON_ERROR_STOP a SQL script error exits 3. A timeout or a lost
+  # connection cannot establish the ownership invariant.
+  local loser=1 rc="${rc_one}" expected
+  if (( rc_one == 0 )); then
+    loser=2
+    rc="${rc_two}"
+  fi
+  case "${isolation}" in
+    "READ COMMITTED") expected=23514 ;;
+    "REPEATABLE READ") expected=40001 ;;
+    *) fail "unsupported isolation level: ${isolation}" ;;
+  esac
+  if [[ "${rc}" -ne 3 ]] || ! grep -Eq "^ERROR:[[:space:]]+${expected}:" "${TMP_DIR}/${label}_${loser}.log"; then
+    cat "${TMP_DIR}/${label}_${loser}.log" >&2
+    fail "${label}: expected psql exit 3 with SQLSTATE ${expected}, got exit ${rc}"
+  fi
+
 }
 
 assert_owner_count() {
