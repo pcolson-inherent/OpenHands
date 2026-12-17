@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/httpapi"
+	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
 )
 
 // CSRFHeader carries the CSRF token on mutations.
@@ -291,4 +292,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(v)
+}
+
+// Handler mounts the browser login, callback and session endpoints alongside
+// the gateway. Construct auth with this manager as the final session creator
+// and use the same manager as the gateway authenticator.
+func (m *Manager) Handler(auth *oidc.Authenticator, gateway http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /auth/login", auth.LoginHandler())
+	mux.Handle("GET /auth/callback", auth.CallbackHandler())
+	mux.Handle("GET /auth/session", m.SessionHandler())
+	mux.Handle("POST /auth/logout", m.LogoutHandler())
+	mux.Handle("/", gateway)
+	return m.Middleware(mux)
 }

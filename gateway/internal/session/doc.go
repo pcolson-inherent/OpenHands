@@ -54,12 +54,8 @@
 //	})
 //	auth, _ := oidc.New(oidc.Config{ /* ... */ Sessions: sessions })
 //
-//	mux.Handle("GET /auth/login", auth.LoginHandler())
-//	mux.Handle("GET /auth/callback", auth.CallbackHandler())
-//	mux.Handle("GET /auth/session", sessions.SessionHandler()) // profile + CSRF token
-//	mux.Handle("POST /auth/logout", sessions.LogoutHandler())
 //	mux.Handle("GET /tenants/{tenant_id}/events", sessions.Stream(eventsHandler))
-//	handler := sessions.Middleware(mux)              // outermost
+//	handler := sessions.Handler(auth, mux)              // outermost
 //	httpapi.Deps{Authenticator: sessions, ...}        // the httpapi seam
 //	go sessions.Run(ctx)                              // sweep flows, purge dead sessions
 //

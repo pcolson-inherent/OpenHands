@@ -114,10 +114,14 @@ func TestRealOIDCLoginFeedsTheSessionLayerEndToEnd(t *testing.T) {
 	}
 	streamClosed := make(chan error, 1)
 	mux := http.NewServeMux()
-	mux.Handle("GET /auth/login", auth.LoginHandler())
-	mux.Handle("GET /auth/callback", auth.CallbackHandler())
-	mux.Handle("GET /auth/session", m.SessionHandler())
-	mux.Handle("POST /auth/logout", m.LogoutHandler())
+	api, err := httpapi.New(httpapi.Deps{
+		Authenticator: m, Authorizer: httpapi.Unwired{}, Catalog: httpapi.Unwired{},
+		Checks: map[string]httpapi.Checker{"kagent": httpapi.Unwired{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux.Handle("/", api)
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		id, err := m.Authenticate(r)
 		if err != nil {
@@ -135,7 +139,7 @@ func TestRealOIDCLoginFeedsTheSessionLayerEndToEnd(t *testing.T) {
 		<-r.Context().Done()
 		streamClosed <- context.Cause(r.Context())
 	})))
-	handler = m.Middleware(mux)
+	handler = m.Handler(auth, mux)
 
 	jar, _ := cookiejar.New(nil)
 	browser := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
@@ -156,9 +160,16 @@ func TestRealOIDCLoginFeedsTheSessionLayerEndToEnd(t *testing.T) {
 		return string(b)
 	}
 
-	if resp := do("GET", "/api/me", nil); resp.StatusCode != 401 {
-		t.Fatalf("anonymous /api/me = %d", resp.StatusCode)
+	const agents = "/v1/tenants/29af4287-8abc-42ae-9212-3ee07a1b026b/agents"
+	checkAgents := func(want int) {
+		t.Helper()
+		resp := do("GET", agents, map[string]string{"X-User": "user-1"})
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("agents status = %d, want %d", resp.StatusCode, want)
+		}
 	}
+	checkAgents(http.StatusUnauthorized)
 
 	resp := do("GET", "/auth/login?return_to=/app", nil) // follows login, provider, callback
 	if resp.Request.URL.Path != "/app" {
@@ -184,6 +195,9 @@ func TestRealOIDCLoginFeedsTheSessionLayerEndToEnd(t *testing.T) {
 	if got := body(do("GET", "/api/me", nil)); got != provider.URL+"|user-1" {
 		t.Fatalf("/api/me = %q", got)
 	}
+
+	// A valid session reaches the unavailable tenant authorizer.
+	checkAgents(http.StatusServiceUnavailable)
 
 	var info struct {
 		CSRFToken string `json:"csrf_token"`
@@ -213,13 +227,14 @@ func TestRealOIDCLoginFeedsTheSessionLayerEndToEnd(t *testing.T) {
 		t.Fatal("stream still open after logout")
 	}
 	// A browser (or attacker) replaying the pre-logout cookie is refused.
-	req, _ := http.NewRequest("GET", gateway.URL+"/api/me", nil)
+	req, _ := http.NewRequest("GET", gateway.URL+agents, nil)
 	req.AddCookie(sess)
 	plain := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 	rr, err := plain.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rr.Body.Close()
 	if rr.StatusCode != 401 {
 		t.Fatalf("replayed cookie after logout = %d", rr.StatusCode)
 	}
