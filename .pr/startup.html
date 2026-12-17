@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Managed login</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Managed login</b><a href="#f0">gateway/README.md · +39 −16</a><a href="#f1">gateway/fakeoidc_test.go · +155 −0</a><a href="#f2">gateway/main.go · +69 −10</a><a href="#f3">gateway/managed.go · +220 −0</a><a href="#f4">gateway/managed_refusal_test.go · +218 −0</a><a href="#f5">gateway/managed_test.go · +486 −0</a><a href="#f6">gateway/postgres_test.go · +192 −0</a><a href="#f7">config/auth.go · +239 −0</a><a href="#f8">config/config.go · +29 −1</a><a href="#f9">config/config_test.go · +176 −0</a><a href="#f10">oidc/config.go · +8 −2</a></nav><main><small>OPENHANDS / GATEWAY · ISSUES 6 AND 7</small>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Managed login</b><a href="#f0">gateway/README.md · +42 −16</a><a href="#f1">gateway/fakeoidc_test.go · +155 −0</a><a href="#f2">gateway/main.go · +69 −10</a><a href="#f3">gateway/managed.go · +235 −0</a><a href="#f4">gateway/managed_refusal_test.go · +231 −0</a><a href="#f5">gateway/managed_test.go · +515 −0</a><a href="#f6">gateway/postgres_test.go · +192 −0</a><a href="#f7">config/auth.go · +245 −0</a><a href="#f8">config/config.go · +29 −1</a><a href="#f9">config/config_test.go · +192 −0</a><a href="#f10">oidc/authenticator.go · +12 −3</a><a href="#f11">oidc/config.go · +8 −2</a><a href="#f12">oidc/store.go · +2 −0</a><a href="#f13">oidc/types.go · +1 −1</a><a href="#f14">session/manager.go · +6 −2</a></nav><main><small>OPENHANDS / GATEWAY · ISSUES 6 AND 7</small>
 <h1>From a verified callback to a browser session</h1>
-<p>Browser authentication is disabled by default. When enabled, startup validates the effective login budgets, public origin, issuer and account policy before connecting to PostgreSQL. It checks for required tables before opening the HTTP listener.</p>
+<p>Browser authentication is disabled by default. When enabled, startup validates the effective login budgets, public origin, issuer and account policy before connecting to PostgreSQL. It checks for required tables and column types before opening the HTTP listener.</p>
 <svg viewBox="0 0 720 224" role="img" aria-label="The callback verifies the token, commits the account and opens the session. A provisioning failure stops the flow before any cookie.">
 <path d="M183 48H246 M468 48H532 M356 80V145 M623 80V145" fill="none" stroke="#356480" stroke-width="2"/>
 <rect x="3" y="16" width="180" height="64" rx="8" fill="#e1ecfa"/>
@@ -16,8 +16,8 @@
 <text x="357" y="178">Stop before session</text><text x="623" y="178">Issue opaque cookie</text></svg>
 <h2>Across replicas</h2><p>The replicas share a database and secret key. A login transaction is consumed once. A second replica can resolve the session and sees a committed logout. The process periodically purges expired data and waits for maintenance to stop before closing the pool.</p>
 <aside>Keep the HTTP listener behind a TLS ingress. Choose database TLS in the DSN. Readiness remains 503 because tenant authorization and kagent execution are still disconnected. No real Keycloak or cluster was used.</aside>
-<h2>Reproduce with Docker</h2><p>From gateway run <code>GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...</code>. A simulated TLS provider and disposable PostgreSQL 18 exercised login, groups-only and personal policies, logout, replay and failure before session creation. The refusal tests also check that invalid quotas never contact the database.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +39 −16</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
-index 13de925..2b4124c 100644
+<h2>Reproduce with Docker</h2><p>From gateway run <code>GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...</code>. A simulated TLS provider and disposable PostgreSQL 18 exercised login, groups-only and personal policies, logout, replay and failure before session creation. The refusal tests also check that invalid quotas never contact the database. Tests distinguish login storage failure from both quotas and reject incompatible session columns before listening.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +42 −16</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index 13de925..1863ed3 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
 @@ -5,12 +5,12 @@ It is separate from the local mode, which is untouched.
@@ -45,7 +45,7 @@ index 13de925..2b4124c 100644
    (`X-User`, `X-Forwarded-*`, `X-Tenant-Id`, `Authorization`, ...) is read by
    the HTTP layer.
  - The tenant comes only from the request path.
-@@ -58,24 +58,47 @@ both answer 403.
+@@ -58,26 +58,52 @@ both answer 403.
  |---|---|---|
  | `GATEWAY_KAGENT_URL` | yes | Absolute http(s) URL, no credentials, query or fragment. |
  | `GATEWAY_LISTEN_ADDR` | no | Defaults to `:8080`. |
@@ -82,7 +82,8 @@ index 13de925..2b4124c 100644
 +| `GATEWAY_LOGIN_STARTS_TOTAL` | no | Per-minute limit at least as large as the peer limit, default 800. |
 +
 +Apply migrations 0001 and 0003 before startup. The gateway checks for the
-+required tables and never runs migrations itself. Terminate TLS at the
++required tables, column names and types. It never runs migrations or validates
++every database constraint. Terminate TLS at the
 +ingress and keep the HTTP listener private. Register the public origin plus
 +`/auth/callback` as the exact redirect URI. Serve the four routes on that origin.
 +
@@ -103,15 +104,19 @@ index 13de925..2b4124c 100644
 +429 before discovery or storage. The database enforces the configured pending login limit.
  Slow provider discovery can delay reservations across windows. If the
  store fills after recovery, new logins receive 503 until space is available.
++The response distinguishes pending transaction capacity, active session capacity
++and failure to store a pending login. No storage diagnostic is sent to the browser.
  Adjust both limits for custom TTLs, store capacity and replica count.
-@@ -120,5 +143,5 @@ expired records. Provider logout and token refresh remain separate work.
+ Behind a reverse proxy all clients sharing its address share this budget.
+ Apply per-client limits at the ingress and size the shared budget before
+@@ -120,5 +146,5 @@ expired records. Provider logout and token refresh remain separate work.
  Run the suite from gateway with Docker to require both durable stores.
 
  ```sh
 -SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
 +GATEWAY_PG_REQUIRED=1 SESSION_PG_REQUIRED=1 PROVISION_PG_REQUIRED=1 go test -race -count=1 ./...
  ```</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/cmd/gateway/fakeoidc_test.go#L46">gateway/cmd/gateway/fakeoidc_test.go:46</a><details><summary>Source changes · +155 −0</summary><pre>diff --git a/gateway/cmd/gateway/fakeoidc_test.go b/gateway/cmd/gateway/fakeoidc_test.go
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/fakeoidc_test.go#L46">gateway/cmd/gateway/fakeoidc_test.go:46</a><details><summary>Source changes · +155 −0</summary><pre>diff --git a/gateway/cmd/gateway/fakeoidc_test.go b/gateway/cmd/gateway/fakeoidc_test.go
 new file mode 100644
 index 0000000..5733f66
 --- /dev/null
@@ -272,7 +277,7 @@ index 0000000..5733f66
 +&#9;&#9;&quot;expires_in&quot;: 300, &quot;id_token&quot;: idToken,
 +&#9;})
 +}</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/cmd/gateway/main.go#L30">gateway/cmd/gateway/main.go:30</a><details><summary>Source changes · +69 −10</summary><pre>diff --git a/gateway/cmd/gateway/main.go b/gateway/cmd/gateway/main.go
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/main.go#L30">gateway/cmd/gateway/main.go:30</a><details><summary>Source changes · +69 −10</summary><pre>diff --git a/gateway/cmd/gateway/main.go b/gateway/cmd/gateway/main.go
 index 34b189e..2071ca8 100644
 --- a/gateway/cmd/gateway/main.go
 +++ b/gateway/cmd/gateway/main.go
@@ -403,12 +408,12 @@ index 34b189e..2071ca8 100644
  &#9;srv := &amp;http.Server{
  &#9;&#9;Handler:           handler,
  &#9;&#9;ReadHeaderTimeout: 5 * time.Second,</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/cmd/gateway/managed.go#L63">gateway/cmd/gateway/managed.go:63</a><details><summary>Source changes · +220 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/managed.go#L67">gateway/cmd/gateway/managed.go:67</a><details><summary>Source changes · +235 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
 new file mode 100644
-index 0000000..775305c
+index 0000000..8d5586d
 --- /dev/null
 +++ b/gateway/cmd/gateway/managed.go
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,235 @@
 +package main
 +
 +import (
@@ -443,12 +448,16 @@ index 0000000..775305c
 +&#9;defaultTransactionPurgeInterval = time.Minute
 +)
 +
-+// requiredTables is the schema the gateway needs and never creates: the
-+// identity and tenancy tables (migration 0001) and the shared session and login
-+// transaction tables (migration 0003).
-+var requiredTables = []string{
-+&#9;&quot;users&quot;, &quot;external_references&quot;, &quot;tenants&quot;, &quot;memberships&quot;,
-+&#9;&quot;web_sessions&quot;, &quot;web_session_keys&quot;, &quot;oidc_login_transactions&quot;,
++// Required columns from migrations 0001 and 0003. Later migrations may
++// add columns. Compare PostgreSQL types as well as names before listening.
++var requiredSchema = []struct{ table, columns string }{
++&#9;{&quot;users&quot;, &quot;id:uuid&quot;},
++&#9;{&quot;external_references&quot;, &quot;user_id:uuid issuer:text subject:text&quot;},
++&#9;{&quot;tenants&quot;, &quot;id:uuid kind:text personal_owner_user_id:uuid lock_version:int8&quot;},
++&#9;{&quot;memberships&quot;, &quot;tenant_id:uuid user_id:uuid role:text&quot;},
++&#9;{&quot;web_sessions&quot;, &quot;id:text issuer:text subject:text email:text email_verified:bool display_name:text preferred_username:text groups:jsonb realm_roles:jsonb provider_session_id:text auth_time:timestamptz sealed_tokens:bytea created_at:timestamptz rotated_at:timestamptz last_seen_at:timestamptz expires_at:timestamptz&quot;},
++&#9;{&quot;web_session_keys&quot;, &quot;key:text session_id:text slot:int2 valid_until:timestamptz&quot;},
++&#9;{&quot;oidc_login_transactions&quot;, &quot;key:text sealed:bytea expires_at:timestamptz created_at:timestamptz&quot;},
 +}
 +
 +// managedStack is the browser authentication wired to PostgreSQL. It is built
@@ -561,16 +570,27 @@ index 0000000..775305c
 +&#9;return m, nil
 +}
 +
-+// requireSchema fails when a required table is missing. It only reads the
-+// catalog: applying migrations is an operator action, never the gateway&#x27;s.
++// requireSchema checks the catalog without issuing writes or migrations.
 +func requireSchema(ctx context.Context, db *sql.DB) error {
-+&#9;for _, table := range requiredTables {
-+&#9;&#9;var present bool
-+&#9;&#9;if err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&amp;present); err != nil {
++&#9;const compatible = `
++&#9;&#9;SELECT NOT EXISTS (
++&#9;&#9;&#9;SELECT 1 FROM unnest(string_to_array($2::text, &#x27; &#x27;)) AS expected(spec)
++&#9;&#9;&#9;WHERE NOT EXISTS (
++&#9;&#9;&#9;&#9;SELECT 1 FROM pg_catalog.pg_attribute a
++&#9;&#9;&#9;&#9;JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
++&#9;&#9;&#9;&#9;WHERE c.oid = to_regclass($1) AND c.relkind IN (&#x27;r&#x27;,&#x27;p&#x27;)
++&#9;&#9;&#9;&#9;  AND NOT a.attisdropped AND a.attname = split_part(spec, &#x27;:&#x27;, 1)
++&#9;&#9;&#9;&#9;  AND a.atttypid = to_regtype(&#x27;pg_catalog.&#x27; || split_part(spec, &#x27;:&#x27;, 2))
++&#9;&#9;&#9;&#9;  AND a.atttypmod = -1
++&#9;&#9;&#9;)
++&#9;&#9;)`
++&#9;for _, required := range requiredSchema {
++&#9;&#9;var ok bool
++&#9;&#9;if err := db.QueryRowContext(ctx, compatible, required.table, required.columns).Scan(&amp;ok); err != nil {
 +&#9;&#9;&#9;return errors.New(&quot;database schema check failed&quot;)
 +&#9;&#9;}
-+&#9;&#9;if !present {
-+&#9;&#9;&#9;return fmt.Errorf(&quot;database schema is incomplete: table %s is missing; apply migrations 0001 and 0003 before starting, the gateway never migrates&quot;, table)
++&#9;&#9;if !ok {
++&#9;&#9;&#9;return fmt.Errorf(&quot;missing or incompatible table %s, check migrations 0001 and 0003&quot;, required.table)
 +&#9;&#9;}
 +&#9;}
 +&#9;return nil
@@ -629,12 +649,12 @@ index 0000000..775305c
 +&#9;&#9;m.pool.Close()
 +&#9;})
 +}</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +218 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +231 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
 new file mode 100644
-index 0000000..c8172ba
+index 0000000..4e710bc
 --- /dev/null
 +++ b/gateway/cmd/gateway/managed_refusal_test.go
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,231 @@
 +package main
 +
 +import (
@@ -852,13 +872,26 @@ index 0000000..c8172ba
 +&#9;if err := &lt;-done; err != nil {
 +&#9;&#9;t.Errorf(&quot;shutdown returned %v&quot;, err)
 +&#9;}
++}
++
++func TestIncompatibleColumns(t *testing.T) {
++&#9;for _, change := range []string{&quot;DROP COLUMN email&quot;, &quot;ALTER COLUMN email TYPE varchar(20)&quot;} {
++&#9;&#9;db := newDatabase(t, true)
++&#9;&#9;if _, err := db.DB.Exec(&quot;ALTER TABLE web_sessions &quot; + change); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;_, err := runRefused(t, completeEnv(db.DSN))
++&#9;&#9;if !strings.Contains(err.Error(), &quot;web_sessions&quot;) {
++&#9;&#9;&#9;t.Errorf(&quot;expected incompatible table after %s, got %v&quot;, change, err)
++&#9;&#9;}
++&#9;}
 +}</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +486 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/managed_test.go#L37">gateway/cmd/gateway/managed_test.go:37</a><details><summary>Source changes · +515 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed_test.go b/gateway/cmd/gateway/managed_test.go
 new file mode 100644
-index 0000000..032ce71
+index 0000000..44c15bb
 --- /dev/null
 +++ b/gateway/cmd/gateway/managed_test.go
-@@ -0,0 +1,486 @@
+@@ -0,0 +1,515 @@
 +package main
 +
 +import (
@@ -1344,8 +1377,37 @@ index 0000000..032ce71
 +&#9;&#9;}
 +&#9;&#9;time.Sleep(25 * time.Millisecond)
 +&#9;}
++}
++
++func TestLoginReportsCapacitySeparatelyFromStorageFailure(t *testing.T) {
++&#9;db, provider := newDatabase(t, true), newFakeProvider(t)
++&#9;g := startGateway(t, gatewayOptions{provider: provider, db: db, configure: func(env map[string]string) {
++&#9;&#9;env[&quot;GATEWAY_MAX_SESSIONS&quot;] = &quot;1&quot;
++&#9;&#9;env[&quot;GATEWAY_MAX_LOGIN_TRANSACTIONS&quot;] = &quot;1&quot;
++&#9;}})
++&#9;g.login(g.browser())
++&#9;check := func(want string) {
++&#9;&#9;t.Helper()
++&#9;&#9;browser := g.browser()
++&#9;&#9;resp, body := g.do(browser, &quot;GET&quot;, &quot;/auth/login?return_to=/app&quot;, nil)
++&#9;&#9;if resp.StatusCode != 503 || strings.TrimSpace(body) != want || g.sessionCookie(browser) != nil || !strings.Contains(g.logs.String(), want) {
++&#9;&#9;&#9;t.Errorf(&quot;want %q, got status %d, body %q&quot;, want, resp.StatusCode, body)
++&#9;&#9;}
++&#9;}
++&#9;check(&quot;session capacity reached&quot;)
++&#9;pending := g.browser()
++&#9;pending.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
++&#9;if response := g.login(pending); response.StatusCode != http.StatusFound {
++&#9;&#9;t.Fatalf(&quot;pending login: %d&quot;, response.StatusCode)
++&#9;}
++&#9;check(&quot;too many pending logins&quot;)
++&#9;if _, err := db.DB.Exec(&quot;DROP TABLE oidc_login_transactions&quot;); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;check(&quot;login storage unavailable&quot;)
++&#9;g.assertNoSecretInLogs()
 +}</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/cmd/gateway/postgres_test.go#L39">gateway/cmd/gateway/postgres_test.go:39</a><details><summary>Source changes · +192 −0</summary><pre>diff --git a/gateway/cmd/gateway/postgres_test.go b/gateway/cmd/gateway/postgres_test.go
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/cmd/gateway/postgres_test.go#L39">gateway/cmd/gateway/postgres_test.go:39</a><details><summary>Source changes · +192 −0</summary><pre>diff --git a/gateway/cmd/gateway/postgres_test.go b/gateway/cmd/gateway/postgres_test.go
 new file mode 100644
 index 0000000..a80112a
 --- /dev/null
@@ -1543,12 +1605,12 @@ index 0000000..a80112a
 +&#9;t.Helper()
 +&#9;return d.count(t, &quot;SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid &lt;&gt; pg_backend_pid()&quot;, d.Name)
 +}</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/internal/config/auth.go#L48">gateway/internal/config/auth.go:48</a><details><summary>Source changes · +239 −0</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/config/auth.go#L48">gateway/internal/config/auth.go:48</a><details><summary>Source changes · +245 −0</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
 new file mode 100644
-index 0000000..c5e9bf4
+index 0000000..4c70748
 --- /dev/null
 +++ b/gateway/internal/config/auth.go
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,245 @@
 +package config
 +
 +import (
@@ -1766,8 +1828,14 @@ index 0000000..c5e9bf4
 +&#9;&#9;host = &quot;[&quot; + host + &quot;]&quot;
 +&#9;}
 +&#9;out := &quot;https://&quot; + host
-+&#9;if port := u.Port(); port != &quot;&quot; &amp;&amp; port != &quot;443&quot; {
-+&#9;&#9;out += &quot;:&quot; + port
++&#9;if port := u.Port(); port != &quot;&quot; {
++&#9;&#9;n, err := strconv.ParseUint(port, 10, 16)
++&#9;&#9;if err != nil || n == 0 {
++&#9;&#9;&#9;return &quot;&quot;, errors.New(&quot;port must be between 1 and 65535&quot;)
++&#9;&#9;}
++&#9;&#9;if n != 443 {
++&#9;&#9;&#9;out += &quot;:&quot; + strconv.FormatUint(n, 10)
++&#9;&#9;}
 +&#9;}
 +&#9;return out, nil
 +}
@@ -1788,7 +1856,7 @@ index 0000000..c5e9bf4
 +&#9;}
 +&#9;return Secret{string(key)}, nil
 +}</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/internal/config/config.go#L59">gateway/internal/config/config.go:59</a><details><summary>Source changes · +29 −1</summary><pre>diff --git a/gateway/internal/config/config.go b/gateway/internal/config/config.go
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/config/config.go#L59">gateway/internal/config/config.go:59</a><details><summary>Source changes · +29 −1</summary><pre>diff --git a/gateway/internal/config/config.go b/gateway/internal/config/config.go
 index 64f9041..105eeb1 100644
 --- a/gateway/internal/config/config.go
 +++ b/gateway/internal/config/config.go
@@ -1846,8 +1914,8 @@ index 64f9041..105eeb1 100644
  }
 
  func validateListenAddr(addr string) error {</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/internal/config/config_test.go#L16">gateway/internal/config/config_test.go:16</a><details><summary>Source changes · +176 −0</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
-index 6689bf6..3d2130b 100644
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/config/config_test.go#L16">gateway/internal/config/config_test.go:16</a><details><summary>Source changes · +192 −0</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
+index 6689bf6..c3df85e 100644
 --- a/gateway/internal/config/config_test.go
 +++ b/gateway/internal/config/config_test.go
 @@ -1,10 +1,16 @@
@@ -1867,7 +1935,7 @@ index 6689bf6..3d2130b 100644
  )
 
  func env(values map[string]string) func(string) string {
-@@ -66,3 +72,173 @@ func TestLoadRejectsInvalidConfigurationWithoutEchoingValues(t *testing.T) {
+@@ -66,3 +72,189 @@ func TestLoadRejectsInvalidConfigurationWithoutEchoingValues(t *testing.T) {
  &#9;&#9;})
  &#9;}
  }
@@ -2040,8 +2108,60 @@ index 6689bf6..3d2130b 100644
 +&#9;if strings.Contains(rendered, keyB64) || strings.Contains(rendered, string(bytes.Repeat([]byte{7}, 32))) {
 +&#9;&#9;t.Error(&quot;the session key is rendered&quot;)
 +&#9;}
++}
++
++func TestBrowserOriginPorts(t *testing.T) {
++&#9;for port, suffix := range map[string]string{&quot;0443&quot;: &quot;&quot;, &quot;008080&quot;: &quot;:8080&quot;, &quot;65536&quot;: &quot;invalid&quot;, &quot;0&quot;: &quot;invalid&quot;} {
++&#9;&#9;cfg, err := config.Load(env(managedEnv(map[string]string{&quot;GATEWAY_PUBLIC_ORIGIN&quot;: &quot;https://canvas.example:&quot; + port})))
++&#9;&#9;if suffix == &quot;invalid&quot; {
++&#9;&#9;&#9;if err == nil {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;accepted port %s&quot;, port)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;want := &quot;https://canvas.example&quot; + suffix
++&#9;&#9;if err != nil || cfg.Auth.PublicOrigin != want || cfg.Auth.RedirectURL != want+&quot;/auth/callback&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;port %s: origin %q, err %v&quot;, port, cfg.Auth.PublicOrigin, err)
++&#9;&#9;}
++&#9;}
 +}</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0d30607d6307c0ce54f69e12500d1fcbb26e000e/gateway/internal/oidc/config.go#L65">gateway/internal/oidc/config.go:65</a><details><summary>Source changes · +8 −2</summary><pre>diff --git a/gateway/internal/oidc/config.go b/gateway/internal/oidc/config.go
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/oidc/authenticator.go#L45">gateway/internal/oidc/authenticator.go:45</a><details><summary>Source changes · +12 −3</summary><pre>diff --git a/gateway/internal/oidc/authenticator.go b/gateway/internal/oidc/authenticator.go
+index bf0c81f..4a98531 100644
+--- a/gateway/internal/oidc/authenticator.go
++++ b/gateway/internal/oidc/authenticator.go
+@@ -150,8 +150,12 @@ func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
+ &#9;&#9;ExpiresAt:    a.cfg.Now().Add(a.cfg.TransactionTTL),
+ &#9;}
+ &#9;if err := a.cfg.Store.Save(r.Context(), storeKey(state), tx); err != nil {
+-&#9;&#9;a.cfg.Logger.Error(&quot;oidc: cannot save login transaction&quot;)
+-&#9;&#9;http.Error(w, &quot;too many pending logins&quot;, http.StatusServiceUnavailable)
++&#9;&#9;message := &quot;login storage unavailable&quot;
++&#9;&#9;if errors.Is(err, ErrStoreFull) {
++&#9;&#9;&#9;message = &quot;too many pending logins&quot;
++&#9;&#9;}
++&#9;&#9;a.cfg.Logger.Error(&quot;oidc: &quot; + message)
++&#9;&#9;http.Error(w, message, http.StatusServiceUnavailable)
+ &#9;&#9;return
+ &#9;}
+
+@@ -272,10 +276,15 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
+ &#9;&#9;login.Tokens.Scope = scope
+ &#9;}
+ &#9;if err := a.cfg.Sessions.CreateSession(r.Context(), w, r, login); err != nil {
+-&#9;&#9;a.cfg.Logger.Error(&quot;oidc: session creation failed&quot;)
+ &#9;&#9;// Drop anything the session layer may have put on the response.
+ &#9;&#9;w.Header().Del(&quot;Set-Cookie&quot;)
+ &#9;&#9;http.SetCookie(w, a.cookie(state, &quot;&quot;, -1))
++&#9;&#9;if errors.Is(err, ErrSessionCapacity) {
++&#9;&#9;&#9;a.cfg.Logger.Error(&quot;oidc: session capacity reached&quot;)
++&#9;&#9;&#9;http.Error(w, &quot;session capacity reached&quot;, http.StatusServiceUnavailable)
++&#9;&#9;&#9;return
++&#9;&#9;}
++&#9;&#9;a.cfg.Logger.Error(&quot;oidc: session creation failed&quot;)
+ &#9;&#9;http.Error(w, &quot;internal error&quot;, http.StatusInternalServerError)
+ &#9;&#9;return
+ &#9;}</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/oidc/config.go#L65">gateway/internal/oidc/config.go:65</a><details><summary>Source changes · +8 −2</summary><pre>diff --git a/gateway/internal/oidc/config.go b/gateway/internal/oidc/config.go
 index 1cd5172..42759de 100644
 --- a/gateway/internal/oidc/config.go
 +++ b/gateway/internal/oidc/config.go
@@ -2071,4 +2191,49 @@ index 1cd5172..42759de 100644
  &#9;}
  &#9;if c.HTTPClient == nil {
  &#9;&#9;c.HTTPClient = &amp;http.Client{Timeout: 10 * time.Second}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/oidc/store.go#L53">gateway/internal/oidc/store.go:53</a><details><summary>Source changes · +2 −0</summary><pre>diff --git a/gateway/internal/oidc/store.go b/gateway/internal/oidc/store.go
+index 3d8e6b7..32afbe1 100644
+--- a/gateway/internal/oidc/store.go
++++ b/gateway/internal/oidc/store.go
+@@ -11,6 +11,8 @@ var (
+ &#9;// ErrTransactionNotFound is returned by Take for an unknown, expired or
+ &#9;// already consumed state.
+ &#9;ErrTransactionNotFound = errors.New(&quot;oidc: transaction not found&quot;)
++&#9;// ErrSessionCapacity signals that the session creator reached its quota.
++&#9;ErrSessionCapacity = errors.New(&quot;oidc: session capacity reached&quot;)
+ &#9;// ErrStoreFull is returned by Save when the store refuses new logins.
+ &#9;ErrStoreFull = errors.New(&quot;oidc: transaction store is full&quot;)
+ )</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/oidc/types.go#L70">gateway/internal/oidc/types.go:70</a><details><summary>Source changes · +1 −1</summary><pre>diff --git a/gateway/internal/oidc/types.go b/gateway/internal/oidc/types.go
+index b8a6f32..f8bc4b1 100644
+--- a/gateway/internal/oidc/types.go
++++ b/gateway/internal/oidc/types.go
+@@ -58,7 +58,7 @@ type Login struct {
+ // Implementations create the server side session, attach an opaque session id
+ // cookie to w (headers only: do not write the body or the status line, the
+ // callback redirects afterwards) and return nil. Any error aborts the login:
+-// the user gets a 500 and no redirect.
++// the user gets a 503 for ErrSessionCapacity or a 500 otherwise, without redirect.
+ type SessionCreator interface {
+ &#9;CreateSession(ctx context.Context, w http.ResponseWriter, r *http.Request, login Login) error
+ }</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/21da72dec13c5b3e2ae49526ad702e3d06626374/gateway/internal/session/manager.go#L40">gateway/internal/session/manager.go:40</a><details><summary>Source changes · +6 −2</summary><pre>diff --git a/gateway/internal/session/manager.go b/gateway/internal/session/manager.go
+index f250ead..d9116c3 100644
+--- a/gateway/internal/session/manager.go
++++ b/gateway/internal/session/manager.go
+@@ -107,8 +107,12 @@ func (m *Manager) CreateSession(ctx context.Context, w http.ResponseWriter, r *h
+ &#9;err = m.cfg.Store.Create(ctx, rec)
+ &#9;if errors.Is(err, ErrFull) {
+ &#9;&#9;// Dead sessions may be what fills the store: recycle them once.
+-&#9;&#9;if perr := m.Purge(ctx); perr == nil {
+-&#9;&#9;&#9;err = m.cfg.Store.Create(ctx, rec)
++&#9;&#9;if perr := m.Purge(ctx); perr != nil {
++&#9;&#9;&#9;return fmt.Errorf(&quot;session: purge failed: %w&quot;, perr)
++&#9;&#9;}
++&#9;&#9;err = m.cfg.Store.Create(ctx, rec)
++&#9;&#9;if errors.Is(err, ErrFull) {
++&#9;&#9;&#9;return errors.Join(oidc.ErrSessionCapacity, err)
+ &#9;&#9;}
+ &#9;}
+ &#9;if err != nil {</pre></details></section>
 </main>
