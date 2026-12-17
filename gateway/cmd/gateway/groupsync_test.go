@@ -71,12 +71,36 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
 			t.Fatalf("group rename = %d, want %d", res.StatusCode, want)
 		}
 	}
+	checkAccess := func(wantRole string, wantCatalog int) {
+		t.Helper()
+		res, raw := g.do(c, "GET", "/v1/tenants", nil)
+		var payload struct{ Tenants []struct{ ID, Role string } }
+		if res.StatusCode != 200 || json.Unmarshal([]byte(raw), &payload) != nil {
+			t.Fatalf("space list status %d", res.StatusCode)
+		}
+		role := ""
+		for _, space := range payload.Tenants {
+			if space.ID == team {
+				role = space.Role
+			}
+		}
+		if role != wantRole {
+			t.Errorf("group role %q, want %q", role, wantRole)
+		}
+		res, _ = g.do(c, "GET", "/v1/tenants/"+team+"/agents", nil)
+		if res.StatusCode != wantCatalog {
+			t.Errorf("catalog status %d, want %d", res.StatusCode, wantCatalog)
+		}
+	}
+	// Authorized users reach the unavailable kagent adapter. Others stop at the tenant check.
+	checkAccess("admin", 503)
 	rename("", "No CSRF", 403)
 	rename(g.csrf(c), "Renamed", 200)
 	if _, err := db.DB.Exec("UPDATE synced_memberships SET expires_at=now() WHERE tenant_id=$1", team); err != nil {
 		t.Fatal(err)
 	}
 	rename(g.csrf(c), "Expired", 404)
+	checkAccess("", 403)
 	if db.count(t, "SELECT count(*) FROM tenants WHERE id=$1 AND name='Renamed'", team) != 1 {
 		t.Fatal("expired grant changed group")
 	}
@@ -90,6 +114,7 @@ func TestVerifiedGroupLoginAndRenewal(t *testing.T) {
 	if resp, _ := g.do(c, "GET", path, nil); resp.StatusCode != 403 {
 		t.Fatalf("list after losing admin = %d", resp.StatusCode)
 	}
+	checkAccess("reader", 503)
 	if db.count(t, "SELECT count(*) FROM synced_memberships") != 0 || db.count(t, "SELECT count(*) FROM memberships WHERE tenant_id=$1 AND role='reader'", team) != 1 {
 		t.Fatal("renewal must revoke only synced grants")
 	}

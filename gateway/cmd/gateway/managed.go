@@ -118,7 +118,7 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	key := []byte(cfg.SessionKey.Reveal())
 	cursorMAC := hmac.New(sha256.New, key)
 	cursorMAC.Write([]byte("gateway/tenant-cursor/v1"))
-	m.tenants, err = tenantscope.New(tenantscope.Config{DB: m.db, Policy: cfg.Policy, Archive: tenantscope.GroupArchive, CursorKey: cursorMAC.Sum(nil)})
+	m.tenants, err = tenantscope.New(tenantscope.Config{GroupSync: cfg.GroupMappings != nil, DB: m.db, Policy: cfg.Policy, Archive: tenantscope.GroupArchive, CursorKey: cursorMAC.Sum(nil)})
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +181,7 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 			return nil, err
 		}
 	}
-	m.spaces, err = spaces.New(spaces.Config{Authenticator: m.sessions, DB: m.db, Policy: cfg.Policy, GroupCreators: cfg.GroupCreators})
+	m.spaces, err = spaces.New(spaces.Config{GroupSync: cfg.GroupMappings != nil, Authenticator: m.sessions, DB: m.db, Policy: cfg.Policy, GroupCreators: cfg.GroupCreators})
 	if err != nil {
 		return nil, err
 	}
