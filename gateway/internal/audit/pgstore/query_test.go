@@ -193,6 +193,7 @@ func TestPaginationIsStableAcrossTies(t *testing.T) {
 func TestTieOrderDoesNotDependOnThePlan(t *testing.T) {
 	name, setup := newDatabase(t, 2)
 	mustExec(t, setup, readMigration(t, "0027_audit.up.sql"))
+	mustExec(t, setup, readMigration(t, "0046_audit_denial_aggregation.up.sql"))
 	mustExec(t, setup, `ALTER DATABASE `+name+` SET enable_indexscan = off`)
 	mustExec(t, setup, `ALTER DATABASE `+name+` SET enable_bitmapscan = off`)
 	mustExec(t, setup, `ALTER DATABASE `+name+` SET enable_indexonlyscan = off`)

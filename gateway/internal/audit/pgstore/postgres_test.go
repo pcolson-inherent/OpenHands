@@ -181,11 +181,12 @@ func emptyDB(t testing.TB, maxConns int) *sql.DB {
 	return db
 }
 
-// openDB returns a pool on a new database with 0027_audit applied alone: the
-// migration does not depend on the identity schema.
+// openDB returns a pool on a new database with 0027_audit and 0046 applied:
+// neither depends on the identity schema.
 func openDB(t testing.TB, maxConns int) *sql.DB {
 	db := emptyDB(t, maxConns)
 	mustExec(t, db, readMigration(t, "0027_audit.up.sql"))
+	mustExec(t, db, readMigration(t, "0046_audit_denial_aggregation.up.sql"))
 	return db
 }
 
@@ -195,6 +196,7 @@ func openIdentityDB(t testing.TB, maxConns int) *sql.DB {
 	db := emptyDB(t, maxConns)
 	mustExec(t, db, readMigration(t, "0001_identity_tenancy.up.sql"))
 	mustExec(t, db, readMigration(t, "0027_audit.up.sql"))
+	mustExec(t, db, readMigration(t, "0046_audit_denial_aggregation.up.sql"))
 	return db
 }
 

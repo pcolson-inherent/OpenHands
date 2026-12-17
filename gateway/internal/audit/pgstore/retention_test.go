@@ -131,6 +131,7 @@ func rolePool(t *testing.T, database, role string) *sql.DB {
 func TestOnlyThePlatformRoleCanPurge(t *testing.T) {
 	name, admin := newDatabase(t, 4)
 	mustExec(t, admin, readMigration(t, "0027_audit.up.sql"))
+	mustExec(t, admin, readMigration(t, "0046_audit_denial_aggregation.up.sql"))
 
 	suffix := strings.ReplaceAll(name, "auditstore_", "")
 	app, platform := "audit_app_"+suffix, "audit_platform_"+suffix
@@ -145,6 +146,7 @@ func TestOnlyThePlatformRoleCanPurge(t *testing.T) {
 		})
 	}
 	mustExec(t, admin, fmt.Sprintf(`GRANT INSERT, SELECT ON audit_events TO %s`, app))
+	mustExec(t, admin, fmt.Sprintf(`GRANT SELECT, INSERT, UPDATE ON audit_denial_windows TO %s`, app))
 	mustExec(t, admin, fmt.Sprintf(`GRANT EXECUTE ON FUNCTION audit_purge_before(timestamptz) TO %s`, platform))
 
 	appStore, _ := pgstore.New(rolePool(t, name, app))

@@ -295,3 +295,18 @@ func TestGroupScopeRequiresRowLockPrivilege(t *testing.T) {
 	}
 	exec("RESET ROLE")
 }
+
+func TestManagedStartupRequiresTheAuditJournal(t *testing.T) {
+	db := newDatabase(t, true)
+	if _, err := db.DB.Exec(readMigration(t, "0046_audit_denial_aggregation.down.sql")); err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range []string{"groups", "both"} {
+		env := completeEnv(db.DSN)
+		env["GATEWAY_ACCOUNT_POLICY"] = policy
+		_, err := runRefused(t, env)
+		if !strings.Contains(err.Error(), "audit_denial_windows") {
+			t.Fatalf("%s: expected missing audit counters, got %v", policy, err)
+		}
+	}
+}

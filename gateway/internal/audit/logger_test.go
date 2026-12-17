@@ -203,3 +203,45 @@ func TestEntryFromDecisionAttributesACrossTenantRefusalToTheOwningTenant(t *test
 		t.Fatalf("recorded under %v, want the authoritative resource tenant %v", e.Tenant, f.tB)
 	}
 }
+
+func TestLoggerCountsFailedWritesByOutcomeAndNothingElse(t *testing.T) {
+	m := &audit.Counters{}
+	f := newFx(t)
+	boom := errors.New("disk on fire")
+	failing, err := audit.NewLogger(failingAppender{boom}, audit.LoggerOptions{Metrics: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := f.entry(f.tA)
+	if _, err := failing.Record(context.Background(), e); !errors.Is(err, audit.ErrUnavailable) {
+		t.Fatalf("got %v", err)
+	}
+	e.Outcome, e.Reason = audit.OutcomeAllow, access.ReasonAllowed
+	if _, err := failing.Record(context.Background(), e); !errors.Is(err, audit.ErrUnavailable) {
+		t.Fatalf("got %v", err)
+	}
+	e.Reason = "Bearer abc.def" // does not fit its type: not a store failure
+	if _, err := failing.Record(context.Background(), e); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("got %v", err)
+	}
+	// A store that rejects an entry for its shape is not an outage either.
+	shape, err := audit.NewLogger(failingAppender{audit.ErrInvalidEntry}, audit.LoggerOptions{Metrics: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shape.Record(context.Background(), f.entry(f.tA)); !errors.Is(err, audit.ErrUnavailable) {
+		t.Fatalf("got %v", err)
+	}
+	want := audit.CounterSnapshot{WriteFailuresDeny: 1, WriteFailuresAllow: 1}
+	if got := m.Snapshot(); got != want {
+		t.Fatalf("metrics = %+v, want %+v", got, want)
+	}
+
+	// A write that succeeds counts nothing: the store reports its own refusals.
+	if _, err := f.logger.Record(context.Background(), f.entry(f.tA)); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Snapshot(); got != want {
+		t.Fatalf("metrics moved on a success: %+v", got)
+	}
+}

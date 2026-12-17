@@ -42,6 +42,8 @@ const (
 	purgeTimeout = 30 * time.Second
 
 	defaultTransactionPurgeInterval = time.Minute
+	// auditCountersInterval is how often changed journal counters are logged.
+	auditCountersInterval = time.Minute
 )
 
 // Required columns from migrations 0001 through 0003. Later migrations may
@@ -67,6 +69,8 @@ type managedStack struct {
 
 	groups       *groups.Handler
 	auditLog     http.Handler
+	auditCounts  audit.Counters
+	auditLogged  audit.CounterSnapshot
 	spaces       http.Handler
 	members      http.Handler
 	sessions     *session.Manager
@@ -193,14 +197,17 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	auditMAC.Write([]byte("gateway/audit-cursor/v1"))
 	m.auditLog, err = httpaudit.NewPostgres(httpaudit.Config{
 		DB: m.db, Sessions: m.sessions, Policy: cfg.Policy, GroupSync: cfg.GroupMappings != nil,
-		Retention: retention, CursorKey: auditMAC.Sum(nil), Logger: m.logger,
+		Retention: retention, CursorKey: auditMAC.Sum(nil), Logger: m.logger, Metrics: &m.auditCounts,
 	})
 	if err != nil {
 		return nil, err
 	}
+	// Both routes use m.db. The membership constructor checks the journal
+	// and counter grants before either handler is served. Personal-only
+	// deployments deny group audit access and need no audit tables.
 	var journal memberships.Journal
 	if cfg.Policy != provision.PolicyPersonal {
-		journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger})
+		journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger, Metrics: &m.auditCounts})
 	}
 	m.members, err = memberships.NewPostgresHandler(memberships.Config{
 		GroupSync: cfg.GroupMappings != nil,
@@ -317,11 +324,15 @@ func (m *managedStack) Check(ctx context.Context) error {
 	return m.db.PingContext(ctx)
 }
 
-// startBackground runs the session sweeper and purger and the login
-// transaction purge until ctx is done. Add to wg is done here so the caller can
-// wait for both loops before the pool closes.
+// startBackground runs the session sweeper and purger, the login transaction
+// purge and the audit counter report until ctx is done. Add to wg is done here
+// so the caller can wait for the loops before the pool closes.
 func (m *managedStack) startBackground(ctx context.Context, wg *sync.WaitGroup) {
-	wg.Add(2)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		m.reportAuditCounters(ctx, auditCountersInterval)
+	}()
 	go func() {
 		defer wg.Done()
 		m.sessions.Run(ctx)
@@ -330,6 +341,41 @@ func (m *managedStack) startBackground(ctx context.Context, wg *sync.WaitGroup) 
 		defer wg.Done()
 		m.purgeTransactions(ctx)
 	}()
+}
+
+// reportAuditCounters logs the audit journal counters whenever they changed,
+// and once more when ctx ends. The four numbers are cumulative since start and
+// never carry an account, a tenant or an entry. A write failure is a journal
+// outage; a folded refusal is the journal limiting a burst on purpose.
+func (m *managedStack) reportAuditCounters(ctx context.Context, every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			m.logAuditCounters()
+			return
+		case <-tick.C:
+			m.logAuditCounters()
+		}
+	}
+}
+
+func (m *managedStack) logAuditCounters() {
+	cur := m.auditCounts.Snapshot()
+	if cur == m.auditLogged {
+		return
+	}
+	m.auditLogged = cur
+	level := slog.LevelInfo
+	if cur.WriteFailuresAllow+cur.WriteFailuresDeny > 0 {
+		level = slog.LevelWarn
+	}
+	m.logger.LogAttrs(context.Background(), level, "audit journal counters",
+		slog.Uint64("denials_recorded", cur.DenialsRecorded),
+		slog.Uint64("denials_aggregated", cur.DenialsAggregated),
+		slog.Uint64("write_failures_allow", cur.WriteFailuresAllow),
+		slog.Uint64("write_failures_deny", cur.WriteFailuresDeny))
 }
 
 func (m *managedStack) purgeTransactions(ctx context.Context) {

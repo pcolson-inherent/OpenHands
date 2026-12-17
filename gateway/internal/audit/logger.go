@@ -17,6 +17,9 @@ type LoggerOptions struct {
 	// OnError receives the cause of a store failure, which Record does not
 	// return to its caller because a driver error may quote data.
 	OnError func(error)
+	// Metrics counts the entries whose write failed (WriteFailed). Optional.
+	// A store that folds repeated refusals reports those itself.
+	Metrics Metrics
 }
 
 // Logger turns entries into events and appends them.
@@ -53,16 +56,27 @@ func (l *Logger) Record(ctx context.Context, e Entry) (Event, error) {
 	}
 	id, err := l.opt.NewID()
 	if err != nil {
-		return Event{}, l.fail(err)
+		return Event{}, l.fail(n.Outcome, err)
 	}
 	ev := Event{ID: id, Time: l.opt.Clock().UTC().Truncate(time.Microsecond), Entry: n}
 	if err := l.store.Append(ctx, ev); err != nil {
-		return Event{}, l.fail(err)
+		if errors.Is(err, ErrInvalidEntry) {
+			// The entry did not fit its type: the store is not at fault.
+			return Event{}, l.report(err)
+		}
+		return Event{}, l.fail(n.Outcome, err)
 	}
 	return ev, nil
 }
 
-func (l *Logger) fail(cause error) error {
+func (l *Logger) fail(o Outcome, cause error) error {
+	if l.opt.Metrics != nil {
+		l.opt.Metrics.WriteFailed(o)
+	}
+	return l.report(cause)
+}
+
+func (l *Logger) report(cause error) error {
 	if l.opt.OnError != nil {
 		l.opt.OnError(cause)
 	}

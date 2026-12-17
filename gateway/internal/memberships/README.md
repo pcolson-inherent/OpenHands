@@ -192,7 +192,8 @@ seulement). Réponse :
 
 ## Journal d'audit (#27), activation explicite
 
-En mode `groups` ou `both`, la gateway exige la migration `0027_audit` et active
+En mode `groups` ou `both`, la gateway exige les migrations `0027_audit` et
+`0046_audit_denial_aggregation` et active
 le journal pour chaque mutation. La politique `personal` interdit ces mutations
 et ne requiert pas cette migration. Un appelant qui construit directement le
 service doit fournir `WithJournal` ou `Config.Journal` pour activer le journal.
@@ -210,7 +211,7 @@ memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
 | Événement | Écriture | Si elle échoue |
 |---|---|---|
 | `Add`, `ChangeRole`, `Remove`, `Leave`, `TransferOwnership` autorisés | dans **la transaction de la mutation**, après l'écriture et avant le commit (`audit/pgstore.NewAppender(tx)`) | rien n'est changé : `ErrUnavailable` (503) |
-| refus de `access.Decide` par un tenant existant | **après le rollback**, sur le pool, par une écriture à part, même si la requête a été annulée entre-temps | le refus reste le même 403 ; l'échec est signalé par le journal |
+| refus de `access.Decide` par un tenant existant | **après le rollback**, sur le pool, par une écriture à part, même si la requête a été annulée entre-temps. Un seul événement par (groupe, compte, action, raison) et par fenêtre (une heure par défaut, `AuditJournalOptions.DenialWindow`) : les répétitions incrémentent un compteur (migration 0046, #46) | le refus reste le même 403 ; l'échec est compté comme écriture échouée et signalé par le journal |
 
 - Une entrée contient : horloge serveur, identifiant d'événement aléatoire,
   corrélation, compte de la session, tenant du chemin, action, issue, code de
@@ -235,16 +236,19 @@ memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
   l’opération par `Decide`. Comme les autres conflits sans modification,
   il ne produit aucune entrée. Les refus 403 de la liste sont tracés.
 - `Config.Journal` non nul : le constructeur appelle `Journal.Ready` et échoue si
-  `audit_events` est absente ou si le rôle de la gateway n'a pas `INSERT`
-  (`INSERT` et `SELECT` suffisent, voir `audit/README.md`). Le montage ne démarre
-  donc pas sans pouvoir tracer.
+  `audit_events` ou `audit_denial_windows` est absente, ou si le rôle de la
+  gateway ne possède pas tous les droits requis, soit `SELECT` et `INSERT`
+  sur la première et `SELECT`, `INSERT` et `UPDATE` sur
+  la seconde (voir `audit/README.md`). Le montage ne démarre donc pas sans
+  pouvoir tracer. `AuditJournalOptions.Metrics` reçoit les refus écrits, les refus
+  comptés et les écritures échouées, séparément.
 - Seuls `journal_audit.go` et `journal_audit_test.go` importent `internal/audit`.
   Sans #27 dans l'arbre, ces deux fichiers sont à écarter : le reste du paquet
   (`journal.go`, le port `Journal`, `WithJournal`) compile et passe ses tests.
 
 Tests : `journal_test.go` (port, avec un journal factice : atomicité, ordre
 transaction et rollback, corrélation, aucune trace pour les cas hors périmètre) et
-`journal_audit_test.go` (PostgreSQL réel avec 0001, 0002 et 0027 : événements
+`journal_audit_test.go` (PostgreSQL réel avec 0001, 0002, 0027 et 0046 : événements
 lisibles par `audit.Reader`, rôle `INSERT` + `SELECT` seulement, aucun secret,
 cohérence sous concurrence). Une panne simulée du journal (déclencheur qui
 lève) doit annuler chaque mutation.
@@ -314,8 +318,9 @@ indirectes. Seuls les tests importent le driver, `groups/pgstore` et
 - Ce paquet ne synchronise rien : la réconciliation des groupes Keycloak (#11)
   écrit `synced_memberships` ailleurs. Un second propriétaire ne peut apparaître
   que par un autre chemin (aucun ici), d'où la garde défensive.
-- Journal : pas de limitation de débit des refus (un compte peut remplir le
-  journal d'un tenant dont il connaît l'identifiant, voir `audit/README.md`) ;
+- Journal : les refus répétés d'un compte sont bornés par fenêtre (un événement
+  et un décompte, voir `audit/README.md`) ; il n'y a toujours pas de limitation de
+  débit globale (un compte peut varier action et raison, dans un ensemble fini) ;
   un refus dont le tenant n'existe pas n'est pas tracé ; la rétrogradation de
   l'ancien propriétaire lors d'un transfert n'a pas d'événement propre.
 - Un propriétaire d'un groupe archivé ne peut ni transférer (groupe archivé) ni

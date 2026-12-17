@@ -5,6 +5,7 @@ import "errors"
 // SQLSTATE classes this package maps to audit sentinels.
 const (
 	sqlNotNullViolation = "23502"
+	sqlUniqueViolation  = "23505"
 	sqlCheckViolation   = "23514"
 	// sqlInvalidParameterValue is what audit_purge_before() raises for a
 	// cutoff younger than the minimum retention (migration 0028).
