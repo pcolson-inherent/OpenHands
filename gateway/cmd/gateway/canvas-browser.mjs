@@ -94,7 +94,9 @@ try {
   await page.getByTestId("confirm-button").click();
   await expect(role).toHaveValue("admin");
   await hold();
-  await confirm(row.getByRole("button", { name: /Transfer ownership/ }));
+  const transfer = row.getByRole("button", { name: /Transfer ownership/ });
+  await expect(transfer).toBeInViewport({ ratio: 1 });
+  await confirm(transfer);
   await expect(action("Leave group")).toBeVisible();
   await expect(action("Archive group")).toHaveCount(0);
   await hold();

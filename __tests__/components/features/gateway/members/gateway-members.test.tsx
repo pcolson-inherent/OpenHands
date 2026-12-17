@@ -352,6 +352,55 @@ describe("GatewayMembers listing and protections", () => {
 });
 
 describe("GatewayMembers actions", () => {
+  it("drops an admin selection after losing ownership", async () => {
+    const gateway = installGateway({ tenants: { [TENANT]: ownerTenant() } });
+    const user = userEvent.setup();
+    renderMembers();
+    const label = key("GATEWAY$MEMBERS_ADD_ROLE_LABEL");
+    await user.selectOptions(await screen.findByLabelText(label), "admin");
+    gateway.tenants[TENANT] = [
+      { id: ids.alice, manual: "admin" },
+      { id: ids.bob, manual: "owner" },
+    ];
+    await user.click(screen.getByTestId("gateway-members-refresh"));
+    await waitFor(() =>
+      expect(screen.getByLabelText(label)).toHaveValue("reader"),
+    );
+    await user.type(
+      screen.getByLabelText(key("GATEWAY$MEMBERS_ADD_USER_LABEL")),
+      ids.newcomer,
+    );
+    await user.click(
+      screen.getByRole("button", { name: key("GATEWAY$MEMBERS_ADD_SUBMIT") }),
+    );
+    await waitFor(() =>
+      expect(mutations(gateway.calls)[0]?.body).toEqual({
+        user_id: ids.newcomer,
+        role: "reader",
+      }),
+    );
+  });
+
+  it("keeps the account ID for correction when the gateway refuses an addition", async () => {
+    installGateway({ tenants: { [TENANT]: ownerTenant() } });
+    server.use(
+      http.post(`${ORIGIN}/v1/tenants/${TENANT}/members`, () =>
+        HttpResponse.json({ code: "not_found" }, { status: 404 }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderMembers();
+    const label = key("GATEWAY$MEMBERS_ADD_USER_LABEL");
+    await user.type(await screen.findByLabelText(label), ids.newcomer);
+    await user.click(
+      screen.getByRole("button", { name: key("GATEWAY$MEMBERS_ADD_SUBMIT") }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      key("GATEWAY$MEMBERS_ERROR_NOT_FOUND"),
+    );
+    expect(screen.getByLabelText(label)).toHaveValue(ids.newcomer);
+  });
+
   it("adds a member by account UUID and shows the refreshed list", async () => {
     const gateway = installGateway({ tenants: { [TENANT]: ownerTenant() } });
     const user = userEvent.setup();
@@ -362,10 +411,9 @@ describe("GatewayMembers actions", () => {
       screen.getByLabelText(key("GATEWAY$MEMBERS_ADD_USER_LABEL")),
       `  ${ids.newcomer.toUpperCase()}  `,
     );
-    await user.selectOptions(
+    expect(
       screen.getByLabelText(key("GATEWAY$MEMBERS_ADD_ROLE_LABEL")),
-      "reader",
-    );
+    ).toHaveValue("reader");
     await user.click(
       screen.getByRole("button", { name: key("GATEWAY$MEMBERS_ADD_SUBMIT") }),
     );

@@ -229,7 +229,8 @@ function refusalReason(status: number, code: unknown): GatewayMutationReason {
     return "invalid_name";
   }
   if (status === HTTP_FORBIDDEN || status === HTTP_NOT_FOUND) return "denied";
-  if (status === HTTP_CONFLICT) return "conflict";
+  if (status === HTTP_CONFLICT)
+    return code === "synced_membership" ? code : "conflict";
   return "unavailable";
 }
 

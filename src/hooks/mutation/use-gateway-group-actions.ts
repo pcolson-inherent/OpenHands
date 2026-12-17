@@ -19,7 +19,7 @@ export type GatewayGroupAction =
 /** What the screen tells the user once a write is over and access is refreshed. */
 export type GatewayGroupNotice =
   | { kind: "done"; action: GatewayGroupAction }
-  | { kind: "refused"; reason: "denied" | "conflict" };
+  | { kind: "refused"; reason: "denied" | "conflict" | "synced_membership" };
 
 interface Options {
   /** From the verified session; `null` while access is not ready. */
@@ -87,7 +87,9 @@ export function useGatewayGroupActions({ csrfToken, onNotice }: Options) {
       }
       if (
         error instanceof GatewayMutationError &&
-        (error.reason === "denied" || error.reason === "conflict")
+        (error.reason === "denied" ||
+          error.reason === "conflict" ||
+          error.reason === "synced_membership")
       ) {
         onNotice({ kind: "refused", reason: error.reason });
         await revalidate();

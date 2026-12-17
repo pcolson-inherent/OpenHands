@@ -16,6 +16,7 @@ const DONE_KEYS: Record<GatewayGroupAction, I18nKey> = {
 };
 
 const REFUSED_KEYS = {
+  synced_membership: I18nKey.GATEWAY$MEMBERS_ERROR_SYNCED,
   denied: I18nKey.GATEWAY$NOTICE_REFUSED_DENIED,
   conflict: I18nKey.GATEWAY$NOTICE_REFUSED_CONFLICT,
 } as const;

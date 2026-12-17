@@ -863,6 +863,23 @@ describe("managed mode gateway app", () => {
     });
 
     describe("leave", () => {
+      it("explains why synchronized access cannot be removed here", async () => {
+        await openGroup("reader");
+        server.use(
+          http.post(`/v1/tenants/${GROUP.id}/leave`, () =>
+            HttpResponse.json({ code: "synced_membership" }, { status: 409 }),
+          ),
+        );
+        const user = userEvent.setup();
+        await user.click(
+          screen.getByRole("button", { name: "GATEWAY$LEAVE_GROUP" }),
+        );
+        await user.click(await screen.findByTestId("confirm-button"));
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "GATEWAY$MEMBERS_ERROR_SYNCED",
+        );
+      });
+
       it.each(["admin", "member", "reader"])(
         "lets a %s leave after confirmation and keeps the other spaces",
         async (role) => {

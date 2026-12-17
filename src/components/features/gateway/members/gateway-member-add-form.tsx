@@ -15,7 +15,11 @@ interface GatewayMemberAddFormProps {
   /** Roles the signed in account may grant. */
   roles: readonly GatewayAssignableRole[];
   disabled: boolean;
-  onAdd: (userId: string, role: GatewayAssignableRole) => void;
+  onAdd: (
+    userId: string,
+    role: GatewayAssignableRole,
+    reset: () => void,
+  ) => void;
 }
 
 /**
@@ -34,7 +38,7 @@ export function GatewayMemberAddForm({
   const roleId = React.useId();
   const helpId = React.useId();
   const [userId, setUserId] = React.useState("");
-  const [role, setRole] = React.useState<GatewayAssignableRole>(roles[0]);
+  const [role, setRole] = React.useState<GatewayAssignableRole>("reader");
   const [error, setError] = React.useState<I18nKey | null>(null);
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
@@ -53,8 +57,10 @@ export function GatewayMemberAddForm({
     }
     setError(problem);
     if (problem !== null) return;
-    onAdd(candidate, role);
-    setUserId("");
+    onAdd(candidate, role, () => {
+      setUserId("");
+      setRole("reader");
+    });
   };
 
   return (

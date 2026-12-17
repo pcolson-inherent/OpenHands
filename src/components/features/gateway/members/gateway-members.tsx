@@ -145,13 +145,14 @@ function GatewayMembersPanel({
     actor: GatewayMembersActor,
     next: GatewayMembersCommand,
     success: I18nKey,
-    onSettled?: () => void,
+    callbacks: { onSettled?: () => void; onSuccess?: () => void },
   ) => {
     setNotice(null);
     command.mutate(
       { actor, command: next },
       {
         onSuccess: () => {
+          callbacks.onSuccess?.();
           setNotice({ tone: "success", message: success });
           // Giving the ownership away changes the account's own role.
           if (next.type === "transfer") onAccessChanged?.("transferred");
@@ -166,7 +167,7 @@ function GatewayMembersPanel({
           const change = CHANGE_ACCESS_BY_FAILURE[failure];
           if (change) onAccessChanged?.(change);
         },
-        onSettled,
+        onSettled: callbacks.onSettled,
       },
     );
   };
@@ -249,14 +250,16 @@ function GatewayMembersPanel({
       <>
         {roles.length > 0 && (
           <GatewayMemberAddForm
+            key={roles.join(",")}
             members={data.members}
             roles={roles}
             disabled={busy}
-            onAdd={(userId, role) =>
+            onAdd={(userId, role, reset) =>
               run(
                 data.actor,
                 { type: "add", userId, role },
                 I18nKey.GATEWAY$MEMBERS_DONE_ADDED,
+                { onSuccess: reset },
               )
             }
           />
@@ -270,7 +273,7 @@ function GatewayMembersPanel({
             <table
               aria-label={t(I18nKey.GATEWAY$MEMBERS_LIST_LABEL)}
               aria-busy={busy}
-              className="w-full min-w-max text-left"
+              className="w-full min-w-2xl text-left"
             >
               <thead>
                 <tr className="text-xs text-muted">
@@ -355,9 +358,9 @@ function GatewayMembersPanel({
           isConfirming={command.isPending}
           onCancel={() => setPending(null)}
           onConfirm={() =>
-            run(pending.actor, pending.command, pending.success, () =>
-              setPending(null),
-            )
+            run(pending.actor, pending.command, pending.success, {
+              onSettled: () => setPending(null),
+            })
           }
         />
       )}

@@ -86,9 +86,10 @@ manual membership ends.
 
 After every success, and after a 401, 403, 404 or 409, Canvas revalidates the
 whole access query (session and spaces) and shows what the gateway lists now.
-A 403 or 404 is shown as "refused, access refreshed" and a 409 as "the group
-changed", with no distinction between a missing group and one the account may
-not open. A name refusal (400 `invalid_name`) or an outage keeps the form open
+A 403 or 404 shows the same refusal for a missing or inaccessible group.
+A 409 with `synced_membership` explains that synchronization controls access.
+Other conflicts show that the group changed. A successful leave confirms
+removal of direct membership only. A name refusal (400 `invalid_name`) or an outage keeps the form open
 and changes nothing. A 401 shows the sign in screen. Nothing is applied
 locally, nothing is retried and there is no fallback.
 
@@ -96,6 +97,10 @@ After a creation Canvas opens the new space, and after an archive or a leave it
 returns to the first listed space.
 
 ## Members
+
+The add form starts with the reader role. Granting a stronger role requires
+an explicit selection. A change to the set of assignable roles resets the
+form. A failed submission keeps the account ID available for correction.
 
 The space of a group the account owns or administers lists its members. The
 gateway only serves the list to those two roles, so Canvas mounts it for them

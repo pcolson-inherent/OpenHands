@@ -37,7 +37,7 @@ export interface GatewayGroup {
  * Everything else, including a malformed refusal, is `unavailable`.
  */
 export type GatewayMutationReason =
-  "invalid_name" | "denied" | "conflict" | "unavailable";
+  "invalid_name" | "denied" | "conflict" | "synced_membership" | "unavailable";
 
 /** The signed in account (`GET /auth/session`). The gateway never sends a provider token. */
 export interface GatewaySession {

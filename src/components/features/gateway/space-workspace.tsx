@@ -71,7 +71,7 @@ export function SpaceWorkspace({
           onAccessChanged={(change) =>
             membersAccess.onAccessChanged(membersScope, change)
           }
-          className="mt-8 w-full max-w-3xl px-4"
+          className="mt-8 w-full max-w-6xl px-4"
         />
       )}
       <GatewayStatusCard
