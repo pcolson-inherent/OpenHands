@@ -241,3 +241,42 @@ func TestIncompatibleColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupScopeRequiresMembershipTrigger(t *testing.T) {
+	db := newDatabase(t, true)
+	if _, err := db.DB.Exec("ALTER TABLE memberships DISABLE TRIGGER memberships_membership_invariant"); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireSchema(context.Background(), db.DB, "both"); err == nil {
+		t.Error("disabled membership trigger accepted")
+	}
+}
+
+func TestGroupScopeRequiresRowLockPrivilege(t *testing.T) {
+	db := newDatabase(t, true)
+	db.DB.SetMaxOpenConns(1)
+	role := "scope_reader_" + randomHex(6)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE ROLE " + role)
+	exec("GRANT SELECT ON tenants TO " + role)
+	exec("SET ROLE " + role)
+	ctx := context.Background()
+	if err := requireSchema(ctx, db.DB, "both"); err == nil || !strings.Contains(err.Error(), "UPDATE") {
+		t.Fatalf("missing lock privilege: %v", err)
+	}
+	if err := requireSchema(ctx, db.DB, "personal"); err != nil {
+		t.Fatal(err)
+	}
+	exec("RESET ROLE")
+	exec("GRANT UPDATE (archived_at) ON tenants TO " + role)
+	exec("SET ROLE " + role)
+	if err := requireSchema(ctx, db.DB, "both"); err != nil {
+		t.Fatal(err)
+	}
+	exec("RESET ROLE")
+}

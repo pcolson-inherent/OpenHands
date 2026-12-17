@@ -210,6 +210,22 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
 			return fmt.Errorf("missing or incompatible table %s, check migrations 0001, 0002 and 0003", required.table)
 		}
 	}
+	if policy != provision.PolicyPersonal {
+		const canLock = `SELECT has_table_privilege('tenants', 'UPDATE')
+        OR has_any_column_privilege('tenants', 'UPDATE')`
+		var ok bool
+		if err := db.QueryRowContext(ctx, canLock).Scan(&ok); err != nil || !ok {
+			return errors.New("group locking requires UPDATE on a tenants column")
+		}
+		const guard = `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+        WHERE tgrelid = 'memberships'::regclass
+          AND tgname = 'memberships_membership_invariant'
+          AND tgenabled IN ('O','A')
+          AND tgfoid = 'enforce_tenant_membership_invariants()'::regprocedure)`
+		if err := db.QueryRowContext(ctx, guard).Scan(&ok); err != nil || !ok {
+			return errors.New("group locking requires the membership invariant trigger")
+		}
+	}
 	return nil
 }
 

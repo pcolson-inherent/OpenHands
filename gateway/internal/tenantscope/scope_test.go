@@ -724,3 +724,66 @@ func TestAuthorizeAnswersTheHTTPAuthorizerContract(t *testing.T) {
 		t.Fatalf("database down: want unavailable, got %v", err)
 	}
 }
+
+func TestCacheRefilledBeforeCommit(t *testing.T) {
+	e := newEnv(t, 2)
+	id := ident("alice")
+	team := e.group(t, e.user(t, "alice"))
+	sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
+	cache, err := tenantscope.NewCache[[]string](2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := request(id, team, access.ActionSessionList)
+	err = sc.Run(context.Background(), request(id, team, access.ActionSessionCreate), func(ctx context.Context, w *tenantscope.Scope) error {
+		if _, err := w.Exec(ctx, insertNote, "new"); err != nil {
+			return err
+		}
+		cache.Invalidate(w)
+		return sc.Run(ctx, read, func(ctx context.Context, r *tenantscope.Scope) error {
+			before, err := titlesIn(ctx, r)
+			if err != nil {
+				return err
+			}
+			if len(before) != 0 {
+				t.Fatal("uncommitted note visible")
+			}
+			cache.Set(r, "notes", before)
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sc.Run(context.Background(), read, func(ctx context.Context, r *tenantscope.Scope) error {
+		if v, ok := cache.Get(r, "notes"); ok && !slices.Equal(v, []string{"new"}) {
+			t.Error("stale refill survived commit")
+		}
+		after, err := titlesIn(ctx, r)
+		if !slices.Equal(after, []string{"new"}) {
+			t.Error("missing committed note")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBoundedScopeAndEmptyCursor(t *testing.T) {
+	e := newEnv(t, 1)
+	team := e.group(t, e.user(t, "alice"))
+	sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
+	err := sc.Run(context.Background(), request(ident("alice"), team, access.ActionSessionList), func(ctx context.Context, s *tenantscope.Scope) error {
+		if end, ok := ctx.Deadline(); !ok || time.Until(end) > 10*time.Second {
+			t.Error("unbounded scope")
+		}
+		if _, err := s.EncodeCursor(""); !errors.Is(err, tenantscope.ErrInvalidCursor) {
+			t.Error("signed empty position")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

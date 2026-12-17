@@ -1,9 +1,8 @@
 # Contexte de tenant par requête (issue #12, T06)
 
-Package `tenantscope` : chaque requête du mode géré obtient un `Scope`, qui vit
-exactement le temps d'une transaction PostgreSQL. Aucun tenant global, aucune
-lecture croisée. Ce lot ne monte aucune route, ne modifie aucune migration et
-n'appelle pas kagent.
+En mode géré, la route de liste des agents utilise `Scoper.Authorize` et
+`Scoper.Catalog`. Chaque appel à `Run` ouvre sa propre transaction. L’adaptateur
+kagent reste à raccorder. Sans autorisation amont, le catalogue reste fermé.
 
 ## Déroulement de `Scoper.Run`
 
@@ -50,7 +49,10 @@ SQL ouvert par lui ne renvoie plus de ligne.
 - `Cache[V]` est une valeur de l'appelant, de capacité bornée, clé
   `(tenant, compte, droits, clé)`. Elle n'est lisible et écrivable que par un `Scope`
   ouvert : un compte refusé ou révoqué ne l'atteint jamais. `Invalidate(scope)`
-  vide le tenant du scope pour tous les comptes.
+  vide les entrées du tenant immédiatement puis à la fin de la transaction.
+  Les lecteurs déjà ouverts ne peuvent plus repeupler ce cache après la purge.
+  La protection est locale au processus. Pour des données modifiables entre
+  réplicas, inclure une version de ressource fiable dans la clé.
 - Les droits sont dans la clé : la ligne d'adhésion lue à chaque requête (rôle,
   transaction qui l'a écrite, date de création) et l'état d'archivage du groupe.
   Un retrait puis une réadmission (même avec le même rôle), une rétrogradation
@@ -188,15 +190,21 @@ curseur de 32 octets au moins. Le rôle de la gateway doit avoir `UPDATE
 
 ## Limites
 
-- Aucune route montée, aucune table de ressources, aucune migration modifiée :
-  les clés composites et la RLS réelles seront à écrire avec les tables de #13, #14
+- Les tables de ressources restent à créer.
+  Les clés composites et la RLS réelles seront à écrire avec les tables de #13, #14
   et suivantes. Les tests les posent sur une table de test.
 - `GroupArchive` lit la colonne de la migration 0002. Si #8 déplace l'état d'archivage,
   il faut remplacer ce `ArchiveCheck`, pas contourner `Config.Archive`.
+- `Run` borne son contexte à dix secondes et conserve toute échéance plus courte.
+  Les callbacks doivent respecter ce contexte. Des lectures continues risquent
+  de retarder les écritures et de saturer le pool partagé avec les sessions.
 - Le verrou d'archivage retarde archivages et changements d'adhésion pendant les
   requêtes en cours (voir plus haut). La fraîcheur de l'adhésion est celle de
   l'ouverture du scope, protégée par ce verrou pour les écritures SQL ; une
   connexion kagent ou un flux déjà ouvert doit être coupé par son propriétaire.
+- Au démarrage, les politiques `groups` et `both` exigent le déclencheur
+  `memberships_membership_invariant` actif et le droit de mise à jour sur
+  au moins une colonne de `tenants` pour permettre le verrou partagé.
 - Le rôle de test n'a que `SELECT` sur les tables d'identité et `UPDATE (archived_at)`
   sur `tenants` : les privilèges de production sont ceux du rôle de la gateway.
 - L'adhésion est vérifiée à l'ouverture du scope. Une révocation pendant une

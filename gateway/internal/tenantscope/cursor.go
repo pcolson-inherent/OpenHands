@@ -41,6 +41,9 @@ func (s *Scope) EncodeCursor(position string) (string, error) {
 	if s.closed.Load() {
 		return "", ErrScopeClosed
 	}
+	if position == "" {
+		return "", ErrInvalidCursor
+	}
 	if len(position) > maxPosition {
 		return "", ErrPositionTooLong
 	}

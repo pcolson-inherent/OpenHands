@@ -3,6 +3,7 @@ package tenantscope
 import (
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/access"
 	"github.com/pcolson-inherent/openhands/gateway/internal/tenant"
@@ -34,10 +35,13 @@ type cacheKey struct {
 //
 // Values are shared by reference: do not mutate a value after Set, and do not
 // cache what depends on more than (tenant, account, key). Call Invalidate after
-// a write that changes what the entries were built from.
+// a write that changes what the entries were built from. Invalidation only
+// affects this instance. Mutable data shared by replicas requires an authoritative
+// resource version in the key.
 type Cache[V any] struct {
 	mu      sync.Mutex
 	max     int
+	barrier time.Time // reject late fills from readers started before cleanup
 	entries map[cacheKey]V
 	order   []cacheKey // insertion order, oldest first
 }
@@ -74,6 +78,9 @@ func (c *Cache[V]) Set(s *Scope, key string, v V) {
 	k := cacheKey{s.tenant, s.actor, s.epoch, key}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if s.closed.Load() || !s.started.After(c.barrier) {
+		return
+	}
 	kept := c.order[:0]
 	for _, o := range c.order {
 		if o.tenant == k.tenant && o.actor == k.actor && o.epoch != k.epoch {
@@ -99,11 +106,22 @@ func (c *Cache[V]) Invalidate(s *Scope) {
 	if s.closed.Load() {
 		return
 	}
+	id := s.tenant
+	s.invalidations.Store(c, func() { c.drop(id, true) })
+	c.drop(id, false)
+}
+
+func (c *Cache[V]) drop(id tenant.ID, finished bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A single watermark bounds memory regardless of tenant count. Overlapping
+	// readers in other tenants may skip a fill but keep their existing entries.
+	if finished {
+		c.barrier = time.Now()
+	}
 	kept := c.order[:0]
 	for _, k := range c.order {
-		if k.tenant == s.tenant {
+		if k.tenant == id {
 			delete(c.entries, k)
 			continue
 		}

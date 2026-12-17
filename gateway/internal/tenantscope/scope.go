@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/access"
@@ -159,16 +161,23 @@ func (s *Scoper) Run(ctx context.Context, req Request, fn func(context.Context, 
 		return &Refusal{access.ReasonTenantMismatch}
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return &unavailable{err}
 	}
-	scope := &Scope{tx: tx, tenant: req.Tenant, key: s.key}
+	scope := &Scope{started: time.Now(), tx: tx, tenant: req.Tenant, key: s.key}
 	// Whatever happens, including a panic in fn, the request ends closed and
 	// rolled back unless it was committed (Rollback after Commit is a no-op).
 	defer func() {
 		scope.closed.Store(true)
 		_ = tx.Rollback()
+		// Clear refills after the transaction ends, including ambiguous commit failures.
+		scope.invalidations.Range(func(_, cleanup any) bool {
+			cleanup.(func())()
+			return true
+		})
 	}()
 
 	adm, err := s.admit(ctx, tx, req)
@@ -317,13 +326,15 @@ func validKey(s string) bool {
 // callback of Run. It holds no connection of its own: its statements run in the
 // request transaction, which is gone when the request ends.
 type Scope struct {
-	tx     *sql.Tx
-	tenant tenant.ID
-	actor  access.UserID
-	role   access.Role
-	epoch  string // see admitted.epoch
-	key    []byte
-	closed atomic.Bool
+	tx            *sql.Tx
+	tenant        tenant.ID
+	actor         access.UserID
+	role          access.Role
+	epoch         string // see admitted.epoch
+	key           []byte
+	closed        atomic.Bool
+	started       time.Time
+	invalidations sync.Map // one cleanup per cache touched by this transaction
 }
 
 // Tenant is the tenant of the request.
