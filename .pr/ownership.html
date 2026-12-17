@@ -1,0 +1,1259 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Ownership at commit</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Migration 0001</b><a href="#f0">README.md · +109</a><a href="#f1">0001_identity_tenancy.down.sql · +13</a><a href="#f2">0001_identity_tenancy.up.sql · +249</a><a href="#f3">run-tests.sh · +71</a><a href="#f4">test_0001_identity_tenancy.sql · +438</a><a href="#f5">test_0001_owner_concurrency.sh · +236</a><a href="#f6">test_0001_reapply.sql · +21</a><a href="#f7">test_0001_rollback.sql · +57</a></nav><main><small>OPENHANDS / GATEWAY · ISSUE 4</small>
+<h1>Who owns the space at commit?</h1>
+<p>Two issuers can both send subject 42. A unique pair of issuer and subject identifies each account. Membership links its UUID to a tenant. A partial unique index limits a user to one personal tenant, whose only member must be that owner.</p>
+<svg viewBox="0 0 720 205" role="img" aria-label="Two concurrent group owner removals serialize on one tenant row. The second transaction fails.">
+<path d="M170 45H220V98H255 M170 150H220V98 M460 98H500V45H530 M500 98V150H530" stroke="#356480" fill="none" stroke-width="2"/>
+<g fill="#e1ecfa"><rect y="20" width="170" height="50" rx="8"/><rect y="125" width="170" height="50" rx="8"/></g>
+<rect x="255" y="65" width="205" height="66" rx="9" fill="#efe4fc"/>
+<rect x="530" y="20" width="188" height="50" rx="8" fill="#cff1dc"/><rect x="530" y="125" width="188" height="50" rx="8" fill="#ffe1ce"/>
+<text x="85" y="50">Remove owner A</text><text x="85" y="155">Remove owner B</text>
+<text x="357" y="93">Write tenant row</text><text x="357" y="115">lock_version + 1</text>
+<text x="624" y="50">First commit succeeds</text><text x="624" y="155">Second aborts</text></svg>
+<h2>Why the extra write?</h2>
+<p>A count alone let both transactions observe a different remaining owner and commit. Updating the same row orders changes within one group. Under READ COMMITTED the second transaction sees the committed removal and fails with 23514. Under REPEATABLE READ it can receive 40001 and must retry the whole transaction. Deferred checks let one transaction transfer ownership before commit.</p>
+<aside>Every group membership write contends on its tenant row. Measure contention for large imports. The down migration deletes account data. Keep conversations in kagent and enforce request access in the gateway.</aside>
+<h2>Reproduce on PostgreSQL 18</h2><p>Run <code>gateway/migrations/tests/run-tests.sh</code> with Docker. The disposable database passed initial application, identity and membership invariants, competing removals in both isolation modes, cascade cleanup, rollback and reapplication. No application deployment is involved.</p>
+<h2>Review the changes</h2><p>Start with the up migration and the two-connection test. The rollback test checks for leftover schema objects.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1c8fefc3b9ad9a3cb2a0997bd6f5be2e5446d91c/gateway/migrations/README.md#L1">gateway/migrations/README.md:1</a><details><summary>Added source · 109 lines</summary><pre>diff --git a/gateway/migrations/README.md b/gateway/migrations/README.md
+new file mode 100644
+index 0000000..9237933
+--- /dev/null
++++ b/gateway/migrations/README.md
+@@ -0,0 +1,109 @@
++# Migrations PostgreSQL de la gateway — fondations identité et espaces
++
++Ce dossier porte la migration de fondation D01 (issue #4) pour les comptes,
++tenants et adhésions de la gateway multi-utilisateur.
++
++## Contenu
++
++- `sql/0001_identity_tenancy.up.sql` : création du schéma.
++- `sql/0001_identity_tenancy.down.sql` : retour arrière complet.
++- `tests/run-tests.sh` : lance les tests sur un PostgreSQL temporaire isolé.
++- `tests/test_0001_identity_tenancy.sql` : comportements, cas invalides et
++  suppressions en cascade.
++- `tests/test_0001_owner_concurrency.sh` : deux connexions concurrentes qui
++  retirent deux propriétaires d&#x27;un même tenant de groupe.
++- `tests/test_0001_rollback.sql` : vérifie que le retour arrière ne laisse
++  aucun objet de migration.
++- `tests/test_0001_reapply.sql` : vérifie une réapplication propre après retour
++  arrière.
++
++## Modèle
++
++- `users` : compte gateway identifié par un UUID stable.
++- `external_references` : référence externe OIDC d&#x27;un compte. Le couple
++  `(issuer, subject)` est unique et chaque compte possède exactement une
++  référence externe. Un même `subject` émis par deux `issuer` différents produit
++  donc deux comptes distincts. L&#x27;email ou un autre attribut modifiable n&#x27;est
++  jamais une clé d&#x27;identité.
++- `tenants` : espace de type `personal` ou `group`, avec identifiant UUID stable.
++  Un tenant personnel porte son propriétaire dans `personal_owner_user_id` et
++  l&#x27;index unique partiel interdit un second tenant personnel pour le même
++  compte. Un tenant de groupe n&#x27;a pas de propriétaire personnel.
++- `memberships` : adhésion unique par couple `(tenant_id, user_id)` avec les rôles
++  `owner`, `admin`, `member` et `reader`.
++
++## Invariants garantis par PostgreSQL
++
++- Un compte ne peut pas exister sans référence externe à la validation de la
++  transaction.
++- Un tenant personnel contient exactement une adhésion : celle de son
++  propriétaire avec le rôle `owner`. Aucun autre compte ne peut le rejoindre et
++  son type ou propriétaire est immuable.
++- Un tenant de groupe doit conserver au moins un `owner` à la validation de la
++  transaction ; le dernier propriétaire ne peut être retiré ou rétrogradé.
++  Ajouter un second propriétaire puis transférer fonctionne dans une même
++  transaction. Ce contrôle différé est sérialisé par une mise à jour réelle du
++  compteur `tenants.lock_version` : deux retraits simultanés de propriétaires
++  distincts ne peuvent pas valider chacun sur un instantané différent. En
++  `READ COMMITTED`, le second attend puis recontrôle l&#x27;état validé et échoue ;
++  en `REPEATABLE READ`, le conflit de mise à jour produit un échec de
++  sérialisation (`40001`). La suppression en cascade d&#x27;un compte propriétaire
++  passe par le même contrôle : retirer le dernier propriétaire est refusé et
++  l&#x27;ensemble de la suppression est annulé, tandis que supprimer un tenant de
++  groupe supprime ses adhésions sans bloquer.
++- Les rôles invalides, doublons d&#x27;adhésion, doublons `(issuer, subject)`,
++  références externes multiples pour un compte et champs émetteur/subject vides
++  sont refusés.
++
++Les invariants de propriété et d&#x27;adhésion utilisent des triggers de contrainte
++différés (`DEFERRABLE INITIALLY DEFERRED`) : la création d&#x27;un tenant et de ses
++adhésions peut se faire dans une même transaction, et l&#x27;état est contrôlé au
++commit.
++
++## Conversations
++
++Aucune table de conversations ou de messages n&#x27;est créée : la gateway conserve
++seulement les comptes, références externes, tenants et adhésions. Les
++conversations et leur cycle de vie restent dans kagent.
++
++## Application et retour arrière
++
++```bash
++psql &quot;$DATABASE_URL&quot; -v ON_ERROR_STOP=1 -f sql/0001_identity_tenancy.up.sql
++psql &quot;$DATABASE_URL&quot; -v ON_ERROR_STOP=1 -f sql/0001_identity_tenancy.down.sql
++```
++
++## Tests reproductibles
++
++Prérequis : Docker local et l&#x27;image PostgreSQL utilisée par défaut
++(`postgres:18-alpine`, surchargeable avec `POSTGRES_IMAGE`).
++
++```bash
++./gateway/migrations/tests/run-tests.sh
++```
++
++Le script démarre un conteneur PostgreSQL temporaire sans port publié, attend
++que le serveur final écoute sur TCP après l&#x27;initialisation du conteneur,
++applique la migration sur une base vierge, exécute les tests, applique le
++retour arrière, vérifie l&#x27;absence d&#x27;objets résiduels, puis réapplique la
++migration. Le conteneur est supprimé à la sortie. Aucune instance PostgreSQL de
++l&#x27;hôte n&#x27;est utilisée.
++
++Les tests concurrents ouvrent deux sessions `psql` dans le conteneur. Chaque
++session retire un propriétaire dans sa transaction, écrit un fichier barrière
++côté serveur puis attend son pair avec un délai borné de cinq secondes avant de
++valider. Les scénarios couvrent `READ COMMITTED`, `REPEATABLE READ` et la
++suppression en cascade de deux comptes propriétaires.
++
++## Limites
++
++- Cette migration fournit le schéma de fondation ; elle n&#x27;implémente pas encore
++  les sessions web, la synchronisation des groupes Keycloak, l&#x27;archivage, la
++  purge, les API ou le provisionnement applicatif.
++- Les invariants ne concernent que PostgreSQL local à la gateway. L&#x27;isolation
++  d&#x27;exécution, les droits sur les sessions et les conversations restent du
++  ressort de kagent et des lots suivants.
++- En `REPEATABLE READ`, un conflit concurrent sur les propriétaires d&#x27;un tenant
++  peut échouer en `40001` ; l&#x27;appelant doit alors rejouer la transaction. En
++  `READ COMMITTED`, le conflit concurrent échoue en `23514`. Le verrou de
++  sérialisation porte sur la ligne du tenant concerné.</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1c8fefc3b9ad9a3cb2a0997bd6f5be2e5446d91c/gateway/migrations/sql/0001_identity_tenancy.down.sql#L3">gateway/migrations/sql/0001_identity_tenancy.down.sql:3</a><details><summary>Added source · 13 lines</summary><pre>diff --git a/gateway/migrations/sql/0001_identity_tenancy.down.sql b/gateway/migrations/sql/0001_identity_tenancy.down.sql
+new file mode 100644
+index 0000000..ab6d447
+--- /dev/null
++++ b/gateway/migrations/sql/0001_identity_tenancy.down.sql
+@@ -0,0 +1,13 @@
++BEGIN;
++
++DROP TABLE IF EXISTS memberships;
++DROP TABLE IF EXISTS tenants;
++DROP TABLE IF EXISTS external_references;
++DROP TABLE IF EXISTS users;
++
++DROP FUNCTION IF EXISTS enforce_membership_rules();
++DROP FUNCTION IF EXISTS enforce_tenant_immutability();
++DROP FUNCTION IF EXISTS enforce_tenant_membership_invariants();
++DROP FUNCTION IF EXISTS enforce_user_external_reference();
++
++COMMIT;</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1c8fefc3b9ad9a3cb2a0997bd6f5be2e5446d91c/gateway/migrations/sql/0001_identity_tenancy.up.sql#L3">gateway/migrations/sql/0001_identity_tenancy.up.sql:3</a><details><summary>Added source · 249 lines</summary><pre>diff --git a/gateway/migrations/sql/0001_identity_tenancy.up.sql b/gateway/migrations/sql/0001_identity_tenancy.up.sql
+new file mode 100644
+index 0000000..609a518
+--- /dev/null
++++ b/gateway/migrations/sql/0001_identity_tenancy.up.sql
+@@ -0,0 +1,249 @@
++BEGIN;
++
++CREATE TABLE users (
++    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++    created_at timestamptz NOT NULL DEFAULT now()
++);
++
++COMMENT ON TABLE users IS
++    &#x27;Gateway account. A user has exactly one external identity reference; mutable profile data such as email is not an identity key.&#x27;;
++
++CREATE TABLE external_references (
++    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++    user_id uuid NOT NULL,
++    issuer text NOT NULL,
++    subject text NOT NULL,
++    created_at timestamptz NOT NULL DEFAULT now(),
++    CONSTRAINT external_references_user_id_key UNIQUE (user_id),
++    CONSTRAINT external_references_issuer_subject_key UNIQUE (issuer, subject),
++    CONSTRAINT external_references_issuer_not_blank CHECK (char_length(btrim(issuer)) &gt; 0),
++    CONSTRAINT external_references_subject_not_blank CHECK (char_length(btrim(subject)) &gt; 0),
++    CONSTRAINT external_references_user_id_fkey
++        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
++);
++
++COMMENT ON TABLE external_references IS
++    &#x27;External OIDC identity reference for an account. The pair (issuer, subject) is unique, so the same subject from two issuers yields two accounts.&#x27;;
++
++CREATE TABLE tenants (
++    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++    kind text NOT NULL,
++    personal_owner_user_id uuid,
++    lock_version bigint NOT NULL DEFAULT 0,
++    created_at timestamptz NOT NULL DEFAULT now(),
++    CONSTRAINT tenants_kind_check CHECK (kind IN (&#x27;personal&#x27;, &#x27;group&#x27;)),
++    CONSTRAINT tenants_personal_owner_check CHECK (
++        (kind = &#x27;personal&#x27; AND personal_owner_user_id IS NOT NULL)
++        OR (kind = &#x27;group&#x27; AND personal_owner_user_id IS NULL)
++    ),
++    CONSTRAINT tenants_personal_owner_user_id_fkey
++        FOREIGN KEY (personal_owner_user_id) REFERENCES users (id) ON DELETE RESTRICT
++);
++
++COMMENT ON COLUMN tenants.lock_version IS
++    &#x27;Serialization token advanced while enforcing membership invariants. Concurrent owner removals conflict on this row instead of passing with disjoint snapshots (write skew).&#x27;;
++
++-- At most one personal tenant per account. Group tenants have no personal owner.
++CREATE UNIQUE INDEX tenants_one_personal_per_owner
++    ON tenants (personal_owner_user_id)
++    WHERE kind = &#x27;personal&#x27;;
++
++CREATE TABLE memberships (
++    tenant_id uuid NOT NULL,
++    user_id uuid NOT NULL,
++    role text NOT NULL,
++    created_at timestamptz NOT NULL DEFAULT now(),
++    PRIMARY KEY (tenant_id, user_id),
++    CONSTRAINT memberships_role_check
++        CHECK (role IN (&#x27;owner&#x27;, &#x27;admin&#x27;, &#x27;member&#x27;, &#x27;reader&#x27;)),
++    CONSTRAINT memberships_tenant_id_fkey
++        FOREIGN KEY (tenant_id) REFERENCES tenants (id) ON DELETE CASCADE,
++    CONSTRAINT memberships_user_id_fkey
++        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
++);
++
++CREATE INDEX memberships_user_id_idx ON memberships (user_id);
++
++-- Every account must have exactly one external reference at transaction commit.
++CREATE FUNCTION enforce_user_external_reference()
++RETURNS trigger
++LANGUAGE plpgsql
++AS $$
++DECLARE
++    v_user_ids uuid[];
++    v_user_id uuid;
++BEGIN
++    IF TG_TABLE_NAME = &#x27;users&#x27; THEN
++        v_user_ids := ARRAY[NEW.id];
++    ELSIF TG_OP = &#x27;DELETE&#x27; THEN
++        v_user_ids := ARRAY[OLD.user_id];
++    ELSIF TG_OP = &#x27;UPDATE&#x27; AND OLD.user_id IS DISTINCT FROM NEW.user_id THEN
++        v_user_ids := ARRAY[OLD.user_id, NEW.user_id];
++    ELSE
++        v_user_ids := ARRAY[NEW.user_id];
++    END IF;
++
++    FOREACH v_user_id IN ARRAY v_user_ids LOOP
++        IF EXISTS (SELECT 1 FROM users WHERE id = v_user_id)
++           AND NOT EXISTS (
++               SELECT 1 FROM external_references WHERE user_id = v_user_id
++           ) THEN
++            RAISE EXCEPTION &#x27;user % must have exactly one external reference&#x27;, v_user_id
++                USING ERRCODE = &#x27;23514&#x27;;
++        END IF;
++    END LOOP;
++
++    RETURN NULL;
++END;
++$$;
++
++CREATE CONSTRAINT TRIGGER users_external_reference_invariant
++    AFTER INSERT OR UPDATE ON users
++    DEFERRABLE INITIALLY DEFERRED
++    FOR EACH ROW EXECUTE FUNCTION enforce_user_external_reference();
++
++CREATE CONSTRAINT TRIGGER external_references_user_invariant
++    AFTER INSERT OR UPDATE OR DELETE ON external_references
++    DEFERRABLE INITIALLY DEFERRED
++    FOR EACH ROW EXECUTE FUNCTION enforce_user_external_reference();
++
++-- A personal tenant has exactly one membership: its owner with role owner.
++-- A group tenant has at least one owner membership.
++CREATE FUNCTION enforce_tenant_membership_invariants()
++RETURNS trigger
++LANGUAGE plpgsql
++AS $$
++DECLARE
++    v_tenant_id uuid;
++    v_kind text;
++    v_personal_owner uuid;
++    v_member_count integer;
++    v_valid_owner_count integer;
++    v_owner_count integer;
++BEGIN
++    IF TG_TABLE_NAME = &#x27;tenants&#x27; THEN
++        v_tenant_id := NEW.id;
++    ELSIF TG_OP = &#x27;DELETE&#x27; THEN
++        v_tenant_id := OLD.tenant_id;
++    ELSE
++        v_tenant_id := NEW.tenant_id;
++    END IF;
++
++    SELECT kind, personal_owner_user_id
++      INTO v_kind, v_personal_owner
++    FROM tenants
++    WHERE id = v_tenant_id;
++
++    IF NOT FOUND THEN
++        RETURN NULL;
++    END IF;
++
++    -- Serialize concurrent ownership changes per group tenant. The row update
++    -- is a real write, so a concurrent transaction under REPEATABLE READ gets
++    -- a serialization failure (40001) instead of validating against its stale
++    -- snapshot; READ COMMITTED waits for the winner and then rechecks the new
++    -- committed state. Atomic transfer inside one transaction is unaffected.
++    IF TG_TABLE_NAME = &#x27;memberships&#x27; AND v_kind = &#x27;group&#x27; THEN
++        UPDATE tenants
++           SET lock_version = lock_version + 1
++         WHERE id = v_tenant_id;
++    END IF;
++
++    IF v_kind = &#x27;personal&#x27; THEN
++        SELECT count(*),
++               count(*) FILTER (WHERE user_id = v_personal_owner AND role = &#x27;owner&#x27;)
++          INTO v_member_count, v_valid_owner_count
++        FROM memberships
++        WHERE tenant_id = v_tenant_id;
++
++        IF v_member_count &lt;&gt; 1 OR v_valid_owner_count &lt;&gt; 1 THEN
++            RAISE EXCEPTION
++                &#x27;personal tenant % must have exactly one membership owned by its owner&#x27;,
++                v_tenant_id
++                USING ERRCODE = &#x27;23514&#x27;;
++        END IF;
++    ELSE
++        SELECT count(*) FILTER (WHERE role = &#x27;owner&#x27;)
++          INTO v_owner_count
++        FROM memberships
++        WHERE tenant_id = v_tenant_id;
++
++        IF v_owner_count &lt; 1 THEN
++            RAISE EXCEPTION &#x27;group tenant % must have at least one owner&#x27;, v_tenant_id
++                USING ERRCODE = &#x27;23514&#x27;;
++        END IF;
++    END IF;
++
++    RETURN NULL;
++END;
++$$;
++
++CREATE CONSTRAINT TRIGGER tenants_membership_invariant
++    AFTER INSERT OR UPDATE ON tenants
++    DEFERRABLE INITIALLY DEFERRED
++    FOR EACH ROW EXECUTE FUNCTION enforce_tenant_membership_invariants();
++
++CREATE CONSTRAINT TRIGGER memberships_membership_invariant
++    AFTER INSERT OR UPDATE OR DELETE ON memberships
++    DEFERRABLE INITIALLY DEFERRED
++    FOR EACH ROW EXECUTE FUNCTION enforce_tenant_membership_invariants();
++
++CREATE FUNCTION enforce_membership_rules()
++RETURNS trigger
++LANGUAGE plpgsql
++AS $$
++DECLARE
++    v_kind text;
++    v_personal_owner uuid;
++BEGIN
++    IF TG_OP = &#x27;UPDATE&#x27;
++       AND (NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
++            OR NEW.user_id IS DISTINCT FROM OLD.user_id) THEN
++        RAISE EXCEPTION &#x27;membership tenant_id and user_id are immutable&#x27;
++            USING ERRCODE = &#x27;23514&#x27;;
++    END IF;
++
++    SELECT kind, personal_owner_user_id
++      INTO v_kind, v_personal_owner
++    FROM tenants
++    WHERE id = NEW.tenant_id;
++
++    IF FOUND AND v_kind = &#x27;personal&#x27;
++       AND (NEW.user_id IS DISTINCT FROM v_personal_owner OR NEW.role &lt;&gt; &#x27;owner&#x27;) THEN
++        RAISE EXCEPTION
++            &#x27;personal tenant % only allows its owner with role owner&#x27;,
++            NEW.tenant_id
++            USING ERRCODE = &#x27;23514&#x27;;
++    END IF;
++
++    RETURN NEW;
++END;
++$$;
++
++CREATE TRIGGER memberships_rules
++    BEFORE INSERT OR UPDATE ON memberships
++    FOR EACH ROW EXECUTE FUNCTION enforce_membership_rules();
++
++CREATE FUNCTION enforce_tenant_immutability()
++RETURNS trigger
++LANGUAGE plpgsql
++AS $$
++BEGIN
++    IF NEW.id IS DISTINCT FROM OLD.id THEN
++        RAISE EXCEPTION &#x27;tenant id is immutable&#x27; USING ERRCODE = &#x27;23514&#x27;;
++    END IF;
++
++    IF NEW.kind IS DISTINCT FROM OLD.kind
++       OR NEW.personal_owner_user_id IS DISTINCT FROM OLD.personal_owner_user_id THEN
++        RAISE EXCEPTION &#x27;tenant kind and personal owner are immutable&#x27; USING ERRCODE = &#x27;23514&#x27;;
++    END IF;
++
++    RETURN NEW;
++END;
++$$;
++
++CREATE TRIGGER tenants_immutable_fields
++    BEFORE UPDATE ON tenants
++    FOR EACH ROW EXECUTE FUNCTION enforce_tenant_immutability();
++
++COMMIT;</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1c8fefc3b9ad9a3cb2a0997bd6f5be2e5446d91c/gateway/migrations/tests/run-tests.sh#L2">gateway/migrations/tests/run-tests.sh:2</a><details><summary>Added source · 71 lines</summary><pre>diff --git a/gateway/migrations/tests/run-tests.sh b/gateway/migrations/tests/run-tests.sh
+new file mode 100755
+index 0000000..3853b5a
+--- /dev/null
++++ b/gateway/migrations/tests/run-tests.sh
+@@ -0,0 +1,71 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++SCRIPT_DIR=&quot;$(cd &quot;$(dirname &quot;${BASH_SOURCE[0]}&quot;)&quot; &amp;&amp; pwd)&quot;
++MIGRATIONS_DIR=&quot;$(cd &quot;${SCRIPT_DIR}/..&quot; &amp;&amp; pwd)&quot;
++POSTGRES_IMAGE=&quot;${POSTGRES_IMAGE:-postgres:18-alpine}&quot;
++UP_SQL=&quot;${MIGRATIONS_DIR}/sql/0001_identity_tenancy.up.sql&quot;
++DOWN_SQL=&quot;${MIGRATIONS_DIR}/sql/0001_identity_tenancy.down.sql&quot;
++
++if [[ ! -f &quot;${UP_SQL}&quot; || ! -f &quot;${DOWN_SQL}&quot; ]]; then
++  echo &quot;Missing migration SQL files in ${MIGRATIONS_DIR}/sql&quot; &gt;&amp;2
++  exit 1
++fi
++
++CONTAINER_NAME=&quot;gateway-migrations-test-$$-${RANDOM}&quot;
++CONTAINER_ID=&quot;$(docker run --rm -d \
++  --name &quot;${CONTAINER_NAME}&quot; \
++  -e POSTGRES_PASSWORD=gateway_test \
++  -e POSTGRES_DB=gateway_test \
++  -v &quot;${MIGRATIONS_DIR}:/migrations:ro&quot; \
++  &quot;${POSTGRES_IMAGE}&quot;)&quot;
++
++cleanup() {
++  docker rm -f &quot;${CONTAINER_ID}&quot; &gt;/dev/null 2&gt;&amp;1 || true
++}
++trap cleanup EXIT INT TERM
++
++# The official entrypoint starts a socket-only temporary server during init,
++# then stops it and starts the final server listening on TCP. Wait on TCP so
++# the migration never races the temporary init server shutdown.
++ready=0
++for _ in $(seq 1 120); do
++  if docker exec &quot;${CONTAINER_ID}&quot; \
++    pg_isready -h 127.0.0.1 -p 5432 -U postgres -d gateway_test &gt;/dev/null 2&gt;&amp;1; then
++    ready=1
++    break
++  fi
++  sleep 0.5
++done
++if [[ &quot;${ready}&quot; -ne 1 ]]; then
++  echo &quot;Temporary PostgreSQL did not become ready&quot; &gt;&amp;2
++  docker logs &quot;${CONTAINER_ID}&quot; &gt;&amp;2 || true
++  exit 1
++fi
++
++run_psql_file() {
++  local sql_file=&quot;$1&quot;
++  docker exec -i &quot;${CONTAINER_ID}&quot; \
++    psql -X -v ON_ERROR_STOP=1 -U postgres -d gateway_test -f &quot;${sql_file}&quot;
++}
++
++echo &quot;== Applying migration on an empty database ==&quot;
++run_psql_file /migrations/sql/0001_identity_tenancy.up.sql
++
++echo &quot;== Running identity and tenancy behavior tests ==&quot;
++run_psql_file /migrations/tests/test_0001_identity_tenancy.sql
++
++echo &quot;== Running concurrent owner removal tests ==&quot;
++&quot;${SCRIPT_DIR}/test_0001_owner_concurrency.sh&quot; &quot;${CONTAINER_ID}&quot;
++
++echo &quot;== Rolling back migration ==&quot;
++run_psql_file /migrations/sql/0001_identity_tenancy.down.sql
++
++echo &quot;== Verifying rollback removed every migration object ==&quot;
++run_psql_file /migrations/tests/test_0001_rollback.sql
++
++echo &quot;== Re-applying migration after rollback ==&quot;
++run_psql_file /migrations/sql/0001_identity_tenancy.up.sql
++run_psql_file /migrations/tests/test_0001_reapply.sql
++
++echo &quot;PASS: migration, invariants, rollback and reapply succeeded on isolated temporary PostgreSQL&quot;</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1c8fefc3b9ad9a3cb2a0997bd6f5be2e5446d91c/gateway/migrations/tests/test_0001_identity_tenancy.sql#L36">gateway/migrations/tests/test_0001_identity_tenancy.sql:36</a><details><summary>Added source · 438 lines</summary><pre>diff --git a/gateway/migrations/tests/test_0001_identity_tenancy.sql b/gateway/migrations/tests/test_0001_identity_tenancy.sql
+new file mode 100644
+index 0000000..71413b3
+--- /dev/null
++++ b/gateway/migrations/tests/test_0001_identity_tenancy.sql
+@@ -0,0 +1,438 @@
++\set ON_ERROR_STOP on
++
++CREATE FUNCTION pg_temp.assert_raises(p_sql text, p_expected_state text, p_label text)
++RETURNS void
++LANGUAGE plpgsql
++AS $$
++DECLARE
++  v_caught boolean := false;
++  v_state text;
++  v_message text;
++BEGIN
++  BEGIN
++    EXECUTE p_sql;
++    SET CONSTRAINTS ALL IMMEDIATE;
++  EXCEPTION WHEN OTHERS THEN
++    GET STACKED DIAGNOSTICS
++      v_state = RETURNED_SQLSTATE,
++      v_message = MESSAGE_TEXT;
++    IF v_state IS DISTINCT FROM p_expected_state THEN
++      RAISE EXCEPTION &#x27;expected SQLSTATE % for %, got %: %&#x27;,
++        p_expected_state, p_label, v_state, v_message;
++    END IF;
++    v_caught := true;
++  END;
++
++  SET CONSTRAINTS ALL DEFERRED;
++
++  IF NOT v_caught THEN
++    RAISE EXCEPTION &#x27;expected SQLSTATE % for %, but statement succeeded&#x27;,
++      p_expected_state, p_label;
++  END IF;
++END;
++$$;
++
++-- Schema contract: UUID primary identifiers and no local conversation storage.
++DO $$
++DECLARE
++  v_type text;
++BEGIN
++  IF to_regclass(&#x27;public.users&#x27;) IS NULL
++     OR to_regclass(&#x27;public.external_references&#x27;) IS NULL
++     OR to_regclass(&#x27;public.tenants&#x27;) IS NULL
++     OR to_regclass(&#x27;public.memberships&#x27;) IS NULL THEN
++    RAISE EXCEPTION &#x27;expected users, external_references, tenants and memberships tables&#x27;;
++  END IF;
++
++  IF EXISTS (
++    SELECT 1
++    FROM pg_tables
++    WHERE schemaname = current_schema()
++      AND tablename ILIKE &#x27;%conversation%&#x27;
++  ) THEN
++    RAISE EXCEPTION &#x27;conversations must remain in kagent, not in gateway PostgreSQL&#x27;;
++  END IF;
++
++  SELECT data_type
++    INTO v_type
++  FROM information_schema.columns
++  WHERE table_schema = current_schema()
++    AND table_name = &#x27;users&#x27;
++    AND column_name = &#x27;id&#x27;;
++  IF v_type IS DISTINCT FROM &#x27;uuid&#x27; THEN
++    RAISE EXCEPTION &#x27;users.id must be uuid, got %&#x27;, v_type;
++  END IF;
++
++  SELECT data_type
++    INTO v_type
++  FROM information_schema.columns
++  WHERE table_schema = current_schema()
++    AND table_name = &#x27;tenants&#x27;
++    AND column_name = &#x27;id&#x27;;
++  IF v_type IS DISTINCT FROM &#x27;uuid&#x27; THEN
++    RAISE EXCEPTION &#x27;tenants.id must be uuid, got %&#x27;, v_type;
++  END IF;
++
++  SELECT data_type
++    INTO v_type
++  FROM information_schema.columns
++  WHERE table_schema = current_schema()
++    AND table_name = &#x27;external_references&#x27;
++    AND column_name = &#x27;user_id&#x27;;
++  IF v_type IS DISTINCT FROM &#x27;uuid&#x27; THEN
++    RAISE EXCEPTION &#x27;external_references.user_id must be uuid, got %&#x27;, v_type;
++  END IF;
++
++  SELECT data_type
++    INTO v_type
++  FROM information_schema.columns
++  WHERE table_schema = current_schema()
++    AND table_name = &#x27;memberships&#x27;
++    AND column_name = &#x27;tenant_id&#x27;;
++  IF v_type IS DISTINCT FROM &#x27;uuid&#x27; THEN
++    RAISE EXCEPTION &#x27;memberships.tenant_id must be uuid, got %&#x27;, v_type;
++  END IF;
++
++  SELECT data_type
++    INTO v_type
++  FROM information_schema.columns
++  WHERE table_schema = current_schema()
++    AND table_name = &#x27;memberships&#x27;
++    AND column_name = &#x27;user_id&#x27;;
++  IF v_type IS DISTINCT FROM &#x27;uuid&#x27; THEN
++    RAISE EXCEPTION &#x27;memberships.user_id must be uuid, got %&#x27;, v_type;
++  END IF;
++END;
++$$;
++
++-- Two issuers using the same subject create two distinct accounts.
++BEGIN;
++INSERT INTO users (id) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000001&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000002&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000003&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000004&#x27;);
++INSERT INTO external_references (user_id, issuer, subject) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000001&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;subject-shared&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000002&#x27;, &#x27;https://idp-b.example.test&#x27;, &#x27;subject-shared&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000003&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;subject-c&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000004&#x27;, &#x27;https://idp-b.example.test&#x27;, &#x27;subject-d&#x27;);
++COMMIT;
++
++DO $$
++DECLARE
++  v_references integer;
++  v_accounts integer;
++BEGIN
++  SELECT count(*), count(DISTINCT user_id)
++    INTO v_references, v_accounts
++  FROM external_references
++  WHERE subject = &#x27;subject-shared&#x27;;
++
++  IF v_references &lt;&gt; 2 OR v_accounts &lt;&gt; 2 THEN
++    RAISE EXCEPTION &#x27;same subject from two issuers must produce two accounts (refs=%, accounts=%)&#x27;,
++      v_references, v_accounts;
++  END IF;
++END;
++$$;
++
++-- One personal tenant per account, each with exactly one owner membership.
++BEGIN;
++INSERT INTO tenants (id, kind, personal_owner_user_id) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000011&#x27;, &#x27;personal&#x27;, &#x27;00000000-0000-4000-8000-000000000001&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000012&#x27;, &#x27;personal&#x27;, &#x27;00000000-0000-4000-8000-000000000002&#x27;);
++INSERT INTO memberships (tenant_id, user_id, role) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000011&#x27;, &#x27;00000000-0000-4000-8000-000000000001&#x27;, &#x27;owner&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000012&#x27;, &#x27;00000000-0000-4000-8000-000000000002&#x27;, &#x27;owner&#x27;);
++COMMIT;
++
++DO $$
++BEGIN
++  IF (SELECT count(*) FROM tenants WHERE kind = &#x27;personal&#x27;) &lt;&gt; 2 THEN
++    RAISE EXCEPTION &#x27;expected two personal tenants&#x27;;
++  END IF;
++END;
++$$;
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO tenants (id, kind, personal_owner_user_id)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000014&#x27;, &#x27;personal&#x27;, &#x27;00000000-0000-4000-8000-000000000001&#x27;)$$,
++  &#x27;23505&#x27;,
++  &#x27;second personal tenant for the same account&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO tenants (id, kind, personal_owner_user_id)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000015&#x27;, &#x27;personal&#x27;, &#x27;00000000-0000-4000-8000-000000000003&#x27;)$$,
++  &#x27;23514&#x27;,
++  &#x27;personal tenant without owner membership&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO tenants (id, kind)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000016&#x27;, &#x27;group&#x27;)$$,
++  &#x27;23514&#x27;,
++  &#x27;group tenant without owner membership&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO tenants (id, kind)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000017&#x27;, &#x27;team&#x27;)$$,
++  &#x27;23514&#x27;,
++  &#x27;invalid tenant kind&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO tenants (id, kind, personal_owner_user_id)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000018&#x27;, &#x27;personal&#x27;, NULL)$$,
++  &#x27;23514&#x27;,
++  &#x27;personal tenant without owner&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO tenants (id, kind, personal_owner_user_id)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000019&#x27;, &#x27;group&#x27;, &#x27;00000000-0000-4000-8000-000000000001&#x27;)$$,
++  &#x27;23514&#x27;,
++  &#x27;group tenant carrying a personal owner&#x27;
++);
++
++-- Personal tenants reject every membership except their owner with role owner.
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO memberships (tenant_id, user_id, role)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000011&#x27;, &#x27;00000000-0000-4000-8000-000000000002&#x27;, &#x27;owner&#x27;)$$,
++  &#x27;23514&#x27;,
++  &#x27;another account joining a personal tenant&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$UPDATE memberships
++    SET role = &#x27;admin&#x27;
++    WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000011&#x27;
++      AND user_id = &#x27;00000000-0000-4000-8000-000000000001&#x27;$$,
++  &#x27;23514&#x27;,
++  &#x27;personal tenant owner demoted&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$UPDATE tenants
++    SET kind = &#x27;group&#x27;, personal_owner_user_id = NULL
++    WHERE id = &#x27;00000000-0000-4000-8000-000000000011&#x27;$$,
++  &#x27;23514&#x27;,
++  &#x27;personal tenant type changed&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$UPDATE memberships
++    SET user_id = &#x27;00000000-0000-4000-8000-000000000003&#x27;
++    WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000011&#x27;
++      AND user_id = &#x27;00000000-0000-4000-8000-000000000001&#x27;$$,
++  &#x27;23514&#x27;,
++  &#x27;membership identity changed&#x27;
++);
++
++-- A group supports owner, admin, member and reader roles.
++BEGIN;
++INSERT INTO tenants (id, kind) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000013&#x27;, &#x27;group&#x27;);
++INSERT INTO memberships (tenant_id, user_id, role) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000013&#x27;, &#x27;00000000-0000-4000-8000-000000000001&#x27;, &#x27;owner&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000013&#x27;, &#x27;00000000-0000-4000-8000-000000000002&#x27;, &#x27;admin&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000013&#x27;, &#x27;00000000-0000-4000-8000-000000000003&#x27;, &#x27;member&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000013&#x27;, &#x27;00000000-0000-4000-8000-000000000004&#x27;, &#x27;reader&#x27;);
++COMMIT;
++
++DO $$
++BEGIN
++  IF (SELECT count(*) FROM memberships
++      WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000013&#x27;) &lt;&gt; 4 THEN
++    RAISE EXCEPTION &#x27;expected four group memberships&#x27;;
++  END IF;
++END;
++$$;
++
++SELECT pg_temp.assert_raises(
++  $$UPDATE memberships
++    SET role = &#x27;superadmin&#x27;
++    WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000013&#x27;
++      AND user_id = &#x27;00000000-0000-4000-8000-000000000004&#x27;$$,
++  &#x27;23514&#x27;,
++  &#x27;invalid membership role&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO memberships (tenant_id, user_id, role)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000013&#x27;, &#x27;00000000-0000-4000-8000-000000000001&#x27;, &#x27;owner&#x27;)$$,
++  &#x27;23505&#x27;,
++  &#x27;duplicate membership&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$DELETE FROM memberships
++    WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000013&#x27;
++      AND user_id = &#x27;00000000-0000-4000-8000-000000000001&#x27;$$,
++  &#x27;23514&#x27;,
++  &#x27;deleting the last group owner&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$UPDATE memberships
++    SET role = &#x27;admin&#x27;
++    WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000013&#x27;
++      AND user_id = &#x27;00000000-0000-4000-8000-000000000001&#x27;$$,
++  &#x27;23514&#x27;,
++  &#x27;demoting the last group owner&#x27;
++);
++
++-- Ownership transfer is valid once another owner exists.
++BEGIN;
++UPDATE memberships
++  SET role = &#x27;owner&#x27;
++  WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000013&#x27;
++    AND user_id = &#x27;00000000-0000-4000-8000-000000000002&#x27;;
++DELETE FROM memberships
++  WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000013&#x27;
++    AND user_id = &#x27;00000000-0000-4000-8000-000000000001&#x27;;
++COMMIT;
++
++DO $$
++BEGIN
++  IF NOT EXISTS (
++    SELECT 1 FROM memberships
++    WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000013&#x27;
++      AND user_id = &#x27;00000000-0000-4000-8000-000000000002&#x27;
++      AND role = &#x27;owner&#x27;
++  ) THEN
++    RAISE EXCEPTION &#x27;expected transferred group ownership&#x27;;
++  END IF;
++END;
++$$;
++
++-- External references are unique per account and per (issuer, subject).
++SELECT pg_temp.assert_raises(
++  $$WITH new_user AS (
++      INSERT INTO users (id)
++      VALUES (&#x27;00000000-0000-4000-8000-000000000021&#x27;)
++      RETURNING id
++    )
++    INSERT INTO external_references (user_id, issuer, subject)
++    SELECT id, &#x27;https://idp-a.example.test&#x27;, &#x27;subject-shared&#x27; FROM new_user$$,
++  &#x27;23505&#x27;,
++  &#x27;duplicate issuer and subject&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO external_references (user_id, issuer, subject)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000003&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;subject-other&#x27;)$$,
++  &#x27;23505&#x27;,
++  &#x27;second external reference for the same account&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$WITH new_user AS (
++      INSERT INTO users (id)
++      VALUES (&#x27;00000000-0000-4000-8000-000000000022&#x27;)
++      RETURNING id
++    )
++    INSERT INTO external_references (user_id, issuer, subject)
++    SELECT id, &#x27;   &#x27;, &#x27;subject-e&#x27; FROM new_user$$,
++  &#x27;23514&#x27;,
++  &#x27;blank issuer&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$WITH new_user AS (
++      INSERT INTO users (id)
++      VALUES (&#x27;00000000-0000-4000-8000-000000000023&#x27;)
++      RETURNING id
++    )
++    INSERT INTO external_references (user_id, issuer, subject)
++    SELECT id, &#x27;https://idp-a.example.test&#x27;, &#x27;   &#x27; FROM new_user$$,
++  &#x27;23514&#x27;,
++  &#x27;blank subject&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$INSERT INTO users (id)
++    VALUES (&#x27;00000000-0000-4000-8000-000000000024&#x27;)$$,
++  &#x27;23514&#x27;,
++  &#x27;account without external reference&#x27;
++);
++
++SELECT pg_temp.assert_raises(
++  $$DELETE FROM external_references
++    WHERE user_id = &#x27;00000000-0000-4000-8000-000000000003&#x27;$$,
++  &#x27;23514&#x27;,
++  &#x27;removing an account external reference&#x27;
++);
++
++-- Cascade deletes must preserve the group owner invariant.
++BEGIN;
++INSERT INTO users (id) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000031&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000032&#x27;);
++INSERT INTO external_references (user_id, issuer, subject) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000031&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;subject-cascade-1&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000032&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;subject-cascade-2&#x27;);
++INSERT INTO tenants (id, kind) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000031&#x27;, &#x27;group&#x27;);
++INSERT INTO memberships (tenant_id, user_id, role) VALUES
++  (&#x27;00000000-0000-4000-8000-000000000031&#x27;, &#x27;00000000-0000-4000-8000-000000000031&#x27;, &#x27;owner&#x27;),
++  (&#x27;00000000-0000-4000-8000-000000000031&#x27;, &#x27;00000000-0000-4000-8000-000000000032&#x27;, &#x27;owner&#x27;);
++COMMIT;
++
++DELETE FROM users WHERE id = &#x27;00000000-0000-4000-8000-000000000031&#x27;;
++
++DO $$
++BEGIN
++  IF EXISTS (SELECT 1 FROM users WHERE id = &#x27;00000000-0000-4000-8000-000000000031&#x27;)
++     OR EXISTS (
++       SELECT 1 FROM memberships
++       WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000031&#x27;
++         AND user_id = &#x27;00000000-0000-4000-8000-000000000031&#x27;
++     )
++     OR NOT EXISTS (
++       SELECT 1 FROM memberships
++       WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000031&#x27;
++         AND user_id = &#x27;00000000-0000-4000-8000-000000000032&#x27;
++         AND role = &#x27;owner&#x27;
++     ) THEN
++    RAISE EXCEPTION &#x27;cascade delete of a non-last owner must keep the remaining owner&#x27;;
++  END IF;
++END;
++$$;
++
++SELECT pg_temp.assert_raises(
++  $$DELETE FROM users WHERE id = &#x27;00000000-0000-4000-8000-000000000032&#x27;$$,
++  &#x27;23514&#x27;,
++  &#x27;deleting the last group owner through account cascade&#x27;
++);
++
++DO $$
++BEGIN
++  IF NOT EXISTS (SELECT 1 FROM users WHERE id = &#x27;00000000-0000-4000-8000-000000000032&#x27;)
++     OR NOT EXISTS (
++       SELECT 1 FROM memberships
++       WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000031&#x27;
++         AND user_id = &#x27;00000000-0000-4000-8000-000000000032&#x27;
++         AND role = &#x27;owner&#x27;
++     ) THEN
++    RAISE EXCEPTION &#x27;failed cascade delete must roll back the account and membership&#x27;;
++  END IF;
++END;
++$$;
++
++DELETE FROM tenants WHERE id = &#x27;00000000-0000-4000-8000-000000000031&#x27;;
++
++DO $$
++BEGIN
++  IF EXISTS (SELECT 1 FROM tenants WHERE id = &#x27;00000000-0000-4000-8000-000000000031&#x27;)
++     OR EXISTS (
++       SELECT 1 FROM memberships
++       WHERE tenant_id = &#x27;00000000-0000-4000-8000-000000000031&#x27;
++     ) THEN
++    RAISE EXCEPTION &#x27;tenant cascade delete must remove tenant and memberships&#x27;;
++  END IF;
++END;
++$$;
++
++SELECT &#x27;PASS: identity, tenancy and membership invariants&#x27;;</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/13b8a790d6c49171c9afbcb0ec3363498ec8959f/gateway/migrations/tests/test_0001_owner_concurrency.sh#L2">gateway/migrations/tests/test_0001_owner_concurrency.sh:2</a><details><summary>Added source · 236 lines</summary><pre>diff --git a/gateway/migrations/tests/test_0001_owner_concurrency.sh b/gateway/migrations/tests/test_0001_owner_concurrency.sh
+new file mode 100755
+index 0000000..2f60509
+--- /dev/null
++++ b/gateway/migrations/tests/test_0001_owner_concurrency.sh
+@@ -0,0 +1,236 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++CONTAINER_ID=&quot;${1:?usage: $0 &lt;postgres-container-id&gt;}&quot;
++TMP_DIR=&quot;$(mktemp -d)&quot;
++cleanup() {
++  rm -rf &quot;${TMP_DIR}&quot;
++}
++trap cleanup EXIT
++
++BARRIER_PREFIX=&quot;/tmp/gateway-owner-concurrency-$$-${RANDOM}&quot;
++
++psql_exec() {
++  docker exec -i &quot;${CONTAINER_ID}&quot; \
++    psql -X -v ON_ERROR_STOP=1 -U postgres -d gateway_test &quot;$@&quot;
++}
++
++fail() {
++  echo &quot;FAIL: $*&quot; &gt;&amp;2
++  exit 1
++}
++
++# Build a concurrent pair of psql sessions. Each session changes one owner
++# membership inside an open transaction, writes its barrier file with COPY
++# (which is visible to other server backends immediately), then waits up to
++# five seconds for the peer barrier before committing. Both transactions have
++# applied their change before either commit, deterministically exercising the
++# deferred invariant under concurrency.
++run_concurrent_pair() {
++  local label=&quot;$1&quot;
++  local isolation=&quot;$2&quot;
++  local statement_one=&quot;$3&quot;
++  local statement_two=&quot;$4&quot;
++
++  local slot_one=&quot;${BARRIER_PREFIX}_${label}_1&quot;
++  local slot_two=&quot;${BARRIER_PREFIX}_${label}_2&quot;
++  local name_one
++  local name_two
++  name_one=&quot;${slot_one##*/}&quot;
++  name_two=&quot;${slot_two##*/}&quot;
++
++  # Session scripts differ only by the DELETE statement.
++  cat &gt; &quot;${TMP_DIR}/${label}_1.sql&quot; &lt;&lt;SQL
++\set ON_ERROR_STOP on
++BEGIN;
++SET TRANSACTION ISOLATION LEVEL ${isolation};
++${statement_one}
++COPY (SELECT 1) TO &#x27;${slot_one}&#x27;;
++DO \$\$
++DECLARE
++  v_deadline timestamptz := clock_timestamp() + interval &#x27;5 seconds&#x27;;
++BEGIN
++  LOOP
++    IF EXISTS (
++      SELECT 1
++      FROM pg_ls_dir(&#x27;/tmp&#x27;) AS files(name)
++      WHERE files.name = &#x27;${name_two}&#x27;
++    ) THEN
++      RETURN;
++    END IF;
++    IF clock_timestamp() &gt; v_deadline THEN
++      RAISE EXCEPTION &#x27;barrier timeout waiting for peer&#x27;;
++    END IF;
++    PERFORM pg_sleep(0.02);
++  END LOOP;
++END;
++\$\$;
++COMMIT;
++SQL
++
++  cat &gt; &quot;${TMP_DIR}/${label}_2.sql&quot; &lt;&lt;SQL
++\set ON_ERROR_STOP on
++BEGIN;
++SET TRANSACTION ISOLATION LEVEL ${isolation};
++${statement_two}
++COPY (SELECT 1) TO &#x27;${slot_two}&#x27;;
++DO \$\$
++DECLARE
++  v_deadline timestamptz := clock_timestamp() + interval &#x27;5 seconds&#x27;;
++BEGIN
++  LOOP
++    IF EXISTS (
++      SELECT 1
++      FROM pg_ls_dir(&#x27;/tmp&#x27;) AS files(name)
++      WHERE files.name = &#x27;${name_one}&#x27;
++    ) THEN
++      RETURN;
++    END IF;
++    IF clock_timestamp() &gt; v_deadline THEN
++      RAISE EXCEPTION &#x27;barrier timeout waiting for peer&#x27;;
++    END IF;
++    PERFORM pg_sleep(0.02);
++  END LOOP;
++END;
++\$\$;
++COMMIT;
++SQL
++
++  local rc_one=0
++  local rc_two=0
++  timeout 20 docker exec -i &quot;${CONTAINER_ID}&quot; \
++    psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U postgres -d gateway_test \
++    &lt; &quot;${TMP_DIR}/${label}_1.sql&quot; \
++    &gt; &quot;${TMP_DIR}/${label}_1.log&quot; 2&gt;&amp;1 &amp;
++  local pid_one=$!
++  timeout 20 docker exec -i &quot;${CONTAINER_ID}&quot; \
++    psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U postgres -d gateway_test \
++    &lt; &quot;${TMP_DIR}/${label}_2.sql&quot; \
++    &gt; &quot;${TMP_DIR}/${label}_2.log&quot; 2&gt;&amp;1 &amp;
++  local pid_two=$!
++
++  wait &quot;${pid_one}&quot; || rc_one=$?
++  wait &quot;${pid_two}&quot; || rc_two=$?
++
++  if grep -q &#x27;barrier timeout waiting for peer&#x27; \
++    &quot;${TMP_DIR}/${label}_1.log&quot; &quot;${TMP_DIR}/${label}_2.log&quot;; then
++    cat &quot;${TMP_DIR}/${label}_1.log&quot; &quot;${TMP_DIR}/${label}_2.log&quot; &gt;&amp;2
++    fail &quot;${label}: concurrent sessions did not reach the barrier in time&quot;
++  fi
++  if [[ &quot;${rc_one}&quot; -ne 0 &amp;&amp; &quot;${rc_two}&quot; -ne 0 ]]; then
++    cat &quot;${TMP_DIR}/${label}_1.log&quot; &quot;${TMP_DIR}/${label}_2.log&quot; &gt;&amp;2
++    fail &quot;${label}: both concurrent owner removals failed&quot;
++  fi
++  if [[ &quot;${rc_one}&quot; -eq 0 &amp;&amp; &quot;${rc_two}&quot; -eq 0 ]]; then
++    cat &quot;${TMP_DIR}/${label}_1.log&quot; &quot;${TMP_DIR}/${label}_2.log&quot; &gt;&amp;2
++    fail &quot;${label}: both concurrent owner removals committed&quot;
++  fi
++  # With ON_ERROR_STOP a SQL script error exits 3. A timeout or a lost
++  # connection cannot establish the ownership invariant.
++  local loser=1 rc=&quot;${rc_one}&quot; expected
++  if (( rc_one == 0 )); then
++    loser=2
++    rc=&quot;${rc_two}&quot;
++  fi
++  case &quot;${isolation}&quot; in
++    &quot;READ COMMITTED&quot;) expected=23514 ;;
++    &quot;REPEATABLE READ&quot;) expected=40001 ;;
++    *) fail &quot;unsupported isolation level: ${isolation}&quot; ;;
++  esac
++  if [[ &quot;${rc}&quot; -ne 3 ]] || ! grep -Eq &quot;^ERROR:[[:space:]]+${expected}:&quot; &quot;${TMP_DIR}/${label}_${loser}.log&quot;; then
++    cat &quot;${TMP_DIR}/${label}_${loser}.log&quot; &gt;&amp;2
++    fail &quot;${label}: expected psql exit 3 with SQLSTATE ${expected}, got exit ${rc}&quot;
++  fi
++
++}
++
++assert_owner_count() {
++  local label=&quot;$1&quot;
++  local tenant_id=&quot;$2&quot;
++  local expected=&quot;$3&quot;
++  local actual
++  actual=&quot;$(docker exec &quot;${CONTAINER_ID}&quot; \
++    psql -X -At -v ON_ERROR_STOP=1 -U postgres -d gateway_test -c \
++    &quot;SELECT count(*)
++       FROM memberships m
++       JOIN users u ON u.id = m.user_id
++      WHERE m.tenant_id = &#x27;${tenant_id}&#x27;
++        AND m.role = &#x27;owner&#x27;;&quot;)&quot;
++  if [[ &quot;${actual}&quot; != &quot;${expected}&quot; ]]; then
++    fail &quot;${label}: expected ${expected} remaining owner(s), found ${actual}&quot;
++  fi
++}
++
++# Scenario 1: READ COMMITTED owner removals on the same group tenant.
++psql_exec &gt;/dev/null &lt;&lt;&#x27;SQL&#x27;
++BEGIN;
++INSERT INTO users (id) VALUES
++  (&#x27;10000000-0000-4000-8000-000000000001&#x27;),
++  (&#x27;10000000-0000-4000-8000-000000000002&#x27;);
++INSERT INTO external_references (user_id, issuer, subject) VALUES
++  (&#x27;10000000-0000-4000-8000-000000000001&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;concurrency-rc-1&#x27;),
++  (&#x27;10000000-0000-4000-8000-000000000002&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;concurrency-rc-2&#x27;);
++INSERT INTO tenants (id, kind) VALUES
++  (&#x27;10000000-0000-4000-8000-000000000011&#x27;, &#x27;group&#x27;);
++INSERT INTO memberships (tenant_id, user_id, role) VALUES
++  (&#x27;10000000-0000-4000-8000-000000000011&#x27;, &#x27;10000000-0000-4000-8000-000000000001&#x27;, &#x27;owner&#x27;),
++  (&#x27;10000000-0000-4000-8000-000000000011&#x27;, &#x27;10000000-0000-4000-8000-000000000002&#x27;, &#x27;owner&#x27;);
++COMMIT;
++SQL
++
++run_concurrent_pair \
++  &quot;read_committed&quot; \
++  &quot;READ COMMITTED&quot; \
++  &quot;DELETE FROM memberships WHERE tenant_id = &#x27;10000000-0000-4000-8000-000000000011&#x27; AND user_id = &#x27;10000000-0000-4000-8000-000000000001&#x27;;&quot; \
++  &quot;DELETE FROM memberships WHERE tenant_id = &#x27;10000000-0000-4000-8000-000000000011&#x27; AND user_id = &#x27;10000000-0000-4000-8000-000000000002&#x27;;&quot;
++assert_owner_count &quot;read_committed&quot; &quot;10000000-0000-4000-8000-000000000011&quot; 1
++
++# Scenario 2: REPEATABLE READ owner removals on the same group tenant.
++psql_exec &gt;/dev/null &lt;&lt;&#x27;SQL&#x27;
++BEGIN;
++INSERT INTO users (id) VALUES
++  (&#x27;20000000-0000-4000-8000-000000000001&#x27;),
++  (&#x27;20000000-0000-4000-8000-000000000002&#x27;);
++INSERT INTO external_references (user_id, issuer, subject) VALUES
++  (&#x27;20000000-0000-4000-8000-000000000001&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;concurrency-rr-1&#x27;),
++  (&#x27;20000000-0000-4000-8000-000000000002&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;concurrency-rr-2&#x27;);
++INSERT INTO tenants (id, kind) VALUES
++  (&#x27;20000000-0000-4000-8000-000000000011&#x27;, &#x27;group&#x27;);
++INSERT INTO memberships (tenant_id, user_id, role) VALUES
++  (&#x27;20000000-0000-4000-8000-000000000011&#x27;, &#x27;20000000-0000-4000-8000-000000000001&#x27;, &#x27;owner&#x27;),
++  (&#x27;20000000-0000-4000-8000-000000000011&#x27;, &#x27;20000000-0000-4000-8000-000000000002&#x27;, &#x27;owner&#x27;);
++COMMIT;
++SQL
++
++run_concurrent_pair \
++  &quot;repeatable_read&quot; \
++  &quot;REPEATABLE READ&quot; \
++  &quot;DELETE FROM memberships WHERE tenant_id = &#x27;20000000-0000-4000-8000-000000000011&#x27; AND user_id = &#x27;20000000-0000-4000-8000-000000000001&#x27;;&quot; \
++  &quot;DELETE FROM memberships WHERE tenant_id = &#x27;20000000-0000-4000-8000-000000000011&#x27; AND user_id = &#x27;20000000-0000-4000-8000-000000000002&#x27;;&quot;
++assert_owner_count &quot;repeatable_read&quot; &quot;20000000-0000-4000-8000-000000000011&quot; 1
++
++# Scenario 3: REPEATABLE READ owner removals through account cascade deletes.
++psql_exec &gt;/dev/null &lt;&lt;&#x27;SQL&#x27;
++BEGIN;
++INSERT INTO users (id) VALUES
++  (&#x27;30000000-0000-4000-8000-000000000001&#x27;),
++  (&#x27;30000000-0000-4000-8000-000000000002&#x27;);
++INSERT INTO external_references (user_id, issuer, subject) VALUES
++  (&#x27;30000000-0000-4000-8000-000000000001&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;concurrency-cascade-1&#x27;),
++  (&#x27;30000000-0000-4000-8000-000000000002&#x27;, &#x27;https://idp-a.example.test&#x27;, &#x27;concurrency-cascade-2&#x27;);
++INSERT INTO tenants (id, kind) VALUES
++  (&#x27;30000000-0000-4000-8000-000000000011&#x27;, &#x27;group&#x27;);
++INSERT INTO memberships (tenant_id, user_id, role) VALUES
++  (&#x27;30000000-0000-4000-8000-000000000011&#x27;, &#x27;30000000-0000-4000-8000-000000000001&#x27;, &#x27;owner&#x27;),
++  (&#x27;30000000-0000-4000-8000-000000000011&#x27;, &#x27;30000000-0000-4000-8000-000000000002&#x27;, &#x27;owner&#x27;);
++COMMIT;
++SQL
++
++run_concurrent_pair \
++  &quot;cascade_repeatable_read&quot; \
++  &quot;REPEATABLE READ&quot; \
++  &quot;DELETE FROM users WHERE id = &#x27;30000000-0000-4000-8000-000000000001&#x27;;&quot; \
++  &quot;DELETE FROM users WHERE id = &#x27;30000000-0000-4000-8000-000000000002&#x27;;&quot;
++assert_owner_count &quot;cascade_repeatable_read&quot; &quot;30000000-0000-4000-8000-000000000011&quot; 1
++
++echo &quot;PASS: concurrent owner removals leave at least one owner (READ COMMITTED, REPEATABLE READ, cascade)&quot;</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1c8fefc3b9ad9a3cb2a0997bd6f5be2e5446d91c/gateway/migrations/tests/test_0001_reapply.sql#L3">gateway/migrations/tests/test_0001_reapply.sql:3</a><details><summary>Added source · 21 lines</summary><pre>diff --git a/gateway/migrations/tests/test_0001_reapply.sql b/gateway/migrations/tests/test_0001_reapply.sql
+new file mode 100644
+index 0000000..32ecdde
+--- /dev/null
++++ b/gateway/migrations/tests/test_0001_reapply.sql
+@@ -0,0 +1,21 @@
++\set ON_ERROR_STOP on
++
++DO $$
++BEGIN
++  IF to_regclass(&#x27;public.users&#x27;) IS NULL
++     OR to_regclass(&#x27;public.external_references&#x27;) IS NULL
++     OR to_regclass(&#x27;public.tenants&#x27;) IS NULL
++     OR to_regclass(&#x27;public.memberships&#x27;) IS NULL THEN
++    RAISE EXCEPTION &#x27;re-applying the migration did not recreate every table&#x27;;
++  END IF;
++
++  IF (SELECT count(*) FROM users) &lt;&gt; 0
++     OR (SELECT count(*) FROM external_references) &lt;&gt; 0
++     OR (SELECT count(*) FROM tenants) &lt;&gt; 0
++     OR (SELECT count(*) FROM memberships) &lt;&gt; 0 THEN
++    RAISE EXCEPTION &#x27;re-applied migration started with leftover rows&#x27;;
++  END IF;
++END;
++$$;
++
++SELECT &#x27;PASS: migration re-applied cleanly after rollback&#x27;;</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1c8fefc3b9ad9a3cb2a0997bd6f5be2e5446d91c/gateway/migrations/tests/test_0001_rollback.sql#L3">gateway/migrations/tests/test_0001_rollback.sql:3</a><details><summary>Added source · 57 lines</summary><pre>diff --git a/gateway/migrations/tests/test_0001_rollback.sql b/gateway/migrations/tests/test_0001_rollback.sql
+new file mode 100644
+index 0000000..a584390
+--- /dev/null
++++ b/gateway/migrations/tests/test_0001_rollback.sql
+@@ -0,0 +1,57 @@
++\set ON_ERROR_STOP on
++
++DO $$
++DECLARE
++  v_tables text;
++  v_functions integer;
++  v_triggers integer;
++BEGIN
++  SELECT string_agg(tablename, &#x27;, &#x27; ORDER BY tablename)
++    INTO v_tables
++  FROM pg_tables
++  WHERE schemaname = current_schema()
++    AND tablename IN (&#x27;users&#x27;, &#x27;external_references&#x27;, &#x27;tenants&#x27;, &#x27;memberships&#x27;);
++
++  IF v_tables IS NOT NULL THEN
++    RAISE EXCEPTION &#x27;rollback left tables behind: %&#x27;, v_tables;
++  END IF;
++
++  SELECT count(*)
++    INTO v_functions
++  FROM pg_proc p
++  JOIN pg_namespace n ON n.oid = p.pronamespace
++  WHERE n.nspname = current_schema()
++    AND p.proname IN (
++      &#x27;enforce_user_external_reference&#x27;,
++      &#x27;enforce_tenant_membership_invariants&#x27;,
++      &#x27;enforce_membership_rules&#x27;,
++      &#x27;enforce_tenant_immutability&#x27;
++    );
++
++  IF v_functions &lt;&gt; 0 THEN
++    RAISE EXCEPTION &#x27;rollback left % migration function(s) behind&#x27;, v_functions;
++  END IF;
++
++  SELECT count(*)
++    INTO v_triggers
++  FROM pg_trigger t
++  JOIN pg_class c ON c.oid = t.tgrelid
++  JOIN pg_namespace n ON n.oid = c.relnamespace
++  WHERE n.nspname = current_schema()
++    AND NOT t.tgisinternal
++    AND t.tgname IN (
++      &#x27;users_external_reference_invariant&#x27;,
++      &#x27;external_references_user_invariant&#x27;,
++      &#x27;tenants_membership_invariant&#x27;,
++      &#x27;memberships_membership_invariant&#x27;,
++      &#x27;memberships_rules&#x27;,
++      &#x27;tenants_immutable_fields&#x27;
++    );
++
++  IF v_triggers &lt;&gt; 0 THEN
++    RAISE EXCEPTION &#x27;rollback left % migration trigger(s) behind&#x27;, v_triggers;
++  END IF;
++END;
++$$;
++
++SELECT &#x27;PASS: rollback removed tables, functions and triggers&#x27;;</pre></details></section>
+</main>
