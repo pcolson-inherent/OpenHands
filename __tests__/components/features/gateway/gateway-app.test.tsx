@@ -10,10 +10,19 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { server } from "#/mocks/node";
 import GatewayRoute from "#/routes/gateway-app";
-import { redirectBrowserTo } from "#/api/gateway/gateway-navigation";
+import {
+  redirectBrowserTo,
+  reloadBrowser,
+} from "#/api/gateway/gateway-navigation";
+import {
+  __resetActiveStoreForTests,
+  getActiveBackend,
+  getRegisteredBackends,
+} from "#/api/backend-registry/active-store";
 
 vi.mock("#/api/gateway/gateway-navigation", () => ({
   redirectBrowserTo: vi.fn(),
+  reloadBrowser: vi.fn(),
 }));
 
 const PERSONAL = {
@@ -1341,6 +1350,248 @@ describe("managed mode gateway app", () => {
         expect(screen.queryByTestId("gateway-members")).not.toBeInTheDocument();
         expect(state.memberReads).toEqual([]);
       });
+    });
+  });
+
+  describe("browser data isolation", () => {
+    const SECOND_SESSION = {
+      subject: "user-2",
+      name: "Grace Hopper",
+      csrf_token: "csrf-2",
+    };
+
+    beforeEach(() => {
+      vi.stubEnv("VITE_GATEWAY_ENABLED", "true");
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      __resetActiveStoreForTests();
+      vi.mocked(reloadBrowser).mockClear();
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      __resetActiveStoreForTests();
+    });
+
+    /** What the next screens of this space would cache under the active backend. */
+    function cacheForActiveBackend(queryClient: QueryClient, value: string) {
+      const { id } = getActiveBackend().backend;
+      queryClient.setQueryData(["conversations", id], [value]);
+      window.localStorage.setItem(`oh:draft:${id}`, value);
+      return id;
+    }
+
+    it("scopes the backend to the account and to the space in the URL", async () => {
+      useGateway();
+      const user = userEvent.setup();
+      renderGateway(`/spaces/${PERSONAL.id}`);
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope).toEqual({
+          issuer: session().issuer,
+          subject: "user-1",
+          tenantId: PERSONAL.id,
+        }),
+      );
+      const personalBackendId = getActiveBackend().backend.id;
+
+      await user.selectOptions(await selector(), GROUP.id);
+
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope?.tenantId).toBe(
+          GROUP.id,
+        ),
+      );
+      expect(getActiveBackend().backend.id).not.toBe(personalBackendId);
+      expect(getRegisteredBackends()).toHaveLength(1);
+    });
+
+    it("registers no backend for a space the account cannot open", async () => {
+      useGateway();
+      renderGateway(`/spaces/${OTHER_GROUP.id}`);
+
+      await screen.findByText("GATEWAY$SPACE_UNAVAILABLE_TITLE");
+
+      expect(getRegisteredBackends()).toEqual([]);
+    });
+
+    it("drops the data of the space that was left, not the one now shown", async () => {
+      useGateway();
+      const user = userEvent.setup();
+      const { queryClient } = renderGateway(`/spaces/${PERSONAL.id}`);
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope).toBeDefined(),
+      );
+      const personalBackendId = cacheForActiveBackend(queryClient, "personal");
+
+      await user.selectOptions(await selector(), GROUP.id);
+
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope?.tenantId).toBe(
+          GROUP.id,
+        ),
+      );
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryData(["conversations", personalBackendId]),
+        ).toBeUndefined(),
+      );
+      expect(reloadBrowser).not.toHaveBeenCalled();
+    });
+
+    it("drops a space's data once the account can no longer open it", async () => {
+      useGateway();
+      const { queryClient, router } = renderGateway(`/spaces/${GROUP.id}`);
+      await screen.findByRole("heading", { name: "Plateforme" });
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope).toBeDefined(),
+      );
+      const backendId = cacheForActiveBackend(queryClient, "plateforme");
+
+      await act(() => router.navigate(`/spaces/${OTHER_GROUP.id}`));
+
+      await screen.findByText("GATEWAY$SPACE_UNAVAILABLE_TITLE");
+      expect(getRegisteredBackends()).toEqual([]);
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryData(["conversations", backendId]),
+        ).toBeUndefined(),
+      );
+    });
+
+    it("forgets the account's cache, backend and storage on sign out", async () => {
+      useGateway();
+      server.use(
+        http.post(
+          "/auth/logout",
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+      );
+      window.localStorage.setItem("i18nextLng", "fr");
+      const user = userEvent.setup();
+      const { queryClient } = renderGateway(`/spaces/${GROUP.id}`);
+      await screen.findByRole("heading", { name: "Plateforme" });
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope).toBeDefined(),
+      );
+      const backendId = cacheForActiveBackend(queryClient, "secret");
+      window.sessionStorage.setItem("oh:tab", "secret");
+
+      await user.click(
+        screen.getByRole("button", { name: "GATEWAY$SIGN_OUT" }),
+      );
+
+      await screen.findByText("GATEWAY$SIGNED_OUT_TITLE");
+      await waitFor(() => expect(getRegisteredBackends()).toEqual([]));
+      expect(queryClient.getQueryData(["conversations", backendId])).toBe(
+        undefined,
+      );
+      expect(window.localStorage.getItem(`oh:draft:${backendId}`)).toBeNull();
+      expect(window.sessionStorage.length).toBe(0);
+      expect(window.localStorage.getItem("i18nextLng")).toBe("fr");
+    });
+
+    it("keeps the data when the gateway refuses the sign out", async () => {
+      useGateway();
+      server.use(
+        http.post("/auth/logout", () =>
+          HttpResponse.json({ code: "invalid_csrf_token" }, { status: 403 }),
+        ),
+      );
+      const user = userEvent.setup();
+      const { queryClient } = renderGateway(`/spaces/${GROUP.id}`);
+      await screen.findByRole("heading", { name: "Plateforme" });
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope).toBeDefined(),
+      );
+      const backendId = cacheForActiveBackend(queryClient, "kept");
+
+      await user.click(
+        screen.getByRole("button", { name: "GATEWAY$SIGN_OUT" }),
+      );
+
+      await screen.findByText("GATEWAY$SIGN_OUT_FAILED");
+      expect(queryClient.getQueryData(["conversations", backendId])).toEqual([
+        "kept",
+      ]);
+    });
+
+    it("shows a second account none of the first account's data", async () => {
+      useGateway();
+      const { queryClient } = renderGateway(`/spaces/${GROUP.id}`);
+      await screen.findByRole("heading", { name: "Plateforme" });
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope).toBeDefined(),
+      );
+      const firstBackendId = cacheForActiveBackend(queryClient, "ada");
+      window.sessionStorage.setItem("oh:tab", "ada");
+      server.use(
+        http.get("/auth/session", () =>
+          HttpResponse.json(session(SECOND_SESSION)),
+        ),
+        http.get("/v1/tenants", () => HttpResponse.json({ tenants: [GROUP] })),
+      );
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+
+      await waitFor(() => expect(reloadBrowser).toHaveBeenCalledTimes(1));
+      expect(
+        queryClient.getQueryData(["conversations", firstBackendId]),
+      ).toBeUndefined();
+      expect(
+        window.localStorage.getItem(`oh:draft:${firstBackendId}`),
+      ).toBeNull();
+      expect(window.sessionStorage.length).toBe(0);
+      expect(getActiveBackend().backend.id).not.toBe(firstBackendId);
+    });
+
+    it("does not reload when the same account is checked again", async () => {
+      useGateway();
+      renderGateway(`/spaces/${GROUP.id}`);
+      await screen.findByRole("heading", { name: "Plateforme" });
+      const backendId = getActiveBackend().backend.id;
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await screen.findByRole("heading", { name: "Plateforme" });
+
+      expect(reloadBrowser).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(getActiveBackend().backend.id).toBe(backendId),
+      );
+    });
+
+    it("forgets the cache and the backend when the session is gone", async () => {
+      useGateway();
+      const { queryClient } = renderGateway(`/spaces/${GROUP.id}`);
+      await screen.findByRole("heading", { name: "Plateforme" });
+      await waitFor(() =>
+        expect(getActiveBackend().backend.managedScope).toBeDefined(),
+      );
+      const backendId = cacheForActiveBackend(queryClient, "ada");
+      server.use(
+        http.get("/auth/session", () =>
+          HttpResponse.json({ code: "unauthenticated" }, { status: 401 }),
+        ),
+      );
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+
+      await screen.findByText("GATEWAY$SESSION_EXPIRED_TITLE");
+      expect(getRegisteredBackends()).toEqual([]);
+      expect(
+        queryClient.getQueryData(["conversations", backendId]),
+      ).toBeUndefined();
+      expect(window.localStorage.getItem(`oh:draft:${backendId}`)).toBeNull();
     });
   });
 });

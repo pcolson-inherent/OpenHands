@@ -19,15 +19,21 @@ func TestCanvasSpaceSelection(t *testing.T) {
 	if _, err := os.Stat(build + "/index.html"); err != nil {
 		t.Fatal(err)
 	}
+	db, p := newDatabase(t, true), newFakeProvider(t)
 	files := http.FileServer(http.Dir(build))
 	canvas := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only the test server controls the identity issued on the next login.
+		if r.Method == http.MethodPost && r.URL.Path == "/test-next-account" {
+			p.loginAs("user-2")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/spaces/") {
 			http.ServeFile(w, r, build+"/index.html")
 			return
 		}
 		files.ServeHTTP(w, r)
 	})
-	db, p := newDatabase(t, true), newFakeProvider(t)
 	g := startGateway(t, gatewayOptions{db: db, provider: p, canvas: canvas, configure: func(env map[string]string) {
 		env["GATEWAY_GROUP_CREATORS"] = `[["` + p.issuer() + `","user-1"]]`
 	}})

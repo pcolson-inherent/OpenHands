@@ -38,6 +38,44 @@ it refreshes access. It checks the session before and after the space list.
 If the identity or CSRF token changes, Canvas discards the result and offers
 a retry. The gateway authorizes each operation independently.
 
+## Account and space isolation
+
+Managed mode keeps nothing about an account in the browser and never mixes two
+accounts or two spaces.
+
+- **One backend, from the gateway only.** The backend registry ignores the
+  `openhands-backends` and `openhands-active-backend` keys, the launcher and
+  locked Cloud backends, `VITE_BACKEND_BASE_URL`, `VITE_SESSION_API_KEY`,
+  `VITE_LOCK_TO_CLOUD`, `VITE_WORKING_DIR`, `VITE_AUTH_REQUIRED`, their
+  injected window equivalents and `?backend=`/`?org=` links. Adding, editing,
+  removing or selecting a backend does nothing, and no key is written. Local
+  mode reads and writes all of these exactly as before.
+- **Scoped by account and space.** While the gateway lists the space in the
+  URL for the signed in account, the registry holds one backend whose id is
+  `managed:<issuer>:<subject>:<tenant id>` (each part URI-encoded, so two
+  scopes never collide). It has no host and no key. Every cache keyed by
+  backend id is therefore keyed by account and space. While access is being
+  checked, unavailable or refused, or the space is not listed, there is no
+  backend at all.
+- **Leaving a space** removes queries without observers at the time of the
+  switch, except the access check. Still-observed queries follow the normal
+  garbage collection schedule once detached. Backend keys isolate their data.
+  The current managed workspace does not mount Canvas conversation caches.
+- **Signing out** (after the gateway accepts it) clears the registry, every
+  cached query and Canvas keys in `localStorage` and `sessionStorage`
+  (`openhands-*`, `oh:*`, `conversation-state-*`, `pending-task-draft-*`,
+  `conversation-draft-revision-*`, `archived-conversations`, `pinned-conversations`,
+  `home-store` and `conversation-panel-preferences`).
+  Language and unrelated applications’ keys survive. This storage cleanup
+  leaves cookies and third-party analytics keys alone. A refused sign out clears nothing.
+- **A lost session** (401, expiry) clears the same data, keeping only the
+  access check the sign in screen still observes.
+- **A different account** than the one the page showed (the session cookie
+  was replaced in another tab) clears the same data and reloads the page, so
+  nothing held in memory survives.
+- **A new page load** removes those same keys before the app reads storage, so
+  data left by an earlier session or another account is never shown.
+
 ## Gateway contract used
 
 All calls are same origin, with the session cookie, at the origin root (they are

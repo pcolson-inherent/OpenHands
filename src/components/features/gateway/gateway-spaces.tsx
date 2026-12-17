@@ -9,6 +9,7 @@ import {
   type GatewayGroupNotice,
 } from "#/hooks/mutation/use-gateway-group-actions";
 import { useGatewayMembersAccess } from "#/hooks/mutation/use-gateway-members-access";
+import { useManagedScopeSync } from "#/hooks/use-managed-scope-sync";
 import { useGatewayAccess } from "#/hooks/query/use-gateway-access";
 import { buildAgentCanvasPath } from "#/utils/base-path";
 import { buildSpacePath, parseGatewayLocation } from "#/utils/gateway-paths";
@@ -61,6 +62,13 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
     onNotice: setNotice,
   });
   const membersAccess = useGatewayMembersAccess({ onNotice: setNotice });
+  const location = parseGatewayLocation(currentPath);
+  const listedTenantId =
+    access.status === "ready" && location.kind === "space"
+      ? (access.tenants.find((tenant) => tenant.id === location.tenantId)?.id ??
+        null)
+      : null;
+  useManagedScopeSync(access, listedTenantId);
 
   if (access.status === "loading") return <GatewayLoading />;
   if (access.status === "unauthenticated") {
@@ -71,7 +79,6 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
   }
 
   const { session, tenants, canCreateGroup } = access;
-  const location = parseGatewayLocation(currentPath);
   const selected =
     location.kind === "space"
       ? (tenants.find((tenant) => tenant.id === location.tenantId) ?? null)

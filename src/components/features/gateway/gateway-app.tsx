@@ -1,4 +1,6 @@
 import React from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { purgeManagedBrowserData } from "#/api/gateway/managed-purge";
 import { GatewayLoginScreen } from "./gateway-login-screen";
 import { GatewaySpaces, useGatewayReturnTo } from "./gateway-spaces";
 
@@ -9,9 +11,15 @@ import { GatewaySpaces, useGatewayReturnTo } from "./gateway-spaces";
 export function GatewayApp() {
   const [signedOut, setSignedOut] = React.useState(false);
   const signIn = useGatewayReturnTo();
+  const queryClient = useQueryClient();
 
-  // The spaces screen unmounts on sign out, which also drops every cached
-  // gateway answer (they are not kept once nobody observes them).
+  // Signing out forgets everything the account left in this browser: its
+  // backend, every cached query and stored Canvas data. It runs once the spaces
+  // screen is gone, so no observer starts a new check in between.
+  React.useEffect(() => {
+    if (signedOut) purgeManagedBrowserData(queryClient);
+  }, [signedOut, queryClient]);
+
   if (signedOut) {
     return <GatewayLoginScreen reason="signed-out" onSignIn={signIn} />;
   }

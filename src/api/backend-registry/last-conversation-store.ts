@@ -7,6 +7,8 @@
 // the dropdown's onChange and the data is purely a UX shortcut — losing
 // it just falls back to the conversations list.
 
+import { isManagedRegistry } from "./managed-backend";
+
 export const LAST_CONVERSATION_STORAGE_KEY =
   "openhands-last-conversation-by-backend";
 
@@ -17,7 +19,7 @@ function selectionKey(backendId: string, orgId: string | null): string {
 }
 
 function readMap(): StoredMap {
-  if (typeof window === "undefined") return {};
+  if (typeof window === "undefined" || isManagedRegistry()) return {};
   try {
     const raw = window.localStorage.getItem(LAST_CONVERSATION_STORAGE_KEY);
     if (!raw) return {};
@@ -34,7 +36,7 @@ function readMap(): StoredMap {
 }
 
 function writeMap(map: StoredMap): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || isManagedRegistry()) return;
   try {
     window.localStorage.setItem(
       LAST_CONVERSATION_STORAGE_KEY,

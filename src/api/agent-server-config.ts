@@ -1,3 +1,5 @@
+import { isGatewayEnabled } from "./gateway/gateway-config";
+
 export const DEFAULT_WORKING_DIR = "workspace/project";
 
 export type LockedCloudAuthMode = "api-key" | "cookie";
@@ -96,6 +98,7 @@ export function getCookieAuthCloudHost(): string | null {
 }
 
 function getConfiguredBaseUrl(): string | null {
+  if (isGatewayEnabled()) return null;
   return normalizeBaseUrl(import.meta.env.VITE_BACKEND_BASE_URL);
 }
 
@@ -117,6 +120,9 @@ function getConfiguredBaseUrl(): string | null {
  * instead of the onboarding flow.
  */
 export function getBakedSessionApiKey(): string | null {
+  // A local session key is a local backend setting: managed mode ignores it.
+  if (isGatewayEnabled()) return null;
+
   const envKey = trimToNull(import.meta.env.VITE_SESSION_API_KEY);
   if (envKey) return envKey;
 
@@ -139,6 +145,9 @@ export function getAgentServerFormDefaults(): AgentServerFormDefaults {
 }
 
 export function getLockedCloudHost(): string | null {
+  // Managed mode never locks to, or authenticates against, a Cloud host.
+  if (isGatewayEnabled()) return null;
+
   const envHost = normalizeCloudHost(import.meta.env.VITE_LOCK_TO_CLOUD);
   if (envHost) return envHost;
 
@@ -179,6 +188,9 @@ export function getLockedCloudAuthMode(): LockedCloudAuthMode {
 }
 
 export function getAgentServerBaseUrl(): string | null {
+  // The page origin is the gateway, never a local agent server.
+  if (isGatewayEnabled()) return null;
+
   const configuredUrl = getConfiguredBaseUrl();
   if (configuredUrl) return configuredUrl;
 
@@ -194,6 +206,8 @@ export function getAgentServerSessionApiKey(): string | null {
 }
 
 export function getAgentServerWorkingDir(): string {
+  if (isGatewayEnabled()) return DEFAULT_WORKING_DIR;
+
   const envDir = import.meta.env.VITE_WORKING_DIR?.trim();
   if (envDir) return envDir;
 
@@ -276,6 +290,7 @@ export function getAgentServerHeaders(): Record<string, string> {
 }
 
 export function isAuthRequired(): boolean {
+  if (isGatewayEnabled()) return false;
   return (
     import.meta.env.VITE_AUTH_REQUIRED === "true" ||
     (typeof window !== "undefined" &&
