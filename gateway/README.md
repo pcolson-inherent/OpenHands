@@ -64,8 +64,9 @@ replica only. Use a shared atomic transaction store before scaling out.
 Configure Keycloak to issue ID tokens with the gateway client as the sole
 audience. Each replica defaults to 60 starts per socket peer (LoginStartsPerPeer)
 and 800 overall (LoginStartsTotal) per fixed minute. Excess requests return
-429 before discovery or storage. With a ten-minute TTL, eleven overlapping
-windows allow at most 8,800 reservations against the default 10,000 slots.
+429 before discovery or storage. The default store caps pending transactions at 10,000.
+Slow provider discovery can delay reservations across windows. If the
+store fills after recovery, new logins receive 503 until space is available.
 Adjust both limits for custom TTLs, store capacity and replica count.
 Behind a reverse proxy all clients sharing its address share this budget.
 Apply per-client limits at the ingress and size the shared budget before
