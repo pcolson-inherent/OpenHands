@@ -1,0 +1,163 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Agent Canvas managed gateway",
+    "version": "1.0.0",
+    "description": "HTTP contract of the managed-mode gateway. The tenant is always selected explicitly in the request path and is a nonzero canonical lowercase UUID. Identity is established only by the server (never by browser-supplied identity headers) and every tenant decision is made server-side. The kagent destination is chosen by server configuration only and no request field can select or influence it. Business requests stop at the first failed check. An unavailable dependency returns 503 only when the request reaches it. For example, a missing session returns 401 before the catalogue is queried, even during a kagent outage. The gateway never falls back to another backend. Breaking changes require a new major version and a new /v{major} path prefix."
+  },
+  "servers": [{ "url": "/" }],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "getLiveness",
+        "summary": "Liveness probe",
+        "description": "Reports that the process is serving. Checks no dependency and exposes no data.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The process is alive.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "getReadiness",
+        "summary": "Readiness probe",
+        "description": "Ready only when every dependency required to serve business routes is usable. This probe informs the orchestrator. The probe does not override the outcome of an individual request.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "All readiness checks pass.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Readiness" } } }
+          },
+          "503": {
+            "description": "At least one readiness check fails.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Readiness" } } }
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenAPI",
+        "summary": "This contract",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document served by this gateway version.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenant_id}/agents": {
+      "get": {
+        "operationId": "listTenantAgents",
+        "summary": "List the agents the caller may use in a tenant",
+        "description": "Evaluation order: authentication (401), tenant syntax (400), tenant authorization (403), then the kagent catalogue (503 when unavailable). A tenant the caller may not access and a tenant that does not exist are indistinguishable (both 403).",
+        "security": [{ "webSession": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/TenantId" }],
+        "responses": {
+          "200": {
+            "description": "Agents available in the tenant.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AgentList" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidTenant" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "webSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-gateway-session",
+        "description": "Server-side session established by the OIDC login flow. The cookie name is provisional until the session lot fixes it. Identity headers sent by the browser are ignored."
+      }
+    },
+    "parameters": {
+      "TenantId": {
+        "name": "tenant_id",
+        "in": "path",
+        "required": true,
+        "description": "Explicit tenant selection. Nonzero canonical lowercase UUID, never inferred or defaulted by the gateway.",
+        "schema": { "type": "string", "format": "uuid", "not": { "const": "00000000-0000-0000-0000-000000000000" }, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+      }
+    },
+    "responses": {
+      "InvalidTenant": {
+        "description": "The tenant identifier is not a nonzero canonical lowercase UUID.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "Unauthenticated": {
+        "description": "No valid server-verified identity.",
+        "headers": {
+          "WWW-Authenticate": {
+            "required": true,
+            "description": "Private Session challenge. Sign in through the web login flow to obtain the webSession cookie.",
+            "schema": { "type": "string", "const": "Session realm=\"canvas\"" }
+          }
+        },
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "Forbidden": {
+        "description": "The verified identity may not act in this tenant.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "Unavailable": {
+        "description": "A dependency reached while processing this request is unavailable. The gateway fails closed and never falls back to another backend.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      }
+    },
+    "schemas": {
+      "Health": {
+        "type": "object",
+        "required": ["status"],
+        "additionalProperties": false,
+        "properties": { "status": { "type": "string", "enum": ["ok"] } }
+      },
+      "Readiness": {
+        "type": "object",
+        "required": ["status"],
+        "additionalProperties": false,
+        "properties": {
+          "status": { "type": "string", "enum": ["ready", "unavailable"] },
+          "failing": { "type": "array", "items": { "type": "string" }, "description": "Names of failing checks, sorted. Present only when unavailable." }
+        }
+      },
+      "Agent": {
+        "type": "object",
+        "required": ["id", "name"],
+        "additionalProperties": false,
+        "properties": { "id": { "type": "string" }, "name": { "type": "string" } }
+      },
+      "AgentList": {
+        "type": "object",
+        "required": ["tenant_id", "agents"],
+        "additionalProperties": false,
+        "properties": {
+          "tenant_id": { "type": "string", "format": "uuid" },
+          "agents": { "type": "array", "items": { "$ref": "#/components/schemas/Agent" } }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "RFC 9457 problem details. Never contains tokens, identity, or upstream error text.",
+        "required": ["code", "title", "status", "request_id"],
+        "additionalProperties": false,
+        "properties": {
+          "code": { "type": "string", "enum": ["invalid_tenant", "unauthenticated", "forbidden", "unavailable", "not_found", "method_not_allowed"] },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "request_id": { "type": "string", "description": "Generated by the gateway for every request; inbound values are ignored." }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1669 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · HTTP v1</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Gateway · 13 new files</b><a href="#f0">README.md · +68</a><a href="#f1">api/openapi.json · +163</a><a href="#f2">api/spec.go · +9</a><a href="#f3">cmd/gateway/main.go · +90</a><a href="#f4">cmd/gateway/main_test.go · +99</a><a href="#f5">go.mod · +3</a><a href="#f6">internal/config/config.go · +87</a><a href="#f7">internal/config/config_test.go · +68</a><a href="#f8">internal/httpapi/contract_test.go · +193</a><a href="#f9">internal/httpapi/httpapi.go · +302</a><a href="#f10">internal/httpapi/httpapi_test.go · +447</a><a href="#f11">internal/tenant/id.go · +30</a><a href="#f12">internal/tenant/id_test.go · +40</a></nav><main><small>MANAGED CANVAS / 01</small><h1>Who can list a tenant’s agents?</h1>
+<p>The new Go process adds an HTTP v1 contract alongside existing local Canvas. GET /v1/tenants/{tenant_id}/agents requires a server-verified identity and a positive tenant decision.</p>
+<aside>★ The binary currently returns 503 for the catalogue and readiness. <a href="#f3">run</a> installs Unwired dependencies. Only the handler tests exercise successful access.</aside>
+<svg viewBox="0 0 760 145" role="img" aria-label="Failure responses at each step of listAgents"><path d="M95 50H665" stroke="#285190" stroke-width="2"/><g transform="translate(95 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Authenticate</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">401 · no session</text></g><g transform="translate(285 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">tenant.Parse</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">400 · invalid ID</text></g><g transform="translate(475 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Authorize</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">403 · denied</text></g><g transform="translate(665 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Catalog</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">503 · unavailable</text></g></svg><p><a href="#f9">listAgents</a> also maps unexpected dependency errors to 503. The gateway has no alternative execution target.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5260e3b0d115eebd648d5e44875c5908f921d92a/gateway/README.md#L6">gateway/README.md:6</a><p>Managed routes and configuration examples live separately from local Canvas.</p><details><summary>Added source · 68 lines</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+new file mode 100644
+index 0000000..dc2f815
+--- /dev/null
++++ b/gateway/README.md
+@@ -0,0 +1,68 @@
++# Managed-mode gateway
++
++Go module that fronts Agent Canvas in the multi-user (managed) deployment.
++It is separate from the local mode, which is untouched.
++
++Scope of this lot (issue #3): versioned HTTP contract, probes, explicit tenant
++selection and fail-closed behaviour. Out of scope and not implemented yet:
++OIDC login and sessions, tenant membership storage and migrations
++(`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
++
++## Contract
++
++`api/openapi.json` (OpenAPI 3.1, `info.version` 1.x, paths under `/v1`) is the
++source of truth and is embedded and served at `GET /v1/openapi.json`.
++
++| Route | Purpose |
++|---|---|
++| `GET /healthz` | Liveness. No dependency check. |
++| `GET /readyz` | 200 only when every dependency is usable, else 503 listing failing check names. |
++| `GET /v1/openapi.json` | The contract. |
++| `GET /v1/tenants/{tenant_id}/agents` | Business route. `tenant_id` is a nonzero canonical lowercase UUID, never defaulted. |
++
++Readiness informs the orchestrator. Each request independently checks the
++dependencies it uses. A 401 carries the private `Session realm=&quot;canvas&quot;`
++challenge for clients to initiate web login and obtain a session cookie.
++
++Business routes evaluate, in order: authentication (401), tenant syntax (400),
++tenant authorization (403), kagent (503 when unavailable). Errors are RFC 9457
++`application/problem+json` with a closed `code` set and a server-generated
++`request_id`. A tenant the caller may not use and a tenant that does not exist
++both answer 403.
++
++## Trust rules
++
++- Identity comes only from the server-side `Authenticator`. No browser header
++  (`X-User`, `X-Forwarded-*`, `X-Tenant-Id`, `Authorization`, ...) is read by
++  the HTTP layer.
++- The tenant comes only from the request path.
++- The kagent destination comes only from `GATEWAY_KAGENT_URL`. There is no
++  default and no request field can change it.
++- Any port failure that is not an explicit 401/403 becomes 503. There is no
++  fallback backend.
++
++## Configuration
++
++| Variable | Required | Notes |
++|---|---|---|
++| `GATEWAY_KAGENT_URL` | yes | Absolute http(s) URL, no credentials, query or fragment. |
++| `GATEWAY_LISTEN_ADDR` | no | Defaults to `:8080`. |
++
++With an invalid or missing configuration the process exits before opening a
++listener. Until the identity, tenant and kagent adapters exist they are wired
++to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
++business route answers 503.
++
++## Tests
++
++```sh
++cd gateway
++go vet ./...
++go test -race -count=1 ./...
++```
++
++The standard library is the only dependency (`go.mod` has no `require`).
++`internal/httpapi/contract_test.go` drives the real handler and checks that
++every response documented in `openapi.json` is produced, that nothing
++undocumented is returned, and that the `Problem.code` enum matches the codes
++emitted (401, 403, 503 and 400 included).</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/bc92773c130c51cb523e6412f9e047dafe879de9/gateway/api/openapi.json#L57">gateway/api/openapi.json:57</a><p>GET /v1/tenants/{tenant_id}/agents defines the catalogue and its four failure outcomes. A missing session returns 401 even during a catalogue outage.</p><details><summary>Added source · 163 lines</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+new file mode 100644
+index 0000000..850c014
+--- /dev/null
++++ b/gateway/api/openapi.json
+@@ -0,0 +1,163 @@
++{
++  &quot;openapi&quot;: &quot;3.1.0&quot;,
++  &quot;info&quot;: {
++    &quot;title&quot;: &quot;Agent Canvas managed gateway&quot;,
++    &quot;version&quot;: &quot;1.0.0&quot;,
++    &quot;description&quot;: &quot;HTTP contract of the managed-mode gateway. The tenant is always selected explicitly in the request path and is a nonzero canonical lowercase UUID. Identity is established only by the server (never by browser-supplied identity headers) and every tenant decision is made server-side. The kagent destination is chosen by server configuration only and no request field can select or influence it. Business requests stop at the first failed check. An unavailable dependency returns 503 only when the request reaches it. For example, a missing session returns 401 before the catalogue is queried, even during a kagent outage. The gateway never falls back to another backend. Breaking changes require a new major version and a new /v{major} path prefix.&quot;
++  },
++  &quot;servers&quot;: [{ &quot;url&quot;: &quot;/&quot; }],
++  &quot;paths&quot;: {
++    &quot;/healthz&quot;: {
++      &quot;get&quot;: {
++        &quot;operationId&quot;: &quot;getLiveness&quot;,
++        &quot;summary&quot;: &quot;Liveness probe&quot;,
++        &quot;description&quot;: &quot;Reports that the process is serving. Checks no dependency and exposes no data.&quot;,
++        &quot;security&quot;: [],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;The process is alive.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Health&quot; } } }
++          }
++        }
++      }
++    },
++    &quot;/readyz&quot;: {
++      &quot;get&quot;: {
++        &quot;operationId&quot;: &quot;getReadiness&quot;,
++        &quot;summary&quot;: &quot;Readiness probe&quot;,
++        &quot;description&quot;: &quot;Ready only when every dependency required to serve business routes is usable. This probe informs the orchestrator. The probe does not override the outcome of an individual request.&quot;,
++        &quot;security&quot;: [],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;All readiness checks pass.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Readiness&quot; } } }
++          },
++          &quot;503&quot;: {
++            &quot;description&quot;: &quot;At least one readiness check fails.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Readiness&quot; } } }
++          }
++        }
++      }
++    },
++    &quot;/v1/openapi.json&quot;: {
++      &quot;get&quot;: {
++        &quot;operationId&quot;: &quot;getOpenAPI&quot;,
++        &quot;summary&quot;: &quot;This contract&quot;,
++        &quot;security&quot;: [],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;The OpenAPI document served by this gateway version.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;type&quot;: &quot;object&quot; } } }
++          }
++        }
++      }
++    },
++    &quot;/v1/tenants/{tenant_id}/agents&quot;: {
++      &quot;get&quot;: {
++        &quot;operationId&quot;: &quot;listTenantAgents&quot;,
++        &quot;summary&quot;: &quot;List the agents the caller may use in a tenant&quot;,
++        &quot;description&quot;: &quot;Evaluation order: authentication (401), tenant syntax (400), tenant authorization (403), then the kagent catalogue (503 when unavailable). A tenant the caller may not access and a tenant that does not exist are indistinguishable (both 403).&quot;,
++        &quot;security&quot;: [{ &quot;webSession&quot;: [] }],
++        &quot;parameters&quot;: [{ &quot;$ref&quot;: &quot;#/components/parameters/TenantId&quot; }],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;Agents available in the tenant.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/AgentList&quot; } } }
++          },
++          &quot;400&quot;: { &quot;$ref&quot;: &quot;#/components/responses/InvalidTenant&quot; },
++          &quot;401&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot; },
++          &quot;403&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Forbidden&quot; },
++          &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
++        }
++      }
++    }
++  },
++  &quot;components&quot;: {
++    &quot;securitySchemes&quot;: {
++      &quot;webSession&quot;: {
++        &quot;type&quot;: &quot;apiKey&quot;,
++        &quot;in&quot;: &quot;cookie&quot;,
++        &quot;name&quot;: &quot;__Host-gateway-session&quot;,
++        &quot;description&quot;: &quot;Server-side session established by the OIDC login flow. The cookie name is provisional until the session lot fixes it. Identity headers sent by the browser are ignored.&quot;
++      }
++    },
++    &quot;parameters&quot;: {
++      &quot;TenantId&quot;: {
++        &quot;name&quot;: &quot;tenant_id&quot;,
++        &quot;in&quot;: &quot;path&quot;,
++        &quot;required&quot;: true,
++        &quot;description&quot;: &quot;Explicit tenant selection. Nonzero canonical lowercase UUID, never inferred or defaulted by the gateway.&quot;,
++        &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: { &quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot; }, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot; }
++      }
++    },
++    &quot;responses&quot;: {
++      &quot;InvalidTenant&quot;: {
++        &quot;description&quot;: &quot;The tenant identifier is not a nonzero canonical lowercase UUID.&quot;,
++        &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
++      },
++      &quot;Unauthenticated&quot;: {
++        &quot;description&quot;: &quot;No valid server-verified identity.&quot;,
++        &quot;headers&quot;: {
++          &quot;WWW-Authenticate&quot;: {
++            &quot;required&quot;: true,
++            &quot;description&quot;: &quot;Private Session challenge. Sign in through the web login flow to obtain the webSession cookie.&quot;,
++            &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;const&quot;: &quot;Session realm=\&quot;canvas\&quot;&quot; }
++          }
++        },
++        &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
++      },
++      &quot;Forbidden&quot;: {
++        &quot;description&quot;: &quot;The verified identity may not act in this tenant.&quot;,
++        &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
++      },
++      &quot;Unavailable&quot;: {
++        &quot;description&quot;: &quot;A dependency reached while processing this request is unavailable. The gateway fails closed and never falls back to another backend.&quot;,
++        &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Problem&quot; } } }
++      }
++    },
++    &quot;schemas&quot;: {
++      &quot;Health&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;status&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: { &quot;status&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;ok&quot;] } }
++      },
++      &quot;Readiness&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;status&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: {
++          &quot;status&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;ready&quot;, &quot;unavailable&quot;] },
++          &quot;failing&quot;: { &quot;type&quot;: &quot;array&quot;, &quot;items&quot;: { &quot;type&quot;: &quot;string&quot; }, &quot;description&quot;: &quot;Names of failing checks, sorted. Present only when unavailable.&quot; }
++        }
++      },
++      &quot;Agent&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;id&quot;, &quot;name&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: { &quot;id&quot;: { &quot;type&quot;: &quot;string&quot; }, &quot;name&quot;: { &quot;type&quot;: &quot;string&quot; } }
++      },
++      &quot;AgentList&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;tenant_id&quot;, &quot;agents&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: {
++          &quot;tenant_id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
++          &quot;agents&quot;: { &quot;type&quot;: &quot;array&quot;, &quot;items&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/Agent&quot; } }
++        }
++      },
++      &quot;Problem&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;description&quot;: &quot;RFC 9457 problem details. Never contains tokens, identity, or upstream error text.&quot;,
++        &quot;required&quot;: [&quot;code&quot;, &quot;title&quot;, &quot;status&quot;, &quot;request_id&quot;],
++        &quot;additionalProperties&quot;: false,
++        &quot;properties&quot;: {
++          &quot;code&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;unauthenticated&quot;, &quot;forbidden&quot;, &quot;unavailable&quot;, &quot;not_found&quot;, &quot;method_not_allowed&quot;] },
++          &quot;title&quot;: { &quot;type&quot;: &quot;string&quot; },
++          &quot;status&quot;: { &quot;type&quot;: &quot;integer&quot; },
++          &quot;request_id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;description&quot;: &quot;Generated by the gateway for every request; inbound values are ignored.&quot; }
++        }
++      }
++    }
++  }
++}</pre></details></section><section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/api/spec.go#L1">gateway/api/spec.go:1</a><p>The binary embeds the same contract it serves.</p><details><summary>Added source · 9 lines</summary><pre>diff --git a/gateway/api/spec.go b/gateway/api/spec.go
+new file mode 100644
+index 0000000..bff6ada
+--- /dev/null
++++ b/gateway/api/spec.go
+@@ -0,0 +1,9 @@
++// Package api embeds the versioned OpenAPI contract of the gateway.
++package api
++
++import _ &quot;embed&quot;
++
++// OpenAPI is the OpenAPI 3.1 document, in JSON form, describing the gateway.
++//
++//go:embed openapi.json
++var OpenAPI []byte</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/cmd/gateway/main.go#L30">gateway/cmd/gateway/main.go:30</a><p>Configuration is checked before listening. All three dependencies start as Unwired.</p><details><summary>Added source · 90 lines</summary><pre>diff --git a/gateway/cmd/gateway/main.go b/gateway/cmd/gateway/main.go
+new file mode 100644
+index 0000000..34b189e
+--- /dev/null
++++ b/gateway/cmd/gateway/main.go
+@@ -0,0 +1,90 @@
++// Command gateway is the managed-mode gateway of Agent Canvas.
++//
++// This lot ships the HTTP contract and the fail-closed skeleton. Identity,
++// tenant authorization and the kagent adapter are not implemented yet, so they
++// are wired to httpapi.Unwired: probes work, readiness stays false and every
++// business route answers 503.
++package main
++
++import (
++	&quot;context&quot;
++	&quot;errors&quot;
++	&quot;fmt&quot;
++	&quot;io&quot;
++	&quot;log/slog&quot;
++	&quot;net&quot;
++	&quot;net/http&quot;
++	&quot;os&quot;
++	&quot;os/signal&quot;
++	&quot;syscall&quot;
++	&quot;time&quot;
++
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++)
++
++func main() {
++	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
++	defer stop()
++
++	if err := run(ctx, os.Getenv, os.Stderr, nil); err != nil {
++		fmt.Fprintln(os.Stderr, &quot;gateway:&quot;, err)
++		os.Exit(1)
++	}
++}
++
++// run validates the configuration, then serves until ctx is cancelled. It
++// returns before opening any listener when the configuration is invalid.
++// onListening, when non-nil, receives the bound address.
++func run(ctx context.Context, getenv func(string) string, stderr io.Writer, onListening func(net.Addr)) error {
++	cfg, err := config.Load(getenv)
++	if err != nil {
++		return fmt.Errorf(&quot;invalid configuration: %w&quot;, err)
++	}
++
++	// cfg.KagentURL is consumed by the kagent adapter once the delegation
++	// contract is validated. Until then nothing may reach kagent.
++	unwired := httpapi.Unwired{}
++	handler, err := httpapi.New(httpapi.Deps{
++		Authenticator: unwired,
++		Authorizer:    unwired,
++		Catalog:       unwired,
++		Checks:        map[string]httpapi.Checker{&quot;identity&quot;: unwired, &quot;tenants&quot;: unwired, &quot;kagent&quot;: unwired},
++		Logger:        slog.New(slog.NewTextHandler(stderr, nil)),
++	})
++	if err != nil {
++		return err
++	}
++
++	ln, err := net.Listen(&quot;tcp&quot;, cfg.ListenAddr)
++	if err != nil {
++		return err
++	}
++	if onListening != nil {
++		onListening(ln.Addr())
++	}
++
++	srv := &amp;http.Server{
++		Handler:           handler,
++		ReadHeaderTimeout: 5 * time.Second,
++		ReadTimeout:       15 * time.Second,
++		IdleTimeout:       60 * time.Second,
++	}
++	errc := make(chan error, 1)
++	go func() { errc &lt;- srv.Serve(ln) }()
++
++	select {
++	case err := &lt;-errc:
++		return err
++	case &lt;-ctx.Done():
++	}
++	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	defer cancel()
++	if err := srv.Shutdown(shutdownCtx); err != nil {
++		return err
++	}
++	if err := &lt;-errc; err != nil &amp;&amp; !errors.Is(err, http.ErrServerClosed) {
++		return err
++	}
++	return nil
++}</pre></details></section><section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/cmd/gateway/main_test.go#L14">gateway/cmd/gateway/main_test.go:14</a><p>The executable must reject invalid configuration before binding.</p><details><summary>Added source · 99 lines</summary><pre>diff --git a/gateway/cmd/gateway/main_test.go b/gateway/cmd/gateway/main_test.go
+new file mode 100644
+index 0000000..5275330
+--- /dev/null
++++ b/gateway/cmd/gateway/main_test.go
+@@ -0,0 +1,99 @@
++package main
++
++import (
++	&quot;bytes&quot;
++	&quot;context&quot;
++	&quot;encoding/json&quot;
++	&quot;net&quot;
++	&quot;net/http&quot;
++	&quot;strings&quot;
++	&quot;testing&quot;
++	&quot;time&quot;
++)
++
++func TestRunRefusesToStartWithoutValidConfiguration(t *testing.T) {
++	cases := map[string]map[string]string{
++		&quot;no kagent target&quot;:    {},
++		&quot;invalid kagent url&quot;:  {&quot;GATEWAY_KAGENT_URL&quot;: &quot;not a url&quot;},
++		&quot;invalid listen addr&quot;: {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal&quot;, &quot;GATEWAY_LISTEN_ADDR&quot;: &quot;nope&quot;},
++	}
++	for name, values := range cases {
++		t.Run(name, func(t *testing.T) {
++			// A listener-less run that returns promptly proves no server was started.
++			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++			defer cancel()
++
++			var stderr bytes.Buffer
++			err := run(ctx, func(k string) string { return values[k] }, &amp;stderr, nil)
++
++			if err == nil {
++				t.Fatal(&quot;run succeeded without a valid configuration&quot;)
++			}
++			if ctx.Err() != nil {
++				t.Fatal(&quot;run blocked instead of refusing to start&quot;)
++			}
++		})
++	}
++}
++
++func TestRunServesProbesAndKeepsBusinessRoutesClosedUntilWired(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++
++	ready := make(chan net.Addr, 1)
++	done := make(chan error, 1)
++	values := map[string]string{&quot;GATEWAY_KAGENT_URL&quot;: &quot;http://kagent.internal:8083&quot;, &quot;GATEWAY_LISTEN_ADDR&quot;: &quot;127.0.0.1:0&quot;}
++	go func() {
++		done &lt;- run(ctx, func(k string) string { return values[k] }, &amp;bytes.Buffer{}, func(a net.Addr) { ready &lt;- a })
++	}()
++
++	var base string
++	select {
++	case a := &lt;-ready:
++		base = &quot;http://&quot; + a.String()
++	case err := &lt;-done:
++		t.Fatalf(&quot;run exited early: %v&quot;, err)
++	case &lt;-time.After(5 * time.Second):
++		t.Fatal(&quot;server did not start&quot;)
++	}
++
++	get := func(path string, headers map[string]string) (int, string) {
++		req, _ := http.NewRequest(http.MethodGet, base+path, nil)
++		for k, v := range headers {
++			req.Header.Set(k, v)
++		}
++		res, err := http.DefaultClient.Do(req)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer res.Body.Close()
++		var buf bytes.Buffer
++		_, _ = buf.ReadFrom(res.Body)
++		return res.StatusCode, buf.String()
++	}
++
++	if status, _ := get(&quot;/healthz&quot;, nil); status != http.StatusOK {
++		t.Errorf(&quot;/healthz = %d&quot;, status)
++	}
++	if status, _ := get(&quot;/readyz&quot;, nil); status != http.StatusServiceUnavailable {
++		t.Errorf(&quot;/readyz = %d, want 503 while identity and kagent adapters are not wired&quot;, status)
++	}
++	status, body := get(&quot;/v1/tenants/3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f/agents&quot;, map[string]string{&quot;X-User&quot;: &quot;alice&quot;, &quot;Authorization&quot;: &quot;Bearer x&quot;})
++	var problem struct{ Code string }
++	if err := json.Unmarshal([]byte(body), &amp;problem); err != nil || status != http.StatusServiceUnavailable || problem.Code != &quot;unavailable&quot; {
++		t.Errorf(&quot;business route = %d %s&quot;, status, body)
++	}
++
++	cancel()
++	select {
++	case err := &lt;-done:
++		if err != nil {
++			t.Errorf(&quot;graceful shutdown returned %v&quot;, err)
++		}
++	case &lt;-time.After(5 * time.Second):
++		t.Fatal(&quot;server did not shut down&quot;)
++	}
++	if strings.Contains(body, &quot;kagent.internal&quot;) {
++		t.Errorf(&quot;response exposes the kagent target: %s&quot;, body)
++	}
++}</pre></details></section><section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/go.mod#L1">gateway/go.mod:1</a><p>The gateway builds independently with the Go standard library.</p><details><summary>Added source · 3 lines</summary><pre>diff --git a/gateway/go.mod b/gateway/go.mod
+new file mode 100644
+index 0000000..d207efa
+--- /dev/null
++++ b/gateway/go.mod
+@@ -0,0 +1,3 @@
++module github.com/pcolson-inherent/openhands/gateway
++
++go 1.24</pre></details></section><section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/internal/config/config.go#L34">gateway/internal/config/config.go:34</a><p>Only server configuration selects the kagent target. Invalid values are omitted from errors.</p><details><summary>Added source · 87 lines</summary><pre>diff --git a/gateway/internal/config/config.go b/gateway/internal/config/config.go
+new file mode 100644
+index 0000000..64f9041
+--- /dev/null
++++ b/gateway/internal/config/config.go
+@@ -0,0 +1,87 @@
++// Package config loads the gateway configuration from the environment.
++//
++// The configuration is the only source of the kagent destination: nothing a
++// browser sends can select or influence it. Loading fails closed, there is no
++// default kagent target and no fallback backend.
++package config
++
++import (
++	&quot;errors&quot;
++	&quot;fmt&quot;
++	&quot;net&quot;
++	&quot;net/url&quot;
++	&quot;strconv&quot;
++	&quot;strings&quot;
++)
++
++const (
++	// EnvKagentURL names the variable holding the kagent controller base URL.
++	EnvKagentURL = &quot;GATEWAY_KAGENT_URL&quot;
++	// EnvListenAddr names the variable holding the listen address.
++	EnvListenAddr = &quot;GATEWAY_LISTEN_ADDR&quot;
++
++	defaultListenAddr = &quot;:8080&quot;
++)
++
++// Config is a validated gateway configuration.
++type Config struct {
++	ListenAddr string
++	KagentURL  *url.URL
++}
++
++// Load reads and validates the configuration. Error messages name the
++// offending variable but never echo its value, which may carry a secret.
++func Load(getenv func(string) string) (Config, error) {
++	var errs []error
++
++	listen := strings.TrimSpace(getenv(EnvListenAddr))
++	if listen == &quot;&quot; {
++		listen = defaultListenAddr
++	}
++	if err := validateListenAddr(listen); err != nil {
++		errs = append(errs, fmt.Errorf(&quot;%s: %w&quot;, EnvListenAddr, err))
++	}
++
++	kagent, err := parseKagentURL(getenv(EnvKagentURL))
++	if err != nil {
++		errs = append(errs, fmt.Errorf(&quot;%s: %w&quot;, EnvKagentURL, err))
++	}
++
++	if len(errs) &gt; 0 {
++		return Config{}, errors.Join(errs...)
++	}
++	return Config{ListenAddr: listen, KagentURL: kagent}, nil
++}
++
++func validateListenAddr(addr string) error {
++	_, port, err := net.SplitHostPort(addr)
++	if err != nil {
++		return errors.New(&quot;must be host:port or :port&quot;)
++	}
++	if n, err := strconv.Atoi(port); err != nil || n &lt; 0 || n &gt; 65535 {
++		return errors.New(&quot;port must be a number between 0 and 65535&quot;)
++	}
++	return nil
++}
++
++func parseKagentURL(raw string) (*url.URL, error) {
++	raw = strings.TrimSpace(raw)
++	if raw == &quot;&quot; {
++		return nil, errors.New(&quot;is required, the gateway has no default kagent target&quot;)
++	}
++	u, err := url.Parse(raw)
++	if err != nil {
++		return nil, errors.New(&quot;is not a valid URL&quot;)
++	}
++	switch {
++	case u.Scheme != &quot;http&quot; &amp;&amp; u.Scheme != &quot;https&quot;:
++		return nil, errors.New(&quot;must be an absolute http or https URL&quot;)
++	case u.Hostname() == &quot;&quot;:
++		return nil, errors.New(&quot;must include a host&quot;)
++	case u.User != nil:
++		return nil, errors.New(&quot;must not embed credentials&quot;)
++	case u.RawQuery != &quot;&quot; || u.ForceQuery || u.Fragment != &quot;&quot;:
++		return nil, errors.New(&quot;must not include a query or fragment&quot;)
++	}
++	return u, nil
++}</pre></details></section><section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/internal/config/config_test.go#L44">gateway/internal/config/config_test.go:44</a><p>Configuration errors must keep credentials out of output.</p><details><summary>Added source · 68 lines</summary><pre>diff --git a/gateway/internal/config/config_test.go b/gateway/internal/config/config_test.go
+new file mode 100644
+index 0000000..6689bf6
+--- /dev/null
++++ b/gateway/internal/config/config_test.go
+@@ -0,0 +1,68 @@
++package config_test
++
++import (
++	&quot;strings&quot;
++	&quot;testing&quot;
++
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
++)
++
++func env(values map[string]string) func(string) string {
++	return func(key string) string { return values[key] }
++}
++
++func TestLoadReadsServerOwnedKagentTarget(t *testing.T) {
++	cfg, err := config.Load(env(map[string]string{
++		&quot;GATEWAY_KAGENT_URL&quot;:  &quot;http://kagent-controller.kagent.svc:8083/api&quot;,
++		&quot;GATEWAY_LISTEN_ADDR&quot;: &quot;127.0.0.1:9090&quot;,
++	}))
++	if err != nil {
++		t.Fatalf(&quot;Load returned error: %v&quot;, err)
++	}
++	if got := cfg.KagentURL.String(); got != &quot;http://kagent-controller.kagent.svc:8083/api&quot; {
++		t.Errorf(&quot;KagentURL = %q&quot;, got)
++	}
++	if cfg.ListenAddr != &quot;127.0.0.1:9090&quot; {
++		t.Errorf(&quot;ListenAddr = %q&quot;, cfg.ListenAddr)
++	}
++}
++
++func TestLoadDefaultsListenAddrButNeverTheKagentTarget(t *testing.T) {
++	cfg, err := config.Load(env(map[string]string{&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal&quot;}))
++	if err != nil {
++		t.Fatalf(&quot;Load returned error: %v&quot;, err)
++	}
++	if cfg.ListenAddr != &quot;:8080&quot; {
++		t.Errorf(&quot;ListenAddr = %q, want :8080&quot;, cfg.ListenAddr)
++	}
++
++	if _, err := config.Load(env(nil)); err == nil {
++		t.Fatal(&quot;Load without GATEWAY_KAGENT_URL succeeded; there must be no default kagent target&quot;)
++	}
++}
++
++func TestLoadRejectsInvalidConfigurationWithoutEchoingValues(t *testing.T) {
++	cases := map[string]map[string]string{
++		&quot;blank kagent url&quot;:         {&quot;GATEWAY_KAGENT_URL&quot;: &quot;   &quot;},
++		&quot;relative kagent url&quot;:      {&quot;GATEWAY_KAGENT_URL&quot;: &quot;/api&quot;},
++		&quot;missing host&quot;:             {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https:///api&quot;},
++		&quot;unsupported scheme&quot;:       {&quot;GATEWAY_KAGENT_URL&quot;: &quot;ftp://kagent.internal&quot;},
++		&quot;credentials in url&quot;:       {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://admin:s3cret@kagent.internal&quot;},
++		&quot;query in url&quot;:             {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal/?token=s3cret&quot;},
++		&quot;fragment in url&quot;:          {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal/#s3cret&quot;},
++		&quot;unparseable url&quot;:          {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal:port/s3cret&quot;},
++		&quot;listen addr without port&quot;: {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal&quot;, &quot;GATEWAY_LISTEN_ADDR&quot;: &quot;localhost&quot;},
++		&quot;listen addr bad port&quot;:     {&quot;GATEWAY_KAGENT_URL&quot;: &quot;https://kagent.internal&quot;, &quot;GATEWAY_LISTEN_ADDR&quot;: &quot;:http&quot;},
++	}
++	for name, values := range cases {
++		t.Run(name, func(t *testing.T) {
++			_, err := config.Load(env(values))
++			if err == nil {
++				t.Fatal(&quot;Load succeeded, want error&quot;)
++			}
++			if strings.Contains(err.Error(), &quot;s3cret&quot;) {
++				t.Errorf(&quot;error leaks a configured value: %v&quot;, err)
++			}
++		})
++	}
++}</pre></details></section><section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5260e3b0d115eebd648d5e44875c5908f921d92a/gateway/internal/httpapi/contract_test.go#L102">gateway/internal/httpapi/contract_test.go:102</a><p>The contract test compares documented responses with real handler results.</p><details><summary>Added source · 193 lines</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
+new file mode 100644
+index 0000000..32ddcf4
+--- /dev/null
++++ b/gateway/internal/httpapi/contract_test.go
+@@ -0,0 +1,193 @@
++package httpapi_test
++
++import (
++	&quot;encoding/json&quot;
++	&quot;net/http&quot;
++	&quot;regexp&quot;
++	&quot;strconv&quot;
++	&quot;strings&quot;
++	&quot;testing&quot;
++
++	&quot;github.com/pcolson-inherent/openhands/gateway/api&quot;
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// spec is the subset of the OpenAPI document the contract test reads.
++type spec struct {
++	Info struct {
++		Version string `json:&quot;version&quot;`
++	} `json:&quot;info&quot;`
++	Paths map[string]map[string]struct {
++		Security  []map[string][]string `json:&quot;security&quot;`
++		Responses map[string]struct {
++			Ref string `json:&quot;$ref&quot;`
++		} `json:&quot;responses&quot;`
++	} `json:&quot;paths&quot;`
++	Components struct {
++		Parameters struct {
++			TenantID struct {
++				Schema struct {
++					Not struct{ Const string }
++				}
++			} `json:&quot;TenantId&quot;`
++		}
++		Responses struct {
++			Unauthenticated struct {
++				Headers map[string]struct {
++					Required bool
++					Schema   struct{ Const string }
++				}
++			}
++		}
++		Schemas struct {
++			Problem struct {
++				Properties struct {
++					Code struct {
++						Enum []string `json:&quot;enum&quot;`
++					} `json:&quot;code&quot;`
++				} `json:&quot;properties&quot;`
++			} `json:&quot;Problem&quot;`
++		} `json:&quot;schemas&quot;`
++	} `json:&quot;components&quot;`
++}
++
++func loadSpec(t *testing.T) spec {
++	t.Helper()
++	var s spec
++	if err := json.Unmarshal(api.OpenAPI, &amp;s); err != nil {
++		t.Fatalf(&quot;embedded OpenAPI document is not valid JSON: %v&quot;, err)
++	}
++	return s
++}
++
++func TestContractIsVersionedAndServedVerbatim(t *testing.T) {
++	s := loadSpec(t)
++	if !regexp.MustCompile(`^1\.\d+\.\d+$`).MatchString(s.Info.Version) {
++		t.Fatalf(&quot;info.version = %q, want 1.x.y to match the /v1 prefix&quot;, s.Info.Version)
++	}
++	for path := range s.Paths {
++		if strings.HasPrefix(path, &quot;/v&quot;) &amp;&amp; !strings.HasPrefix(path, &quot;/v1/&quot;) {
++			t.Errorf(&quot;%s is not under the /v1 prefix of contract version %s&quot;, path, s.Info.Version)
++		}
++	}
++
++	res := do(t, newFixture().handler(t), http.MethodGet, &quot;/v1/openapi.json&quot;, nil)
++	if res.status != http.StatusOK || string(res.body) != string(api.OpenAPI) {
++		t.Fatalf(&quot;served contract differs from the embedded one (status %d)&quot;, res.status)
++	}
++	if ct := res.header.Get(&quot;Content-Type&quot;); !strings.HasPrefix(ct, &quot;application/json&quot;) {
++		t.Fatalf(&quot;Content-Type = %q&quot;, ct)
++	}
++}
++
++func TestEveryNonPublicOperationDeclaresTheFailClosedErrors(t *testing.T) {
++	s := loadSpec(t)
++	for path, ops := range s.Paths {
++		for method, op := range ops {
++			if len(op.Security) == 0 {
++				continue
++			}
++			for _, status := range []string{&quot;401&quot;, &quot;403&quot;, &quot;503&quot;} {
++				if _, ok := op.Responses[status]; !ok {
++					t.Errorf(&quot;%s %s does not declare %s&quot;, strings.ToUpper(method), path, status)
++				}
++			}
++		}
++	}
++}
++
++// Each scenario drives the real handler for one documented response, so the
++// document and the implementation cannot drift apart.
++func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T) {
++	s := loadSpec(t)
++
++	type scenario struct {
++		path    string // documented path template
++		target  string // concrete request target
++		mutate  func(*fixture)
++		headers map[string]string
++	}
++	agents := &quot;/v1/tenants/{tenant_id}/agents&quot;
++	scenarios := []scenario{
++		{path: &quot;/healthz&quot;, target: &quot;/healthz&quot;},
++		{path: &quot;/readyz&quot;, target: &quot;/readyz&quot;},
++		{path: &quot;/readyz&quot;, target: &quot;/readyz&quot;, mutate: func(f *fixture) {
++			f.checks = map[string]httpapi.Checker{&quot;kagent&quot;: checkFunc(func() error { return httpapi.ErrUnavailable })}
++		}},
++		{path: &quot;/v1/openapi.json&quot;, target: &quot;/v1/openapi.json&quot;},
++		{path: agents, target: agentsPath(tenantA), headers: asAlice},
++		{path: agents, target: agentsPath(tenantA)},
++		{path: agents, target: agentsPath(tenantB), headers: asAlice},
++		{path: agents, target: agentsPath(tenantA), headers: asAlice, mutate: func(f *fixture) {
++			f.catalog = func(httpapi.Identity, tenant.ID) ([]httpapi.Agent, error) { return nil, httpapi.ErrUnavailable }
++		}},
++		{path: agents, target: agentsPath(&quot;not-a-uuid&quot;), headers: asAlice},
++	}
++
++	documented := map[string]bool{}
++	for path, ops := range s.Paths {
++		for method, op := range ops {
++			for status := range op.Responses {
++				documented[strings.ToUpper(method)+&quot; &quot;+path+&quot; &quot;+status] = true
++			}
++		}
++	}
++
++	enum := map[string]bool{}
++	for _, c := range s.Components.Schemas.Problem.Properties.Code.Enum {
++		enum[c] = true
++	}
++
++	produced := map[string]bool{}
++	codes := map[string]bool{}
++	for _, sc := range scenarios {
++		f := newFixture()
++		if sc.mutate != nil {
++			sc.mutate(f)
++		}
++		res := do(t, f.handler(t), http.MethodGet, sc.target, sc.headers)
++
++		key := &quot;GET &quot; + sc.path + &quot; &quot; + strconv.Itoa(res.status)
++		produced[key] = true
++		if !documented[key] {
++			t.Errorf(&quot;implementation answered %s which the contract does not document&quot;, key)
++		}
++		if res.problem.Code != &quot;&quot; {
++			codes[res.problem.Code] = true
++			if !enum[res.problem.Code] {
++				t.Errorf(&quot;%s emits problem code %q missing from the Problem.code enum&quot;, key, res.problem.Code)
++			}
++		}
++	}
++	for key := range documented {
++		if !produced[key] {
++			t.Errorf(&quot;contract documents %s but no scenario exercises it&quot;, key)
++		}
++	}
++	for _, want := range []string{&quot;invalid_tenant&quot;, &quot;unauthenticated&quot;, &quot;forbidden&quot;, &quot;unavailable&quot;} {
++		if !codes[want] {
++			t.Errorf(&quot;no documented scenario produced problem code %q&quot;, want)
++		}
++	}
++}
++
++func TestSessionChallengeMatchesContract(t *testing.T) {
++	challenge := loadSpec(t).Components.Responses.Unauthenticated.Headers[&quot;WWW-Authenticate&quot;]
++	res := do(t, newFixture().handler(t), http.MethodGet, agentsPath(tenantA), nil)
++	got := res.header.Get(&quot;WWW-Authenticate&quot;)
++	if res.status != http.StatusUnauthorized || !challenge.Required || got == &quot;&quot; || got != challenge.Schema.Const {
++		t.Fatalf(&quot;status %d, challenge %q, contract %+v&quot;, res.status, got, challenge)
++	}
++}
++
++func TestNilTenantRejectedByContractAndRoute(t *testing.T) {
++	const nilID = &quot;00000000-0000-0000-0000-000000000000&quot;
++	if loadSpec(t).Components.Parameters.TenantID.Schema.Not.Const != nilID {
++		t.Error(&quot;tenant parameter must exclude the nil UUID&quot;)
++	}
++	res := do(t, newFixture().handler(t), http.MethodGet, agentsPath(nilID), asAlice)
++	if res.status != http.StatusBadRequest || res.problem.Code != &quot;invalid_tenant&quot; {
++		t.Fatalf(&quot;nil tenant returned %d %q&quot;, res.status, res.problem.Code)
++	}
++}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/5260e3b0d115eebd648d5e44875c5908f921d92a/gateway/internal/httpapi/httpapi.go#L216">gateway/internal/httpapi/httpapi.go:216</a><p>Authentication precedes UUID validation and tenant authorization. Only an authorized request reaches Catalog.</p><details><summary>Added source · 302 lines</summary><pre>diff --git a/gateway/internal/httpapi/httpapi.go b/gateway/internal/httpapi/httpapi.go
+new file mode 100644
+index 0000000..515c73b
+--- /dev/null
++++ b/gateway/internal/httpapi/httpapi.go
+@@ -0,0 +1,302 @@
++// Package httpapi implements the managed-mode gateway HTTP contract described
++// by api/openapi.json.
++//
++// Trust model: the server alone establishes identity (Authenticator), decides
++// whether that identity may act in the tenant named in the request path
++// (Authorizer) and reaches kagent (Catalog). No header, query parameter or
++// body field supplied by a browser is read as identity, tenant or destination.
++// Every dependency failure ends in an explicit 503: there is no fallback.
++package httpapi
++
++import (
++	&quot;bytes&quot;
++	&quot;context&quot;
++	&quot;crypto/rand&quot;
++	&quot;encoding/hex&quot;
++	&quot;encoding/json&quot;
++	&quot;errors&quot;
++	&quot;fmt&quot;
++	&quot;io&quot;
++	&quot;log/slog&quot;
++	&quot;net/http&quot;
++	&quot;sort&quot;
++
++	&quot;github.com/pcolson-inherent/openhands/gateway/api&quot;
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Sentinel outcomes ports use to tell the HTTP layer what to answer. Any other
++// error is treated as ErrUnavailable so that an unclassified failure can never
++// grant access.
++var (
++	ErrUnauthenticated = errors.New(&quot;unauthenticated&quot;)
++	ErrForbidden       = errors.New(&quot;forbidden&quot;)
++	ErrUnavailable     = errors.New(&quot;unavailable&quot;)
++)
++
++// Identity is a server-verified user, identified by issuer and subject.
++type Identity struct {
++	Issuer  string
++	Subject string
++}
++
++// Agent is an agent a caller may use.
++type Agent struct {
++	ID   string `json:&quot;id&quot;`
++	Name string `json:&quot;name&quot;`
++}
++
++// Authenticator establishes the caller identity from server-verified material
++// (for example a server-side session). It returns ErrUnauthenticated when
++// there is none.
++type Authenticator interface {
++	Authenticate(r *http.Request) (Identity, error)
++}
++
++// Authorizer decides whether an identity may act in a tenant. It returns
++// ErrForbidden for a refusal, including for a tenant that does not exist.
++type Authorizer interface {
++	Authorize(ctx context.Context, id Identity, t tenant.ID) error
++}
++
++// Catalog lists the agents of a tenant through kagent. The kagent destination
++// belongs to its implementation and is never a request input.
++type Catalog interface {
++	ListAgents(ctx context.Context, id Identity, t tenant.ID) ([]Agent, error)
++}
++
++// Checker reports whether one readiness dependency is usable.
++type Checker interface {
++	Check(ctx context.Context) error
++}
++
++// Deps are the collaborators of the gateway. All are required.
++type Deps struct {
++	Authenticator Authenticator
++	Authorizer    Authorizer
++	Catalog       Catalog
++	// Checks are the named readiness dependencies; at least one is required.
++	Checks map[string]Checker
++	// Logger receives one access line per request. Optional.
++	Logger *slog.Logger
++}
++
++// Unwired is the fail-closed placeholder for a dependency that is not
++// implemented yet. Every call, including its readiness check, reports
++// ErrUnavailable, so a gateway built from it serves no business route and
++// never reports ready.
++type Unwired struct{}
++
++func (Unwired) Authenticate(*http.Request) (Identity, error) { return Identity{}, ErrUnavailable }
++func (Unwired) Authorize(context.Context, Identity, tenant.ID) error {
++	return ErrUnavailable
++}
++func (Unwired) ListAgents(context.Context, Identity, tenant.ID) ([]Agent, error) {
++	return nil, ErrUnavailable
++}
++func (Unwired) Check(context.Context) error { return ErrUnavailable }
++
++// Problem is the RFC 9457 error body.
++type Problem struct {
++	Code      string `json:&quot;code&quot;`
++	Title     string `json:&quot;title&quot;`
++	Status    int    `json:&quot;status&quot;`
++	RequestID string `json:&quot;request_id&quot;`
++}
++
++var problemTitles = map[string]string{
++	&quot;invalid_tenant&quot;:     &quot;Invalid tenant identifier&quot;,
++	&quot;unauthenticated&quot;:    &quot;Authentication required&quot;,
++	&quot;forbidden&quot;:          &quot;Access to this tenant is not allowed&quot;,
++	&quot;unavailable&quot;:        &quot;Service unavailable&quot;,
++	&quot;not_found&quot;:          &quot;Not found&quot;,
++	&quot;method_not_allowed&quot;: &quot;Method not allowed&quot;,
++}
++
++type server struct {
++	deps Deps
++	mux  *http.ServeMux
++	log  *slog.Logger
++}
++
++// New builds the gateway handler. It refuses to build, returning no handler,
++// when a dependency is missing so a misconfigured gateway serves nothing.
++func New(deps Deps) (http.Handler, error) {
++	switch {
++	case deps.Authenticator == nil:
++		return nil, errors.New(&quot;httpapi: authenticator is required&quot;)
++	case deps.Authorizer == nil:
++		return nil, errors.New(&quot;httpapi: authorizer is required&quot;)
++	case deps.Catalog == nil:
++		return nil, errors.New(&quot;httpapi: catalog is required&quot;)
++	case len(deps.Checks) == 0:
++		return nil, errors.New(&quot;httpapi: at least one readiness check is required&quot;)
++	}
++	for name, c := range deps.Checks {
++		if c == nil {
++			return nil, fmt.Errorf(&quot;httpapi: readiness check %q is nil&quot;, name)
++		}
++	}
++	s := &amp;server{deps: deps, mux: http.NewServeMux(), log: deps.Logger}
++	if s.log == nil {
++		s.log = slog.New(slog.NewTextHandler(io.Discard, nil))
++	}
++	s.mux.HandleFunc(&quot;/healthz&quot;, getOnly(s.liveness))
++	s.mux.HandleFunc(&quot;/readyz&quot;, getOnly(s.readiness))
++	s.mux.HandleFunc(&quot;/v1/openapi.json&quot;, getOnly(s.openAPI))
++	s.mux.HandleFunc(&quot;/v1/tenants/{tenant_id}/agents&quot;, getOnly(s.listAgents))
++	s.mux.HandleFunc(&quot;/&quot;, func(w http.ResponseWriter, _ *http.Request) { writeProblem(w, http.StatusNotFound, &quot;not_found&quot;) })
++	return s, nil
++}
++
++func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
++	id := newRequestID()
++	h := w.Header()
++	h.Set(&quot;X-Request-Id&quot;, id)
++	h.Set(&quot;Cache-Control&quot;, &quot;no-store&quot;)
++	h.Set(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)
++
++	rec := &amp;statusRecorder{ResponseWriter: w, status: http.StatusOK}
++	s.mux.ServeHTTP(rec, r)
++
++	s.log.LogAttrs(r.Context(), slog.LevelInfo, &quot;request&quot;,
++		slog.String(&quot;route&quot;, routeOf(r)),
++		slog.Int(&quot;status&quot;, rec.status),
++		slog.String(&quot;request_id&quot;, id),
++	)
++}
++
++func routeOf(r *http.Request) string {
++	if r.Pattern == &quot;&quot; || r.Pattern == &quot;/&quot; {
++		return r.Method + &quot; unmatched&quot;
++	}
++	return r.Method + &quot; &quot; + r.Pattern
++}
++
++func getOnly(next http.HandlerFunc) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		if r.Method != http.MethodGet &amp;&amp; r.Method != http.MethodHead {
++			w.Header().Set(&quot;Allow&quot;, &quot;GET, HEAD&quot;)
++			writeProblem(w, http.StatusMethodNotAllowed, &quot;method_not_allowed&quot;)
++			return
++		}
++		next(w, r)
++	}
++}
++
++func (s *server) liveness(w http.ResponseWriter, _ *http.Request) {
++	writeJSON(w, http.StatusOK, map[string]string{&quot;status&quot;: &quot;ok&quot;})
++}
++
++func (s *server) readiness(w http.ResponseWriter, r *http.Request) {
++	var failing []string
++	for name, c := range s.deps.Checks {
++		if c.Check(r.Context()) != nil {
++			failing = append(failing, name)
++		}
++	}
++	if len(failing) == 0 {
++		writeJSON(w, http.StatusOK, map[string]string{&quot;status&quot;: &quot;ready&quot;})
++		return
++	}
++	sort.Strings(failing)
++	writeJSON(w, http.StatusServiceUnavailable, struct {
++		Status  string   `json:&quot;status&quot;`
++		Failing []string `json:&quot;failing&quot;`
++	}{&quot;unavailable&quot;, failing})
++}
++
++func (s *server) openAPI(w http.ResponseWriter, _ *http.Request) {
++	w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++	_, _ = w.Write(api.OpenAPI)
++}
++
++// listAgents evaluates, in this order: authentication, tenant syntax, tenant
++// authorization, then kagent. Each step must pass before the next is reached.
++func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
++	id, err := s.deps.Authenticator.Authenticate(r)
++	if err != nil {
++		if errors.Is(err, ErrUnauthenticated) {
++			w.Header().Set(&quot;WWW-Authenticate&quot;, `Session realm=&quot;canvas&quot;`)
++			writeProblem(w, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++			return
++		}
++		writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++		return
++	}
++
++	tid, err := tenant.Parse(r.PathValue(&quot;tenant_id&quot;))
++	if err != nil {
++		writeProblem(w, http.StatusBadRequest, &quot;invalid_tenant&quot;)
++		return
++	}
++
++	if err := s.deps.Authorizer.Authorize(r.Context(), id, tid); err != nil {
++		if errors.Is(err, ErrForbidden) {
++			writeProblem(w, http.StatusForbidden, &quot;forbidden&quot;)
++			return
++		}
++		writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++		return
++	}
++
++	agents, err := s.deps.Catalog.ListAgents(r.Context(), id, tid)
++	if err != nil {
++		if errors.Is(err, ErrForbidden) {
++			writeProblem(w, http.StatusForbidden, &quot;forbidden&quot;)
++			return
++		}
++		writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++		return
++	}
++	if agents == nil {
++		agents = []Agent{}
++	}
++	writeJSON(w, http.StatusOK, struct {
++		TenantID string  `json:&quot;tenant_id&quot;`
++		Agents   []Agent `json:&quot;agents&quot;`
++	}{tid.String(), agents})
++}
++
++func writeProblem(w http.ResponseWriter, status int, code string) {
++	body, _ := json.Marshal(Problem{
++		Code:      code,
++		Title:     problemTitles[code],
++		Status:    status,
++		RequestID: w.Header().Get(&quot;X-Request-Id&quot;),
++	})
++	w.Header().Set(&quot;Content-Type&quot;, &quot;application/problem+json&quot;)
++	w.WriteHeader(status)
++	_, _ = w.Write(append(body, &#x27;\n&#x27;))
++}
++
++func writeJSON(w http.ResponseWriter, status int, v any) {
++	var buf bytes.Buffer
++	if err := json.NewEncoder(&amp;buf).Encode(v); err != nil {
++		writeProblem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++		return
++	}
++	w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++	w.WriteHeader(status)
++	_, _ = w.Write(buf.Bytes())
++}
++
++func newRequestID() string {
++	b := make([]byte, 16)
++	_, _ = rand.Read(b)
++	return hex.EncodeToString(b)
++}
++
++type statusRecorder struct {
++	http.ResponseWriter
++	status int
++}
++
++func (r *statusRecorder) WriteHeader(status int) {
++	r.status = status
++	r.ResponseWriter.WriteHeader(status)
++}
++
++// Unwrap lets http.ResponseController reach the underlying writer (flushing
++// for the streaming routes added by later lots).
++func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }</pre></details></section><section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/internal/httpapi/httpapi_test.go#L267">gateway/internal/httpapi/httpapi_test.go:267</a><p>Tests enforce the order of checks and reject browser identity overrides.</p><details><summary>Added source · 447 lines</summary><pre>diff --git a/gateway/internal/httpapi/httpapi_test.go b/gateway/internal/httpapi/httpapi_test.go
+new file mode 100644
+index 0000000..099c6f8
+--- /dev/null
++++ b/gateway/internal/httpapi/httpapi_test.go
+@@ -0,0 +1,447 @@
++package httpapi_test
++
++import (
++	&quot;bytes&quot;
++	&quot;context&quot;
++	&quot;encoding/json&quot;
++	&quot;errors&quot;
++	&quot;log/slog&quot;
++	&quot;net/http&quot;
++	&quot;net/http/httptest&quot;
++	&quot;strings&quot;
++	&quot;testing&quot;
++
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++const (
++	tenantA = &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;
++	tenantB = &quot;9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d&quot;
++)
++
++var alice = httpapi.Identity{Issuer: &quot;https://idp.example/realms/canvas&quot;, Subject: &quot;alice&quot;}
++
++// fakes -------------------------------------------------------------------
++
++type authFunc func(*http.Request) (httpapi.Identity, error)
++
++func (f authFunc) Authenticate(r *http.Request) (httpapi.Identity, error) { return f(r) }
++
++type authorizeFunc func(httpapi.Identity, tenant.ID) error
++
++func (f authorizeFunc) Authorize(_ context.Context, id httpapi.Identity, t tenant.ID) error {
++	return f(id, t)
++}
++
++type catalogFunc func(httpapi.Identity, tenant.ID) ([]httpapi.Agent, error)
++
++func (f catalogFunc) ListAgents(_ context.Context, id httpapi.Identity, t tenant.ID) ([]httpapi.Agent, error) {
++	return f(id, t)
++}
++
++type checkFunc func() error
++
++func (f checkFunc) Check(context.Context) error { return f() }
++
++type fixture struct {
++	authenticate authFunc
++	authorize    authorizeFunc
++	catalog      catalogFunc
++	checks       map[string]httpapi.Checker
++
++	catalogCalls []catalogCall
++}
++
++type catalogCall struct {
++	id     httpapi.Identity
++	tenant string
++}
++
++// newFixture returns a fully working gateway: alice is authenticated and a
++// member of tenantA only, and kagent lists one agent.
++func newFixture() *fixture {
++	f := &amp;fixture{}
++	f.authenticate = func(r *http.Request) (httpapi.Identity, error) {
++		if r.Header.Get(&quot;X-Test-Session&quot;) == &quot;alice&quot; {
++			return alice, nil
++		}
++		return httpapi.Identity{}, httpapi.ErrUnauthenticated
++	}
++	f.authorize = func(id httpapi.Identity, t tenant.ID) error {
++		if id == alice &amp;&amp; t.String() == tenantA {
++			return nil
++		}
++		return httpapi.ErrForbidden
++	}
++	f.catalog = func(id httpapi.Identity, t tenant.ID) ([]httpapi.Agent, error) {
++		f.catalogCalls = append(f.catalogCalls, catalogCall{id, t.String()})
++		return []httpapi.Agent{{ID: &quot;kagent/helper&quot;, Name: &quot;Helper&quot;}}, nil
++	}
++	f.checks = map[string]httpapi.Checker{&quot;kagent&quot;: checkFunc(func() error { return nil })}
++	return f
++}
++
++func (f *fixture) handler(t *testing.T) http.Handler {
++	t.Helper()
++	h, err := httpapi.New(httpapi.Deps{
++		Authenticator: f.authenticate,
++		Authorizer:    f.authorize,
++		Catalog:       f.catalog,
++		Checks:        f.checks,
++	})
++	if err != nil {
++		t.Fatalf(&quot;New: %v&quot;, err)
++	}
++	return h
++}
++
++type response struct {
++	status  int
++	header  http.Header
++	body    []byte
++	problem httpapi.Problem
++}
++
++func do(t *testing.T, h http.Handler, method, target string, headers map[string]string) response {
++	t.Helper()
++	req := httptest.NewRequest(method, target, nil)
++	for k, v := range headers {
++		req.Header.Set(k, v)
++	}
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, req)
++	res := rec.Result()
++	r := response{status: res.StatusCode, header: res.Header, body: rec.Body.Bytes()}
++	if strings.HasPrefix(res.Header.Get(&quot;Content-Type&quot;), &quot;application/problem+json&quot;) {
++		if err := json.Unmarshal(r.body, &amp;r.problem); err != nil {
++			t.Fatalf(&quot;invalid problem body %q: %v&quot;, r.body, err)
++		}
++	}
++	return r
++}
++
++var asAlice = map[string]string{&quot;X-Test-Session&quot;: &quot;alice&quot;}
++
++func agentsPath(id string) string { return &quot;/v1/tenants/&quot; + id + &quot;/agents&quot; }
++
++// construction ----------------------------------------------------------
++
++func TestNewRefusesIncompleteDependencies(t *testing.T) {
++	full := func() httpapi.Deps {
++		f := newFixture()
++		return httpapi.Deps{Authenticator: f.authenticate, Authorizer: f.authorize, Catalog: f.catalog, Checks: f.checks}
++	}
++	cases := map[string]func(*httpapi.Deps){
++		&quot;no authenticator&quot;: func(d *httpapi.Deps) { d.Authenticator = nil },
++		&quot;no authorizer&quot;:    func(d *httpapi.Deps) { d.Authorizer = nil },
++		&quot;no catalog&quot;:       func(d *httpapi.Deps) { d.Catalog = nil },
++		&quot;no readiness&quot;:     func(d *httpapi.Deps) { d.Checks = nil },
++		&quot;nil check&quot;:        func(d *httpapi.Deps) { d.Checks = map[string]httpapi.Checker{&quot;kagent&quot;: nil} },
++	}
++	for name, mutate := range cases {
++		t.Run(name, func(t *testing.T) {
++			deps := full()
++			mutate(&amp;deps)
++			h, err := httpapi.New(deps)
++			if err == nil || h != nil {
++				t.Fatalf(&quot;New = (%v, %v), want a refusal and no handler&quot;, h, err)
++			}
++		})
++	}
++}
++
++// business route: 200 / 400 / 401 / 403 / 503 ---------------------------
++
++func TestListAgentsReturnsTheSelectedTenantsAgents(t *testing.T) {
++	f := newFixture()
++	res := do(t, f.handler(t), http.MethodGet, agentsPath(tenantA), asAlice)
++
++	if res.status != http.StatusOK {
++		t.Fatalf(&quot;status = %d, body %s&quot;, res.status, res.body)
++	}
++	var got struct {
++		TenantID string          `json:&quot;tenant_id&quot;`
++		Agents   []httpapi.Agent `json:&quot;agents&quot;`
++	}
++	if err := json.Unmarshal(res.body, &amp;got); err != nil {
++		t.Fatal(err)
++	}
++	if got.TenantID != tenantA || len(got.Agents) != 1 || got.Agents[0].ID != &quot;kagent/helper&quot; {
++		t.Fatalf(&quot;unexpected body: %s&quot;, res.body)
++	}
++	if len(f.catalogCalls) != 1 || f.catalogCalls[0] != (catalogCall{alice, tenantA}) {
++		t.Fatalf(&quot;catalog calls = %+v, want one call for alice in tenant A&quot;, f.catalogCalls)
++	}
++}
++
++func TestListAgentsEncodesAnEmptyCatalogAsAnEmptyArray(t *testing.T) {
++	f := newFixture()
++	f.catalog = func(httpapi.Identity, tenant.ID) ([]httpapi.Agent, error) { return nil, nil }
++	res := do(t, f.handler(t), http.MethodGet, agentsPath(tenantA), asAlice)
++
++	if res.status != http.StatusOK || !strings.Contains(string(res.body), `&quot;agents&quot;:[]`) {
++		t.Fatalf(&quot;status = %d, body %s&quot;, res.status, res.body)
++	}
++}
++
++func TestBusinessRouteFailuresAreProblemDetailsFromTheServer(t *testing.T) {
++	type tc struct {
++		name   string
++		mutate func(*fixture)
++		path   string
++		header map[string]string
++		status int
++		code   string
++	}
++	cases := []tc{
++		{name: &quot;no credentials&quot;, path: agentsPath(tenantA), status: 401, code: &quot;unauthenticated&quot;},
++		{name: &quot;unknown session&quot;, path: agentsPath(tenantA), header: map[string]string{&quot;X-Test-Session&quot;: &quot;mallory&quot;}, status: 401, code: &quot;unauthenticated&quot;},
++		{name: &quot;tenant not allowed&quot;, path: agentsPath(tenantB), header: asAlice, status: 403, code: &quot;forbidden&quot;},
++		{name: &quot;tenant syntax&quot;, path: agentsPath(&quot;personal&quot;), header: asAlice, status: 400, code: &quot;invalid_tenant&quot;},
++		{name: &quot;uppercase tenant&quot;, path: agentsPath(strings.ToUpper(tenantA)), header: asAlice, status: 400, code: &quot;invalid_tenant&quot;},
++		{
++			name: &quot;identity provider down&quot;, path: agentsPath(tenantA), header: asAlice, status: 503, code: &quot;unavailable&quot;,
++			mutate: func(f *fixture) {
++				f.authenticate = func(*http.Request) (httpapi.Identity, error) { return httpapi.Identity{}, httpapi.ErrUnavailable }
++			},
++		},
++		{
++			name: &quot;tenant authorizer down&quot;, path: agentsPath(tenantA), header: asAlice, status: 503, code: &quot;unavailable&quot;,
++			mutate: func(f *fixture) {
++				f.authorize = func(httpapi.Identity, tenant.ID) error { return httpapi.ErrUnavailable }
++			},
++		},
++		{
++			name: &quot;kagent down&quot;, path: agentsPath(tenantA), header: asAlice, status: 503, code: &quot;unavailable&quot;,
++			mutate: func(f *fixture) {
++				f.catalog = func(httpapi.Identity, tenant.ID) ([]httpapi.Agent, error) { return nil, httpapi.ErrUnavailable }
++			},
++		},
++		{
++			name: &quot;unclassified kagent error fails closed&quot;, path: agentsPath(tenantA), header: asAlice, status: 503, code: &quot;unavailable&quot;,
++			mutate: func(f *fixture) {
++				f.catalog = func(httpapi.Identity, tenant.ID) ([]httpapi.Agent, error) {
++					return nil, errors.New(&quot;dial tcp 10.0.0.7:8083: secret-token-in-error&quot;)
++				}
++			},
++		},
++		{
++			name: &quot;unclassified authenticator error fails closed&quot;, path: agentsPath(tenantA), header: asAlice, status: 503, code: &quot;unavailable&quot;,
++			mutate: func(f *fixture) {
++				f.authenticate = func(*http.Request) (httpapi.Identity, error) { return httpapi.Identity{}, errors.New(&quot;boom&quot;) }
++			},
++		},
++		{
++			name: &quot;unclassified authorizer error does not grant access&quot;, path: agentsPath(tenantA), header: asAlice, status: 503, code: &quot;unavailable&quot;,
++			mutate: func(f *fixture) { f.authorize = func(httpapi.Identity, tenant.ID) error { return errors.New(&quot;boom&quot;) } },
++		},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			f := newFixture()
++			if c.mutate != nil {
++				c.mutate(f)
++			}
++			res := do(t, f.handler(t), http.MethodGet, c.path, c.header)
++
++			if res.status != c.status || res.problem.Code != c.code || res.problem.Status != c.status {
++				t.Fatalf(&quot;got %d %+v, want %d %s (body %s)&quot;, res.status, res.problem, c.status, c.code, res.body)
++			}
++			if ct := res.header.Get(&quot;Content-Type&quot;); ct != &quot;application/problem+json&quot; {
++				t.Errorf(&quot;Content-Type = %q&quot;, ct)
++			}
++			if res.problem.RequestID == &quot;&quot; || res.header.Get(&quot;X-Request-Id&quot;) != res.problem.RequestID {
++				t.Errorf(&quot;request id missing or inconsistent: header %q body %q&quot;, res.header.Get(&quot;X-Request-Id&quot;), res.problem.RequestID)
++			}
++			if strings.Contains(string(res.body), &quot;secret-token&quot;) || strings.Contains(string(res.body), &quot;10.0.0.7&quot;) {
++				t.Errorf(&quot;problem body leaks upstream error text: %s&quot;, res.body)
++			}
++			if c.status != http.StatusOK &amp;&amp; len(f.catalogCalls) != 0 {
++				t.Errorf(&quot;kagent was queried despite a %d decision&quot;, c.status)
++			}
++		})
++	}
++}
++
++func TestNoUpstreamQueryWithoutAuthenticationAndTenantAuthorization(t *testing.T) {
++	f := newFixture()
++	authorizeCalled := false
++	f.authorize = func(httpapi.Identity, tenant.ID) error { authorizeCalled = true; return httpapi.ErrForbidden }
++
++	do(t, f.handler(t), http.MethodGet, agentsPath(tenantA), nil)
++	if authorizeCalled || len(f.catalogCalls) != 0 {
++		t.Fatal(&quot;authorizer or kagent reached for an unauthenticated request&quot;)
++	}
++
++	do(t, f.handler(t), http.MethodGet, agentsPath(tenantA), asAlice)
++	if !authorizeCalled || len(f.catalogCalls) != 0 {
++		t.Fatalf(&quot;authorizeCalled=%v catalogCalls=%d, want authorizer consulted and kagent untouched on 403&quot;, authorizeCalled, len(f.catalogCalls))
++	}
++}
++
++// trust boundary ------------------------------------------------------------
++
++func TestBrowserSuppliedIdentityAndTargetHeadersAreNeverTrusted(t *testing.T) {
++	spoofed := map[string]string{
++		&quot;X-User&quot;:                    &quot;alice&quot;,
++		&quot;X-Forwarded-User&quot;:          &quot;alice&quot;,
++		&quot;X-Forwarded-Email&quot;:         &quot;alice@example.test&quot;,
++		&quot;X-Auth-Request-User&quot;:       &quot;alice&quot;,
++		&quot;X-Remote-User&quot;:             &quot;alice&quot;,
++		&quot;X-Tenant-Id&quot;:               tenantA,
++		&quot;X-Kagent-Url&quot;:              &quot;http://attacker.invalid&quot;,
++		&quot;X-Forwarded-Host&quot;:          &quot;attacker.invalid&quot;,
++		&quot;Authorization&quot;:             &quot;Bearer forged&quot;,
++		&quot;X-Gateway-Kagent-Endpoint&quot;: &quot;http://attacker.invalid&quot;,
++	}
++	t.Run(&quot;headers alone never authenticate&quot;, func(t *testing.T) {
++		res := do(t, newFixture().handler(t), http.MethodGet, agentsPath(tenantA), spoofed)
++		if res.status != http.StatusUnauthorized {
++			t.Fatalf(&quot;status = %d, want 401&quot;, res.status)
++		}
++	})
++	t.Run(&quot;the path alone selects the tenant and the authenticator alone the identity&quot;, func(t *testing.T) {
++		f := newFixture()
++		headers := map[string]string{&quot;X-Test-Session&quot;: &quot;alice&quot;, &quot;X-User&quot;: &quot;mallory&quot;, &quot;X-Tenant-Id&quot;: tenantB}
++		res := do(t, f.handler(t), http.MethodGet, agentsPath(tenantA), headers)
++		if res.status != http.StatusOK {
++			t.Fatalf(&quot;status = %d, body %s&quot;, res.status, res.body)
++		}
++		if len(f.catalogCalls) != 1 || f.catalogCalls[0] != (catalogCall{alice, tenantA}) {
++			t.Fatalf(&quot;catalog called with %+v, want alice in tenant A regardless of spoofed headers&quot;, f.catalogCalls)
++		}
++	})
++	t.Run(&quot;query parameters cannot select a tenant or a destination&quot;, func(t *testing.T) {
++		f := newFixture()
++		res := do(t, f.handler(t), http.MethodGet, agentsPath(tenantB)+&quot;?tenant_id=&quot;+tenantA+&quot;&amp;kagent_url=http://attacker.invalid&quot;, asAlice)
++		if res.status != http.StatusForbidden || len(f.catalogCalls) != 0 {
++			t.Fatalf(&quot;status = %d, catalog calls %d&quot;, res.status, len(f.catalogCalls))
++		}
++	})
++	t.Run(&quot;inbound request ids are ignored&quot;, func(t *testing.T) {
++		res := do(t, newFixture().handler(t), http.MethodGet, agentsPath(tenantA), map[string]string{&quot;X-Request-Id&quot;: &quot;attacker-chosen&quot;})
++		if res.problem.RequestID == &quot;&quot; || res.problem.RequestID == &quot;attacker-chosen&quot; {
++			t.Fatalf(&quot;request id = %q&quot;, res.problem.RequestID)
++		}
++	})
++}
++
++func TestEveryResponseIsUncacheableAndNotSniffable(t *testing.T) {
++	h := newFixture().handler(t)
++	for _, target := range []string{&quot;/healthz&quot;, &quot;/readyz&quot;, &quot;/v1/openapi.json&quot;, agentsPath(tenantA), &quot;/nope&quot;} {
++		res := do(t, h, http.MethodGet, target, asAlice)
++		if res.header.Get(&quot;Cache-Control&quot;) != &quot;no-store&quot; || res.header.Get(&quot;X-Content-Type-Options&quot;) != &quot;nosniff&quot; {
++			t.Errorf(&quot;%s: Cache-Control=%q nosniff=%q&quot;, target, res.header.Get(&quot;Cache-Control&quot;), res.header.Get(&quot;X-Content-Type-Options&quot;))
++		}
++	}
++}
++
++func TestUnknownRoutesAndMethodsAreProblemDetails(t *testing.T) {
++	h := newFixture().handler(t)
++
++	res := do(t, h, http.MethodGet, &quot;/v1/tenants/&quot;+tenantA+&quot;/files&quot;, asAlice)
++	if res.status != http.StatusNotFound || res.problem.Code != &quot;not_found&quot; {
++		t.Fatalf(&quot;unknown route: %d %+v&quot;, res.status, res.problem)
++	}
++	for _, target := range []string{agentsPath(tenantA), &quot;/healthz&quot;, &quot;/readyz&quot;, &quot;/v1/openapi.json&quot;} {
++		res = do(t, h, http.MethodPost, target, asAlice)
++		if res.status != http.StatusMethodNotAllowed || res.problem.Code != &quot;method_not_allowed&quot; || res.header.Get(&quot;Allow&quot;) != &quot;GET, HEAD&quot; {
++			t.Errorf(&quot;POST %s: %d %+v Allow=%q&quot;, target, res.status, res.problem, res.header.Get(&quot;Allow&quot;))
++		}
++	}
++}
++
++// probes --------------------------------------------------------------------
++
++func TestLivenessNeverDependsOnDependencies(t *testing.T) {
++	f := newFixture()
++	f.checks = map[string]httpapi.Checker{&quot;kagent&quot;: checkFunc(func() error { return httpapi.ErrUnavailable })}
++	res := do(t, f.handler(t), http.MethodGet, &quot;/healthz&quot;, nil)
++
++	if res.status != http.StatusOK || strings.TrimSpace(string(res.body)) != `{&quot;status&quot;:&quot;ok&quot;}` {
++		t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++	}
++}
++
++func TestReadinessReportsFailingChecksByNameOnly(t *testing.T) {
++	f := newFixture()
++	f.checks = map[string]httpapi.Checker{
++		&quot;oidc&quot;:   checkFunc(func() error { return errors.New(&quot;dial tcp 10.0.0.7: secret&quot;) }),
++		&quot;kagent&quot;: checkFunc(func() error { return httpapi.ErrUnavailable }),
++		&quot;tenant&quot;: checkFunc(func() error { return nil }),
++	}
++	res := do(t, f.handler(t), http.MethodGet, &quot;/readyz&quot;, nil)
++
++	if res.status != http.StatusServiceUnavailable {
++		t.Fatalf(&quot;status = %d&quot;, res.status)
++	}
++	if got := strings.TrimSpace(string(res.body)); got != `{&quot;status&quot;:&quot;unavailable&quot;,&quot;failing&quot;:[&quot;kagent&quot;,&quot;oidc&quot;]}` {
++		t.Fatalf(&quot;body = %s&quot;, got)
++	}
++
++	f.checks = map[string]httpapi.Checker{&quot;kagent&quot;: checkFunc(func() error { return nil })}
++	res = do(t, f.handler(t), http.MethodGet, &quot;/readyz&quot;, nil)
++	if res.status != http.StatusOK || strings.TrimSpace(string(res.body)) != `{&quot;status&quot;:&quot;ready&quot;}` {
++		t.Fatalf(&quot;%d %s&quot;, res.status, res.body)
++	}
++}
++
++// fail-closed defaults ---------------------------------------------------------
++
++func TestUnwiredDependenciesKeepEveryBusinessRouteClosedAndNeverReady(t *testing.T) {
++	u := httpapi.Unwired{}
++	h, err := httpapi.New(httpapi.Deps{
++		Authenticator: u, Authorizer: u, Catalog: u,
++		Checks: map[string]httpapi.Checker{&quot;identity&quot;: u},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	for _, headers := range []map[string]string{nil, asAlice, {&quot;X-User&quot;: &quot;alice&quot;, &quot;Authorization&quot;: &quot;Bearer x&quot;}} {
++		res := do(t, h, http.MethodGet, agentsPath(tenantA), headers)
++		if res.status != http.StatusServiceUnavailable || res.problem.Code != &quot;unavailable&quot; {
++			t.Fatalf(&quot;business route: %d %+v&quot;, res.status, res.problem)
++		}
++	}
++	if res := do(t, h, http.MethodGet, &quot;/readyz&quot;, nil); res.status != http.StatusServiceUnavailable {
++		t.Fatalf(&quot;readyz = %d, want 503 while dependencies are unwired&quot;, res.status)
++	}
++	if res := do(t, h, http.MethodGet, &quot;/healthz&quot;, nil); res.status != http.StatusOK {
++		t.Fatalf(&quot;healthz = %d&quot;, res.status)
++	}
++}
++
++// observability ---------------------------------------------------------------
++
++func TestAccessLogCarriesOutcomeButNeverCredentialsOrUpstreamText(t *testing.T) {
++	var buf bytes.Buffer
++	f := newFixture()
++	f.catalog = func(httpapi.Identity, tenant.ID) ([]httpapi.Agent, error) {
++		return nil, errors.New(&quot;dial tcp 10.0.0.7: secret-token-in-error&quot;)
++	}
++	h, err := httpapi.New(httpapi.Deps{
++		Authenticator: f.authenticate, Authorizer: f.authorize, Catalog: f.catalog, Checks: f.checks,
++		Logger: slog.New(slog.NewTextHandler(&amp;buf, nil)),
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	res := do(t, h, http.MethodGet, agentsPath(tenantA), map[string]string{
++		&quot;X-Test-Session&quot;: &quot;alice&quot;, &quot;Authorization&quot;: &quot;Bearer forged-token&quot;, &quot;Cookie&quot;: &quot;sid=cookie-value&quot;,
++	})
++
++	log := buf.String()
++	for _, want := range []string{&quot;status=503&quot;, &quot;request_id=&quot; + res.problem.RequestID, &quot;GET /v1/tenants/{tenant_id}/agents&quot;} {
++		if !strings.Contains(log, want) {
++			t.Errorf(&quot;log lacks %q: %s&quot;, want, log)
++		}
++	}
++	for _, leak := range []string{&quot;forged-token&quot;, &quot;cookie-value&quot;, &quot;secret-token&quot;, &quot;10.0.0.7&quot;, &quot;alice&quot;} {
++		if strings.Contains(log, leak) {
++			t.Errorf(&quot;log leaks %q: %s&quot;, leak, log)
++		}
++	}
++}</pre></details></section><section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/internal/tenant/id.go#L22">gateway/internal/tenant/id.go:22</a><p>The path must contain an explicit lowercase UUID.</p><details><summary>Added source · 30 lines</summary><pre>diff --git a/gateway/internal/tenant/id.go b/gateway/internal/tenant/id.go
+new file mode 100644
+index 0000000..a7328c3
+--- /dev/null
++++ b/gateway/internal/tenant/id.go
+@@ -0,0 +1,30 @@
++// Package tenant defines the tenant identifier the gateway accepts from clients.
++package tenant
++
++import (
++	&quot;errors&quot;
++	&quot;regexp&quot;
++)
++
++var canonical = regexp.MustCompile(`\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z`)
++
++const nilUUID = &quot;00000000-0000-0000-0000-000000000000&quot;
++
++// ErrInvalidID reports a tenant identifier that is not a canonical UUID.
++var ErrInvalidID = errors.New(&quot;tenant id must be a canonical lowercase UUID&quot;)
++
++// ID is a validated tenant UUID. The zero value is not a valid tenant.
++type ID struct{ value string }
++
++// Parse accepts only the canonical lowercase 8-4-4-4-12 form so that one
++// tenant has exactly one textual representation (no aliasing in checks, logs
++// or cache keys). The nil UUID is rejected.
++func Parse(s string) (ID, error) {
++	if !canonical.MatchString(s) || s == nilUUID {
++		return ID{}, ErrInvalidID
++	}
++	return ID{value: s}, nil
++}
++
++// String returns the canonical textual form.
++func (id ID) String() string { return id.value }</pre></details></section><section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/ec3d85942b5ee82b5e12ce4fbae3409b582f084c/gateway/internal/tenant/id_test.go#L9">gateway/internal/tenant/id_test.go:9</a><p>Malformed identifiers cannot become tenant IDs.</p><details><summary>Added source · 40 lines</summary><pre>diff --git a/gateway/internal/tenant/id_test.go b/gateway/internal/tenant/id_test.go
+new file mode 100644
+index 0000000..43f4198
+--- /dev/null
++++ b/gateway/internal/tenant/id_test.go
+@@ -0,0 +1,40 @@
++package tenant_test
++
++import (
++	&quot;testing&quot;
++
++	&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++func TestParseAcceptsOnlyCanonicalLowercaseUUIDs(t *testing.T) {
++	valid := &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;
++	id, err := tenant.Parse(valid)
++	if err != nil {
++		t.Fatalf(&quot;Parse(%q) returned error: %v&quot;, valid, err)
++	}
++	if id.String() != valid {
++		t.Fatalf(&quot;String() = %q, want %q&quot;, id.String(), valid)
++	}
++
++	rejected := map[string]string{
++		&quot;empty&quot;:            &quot;&quot;,
++		&quot;uppercase&quot;:        &quot;3F2C1D4E-5A6B-4C7D-8E9F-0A1B2C3D4E5F&quot;,
++		&quot;no dashes&quot;:        &quot;3f2c1d4e5a6b4c7d8e9f0a1b2c3d4e5f&quot;,
++		&quot;braced&quot;:           &quot;{3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f}&quot;,
++		&quot;urn&quot;:              &quot;urn:uuid:3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;,
++		&quot;nil uuid&quot;:         &quot;00000000-0000-0000-0000-000000000000&quot;,
++		&quot;slug&quot;:             &quot;personal&quot;,
++		&quot;trailing space&quot;:   valid + &quot; &quot;,
++		&quot;path traversal&quot;:   &quot;../3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;,
++		&quot;non hex&quot;:          &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5g&quot;,
++		&quot;too long&quot;:         valid + &quot;0&quot;,
++		&quot;embedded newline&quot;: &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f\n&quot;,
++	}
++	for name, input := range rejected {
++		t.Run(name, func(t *testing.T) {
++			if _, err := tenant.Parse(input); err == nil {
++				t.Fatalf(&quot;Parse(%q) succeeded, want error&quot;, input)
++			}
++		})
++	}
++}</pre></details></section></main></html>
