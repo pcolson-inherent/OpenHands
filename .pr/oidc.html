@@ -1,9 +1,9 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OIDC · Login</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Gateway · OIDC</b><a href="#f0">README.md · +10 −2</a><a href="#f1">go.mod · +7 −1</a><a href="#f2">go.sum · +6 −0</a><a href="#f3">authenticator.go · +414 −0</a><a href="#f4">authenticator_test.go · +697 −0</a><a href="#f5">config.go · +148 −0</a><a href="#f6">doc.go · +42 −0</a><a href="#f7">fakeprovider_test.go · +237 −0</a><a href="#f8">store.go · +97 −0</a><a href="#f9">store_test.go · +62 −0</a><a href="#f10">types.go · +78 −0</a></nav><main><small>MANAGED CANVAS / 02</small><h1>From a browser redirect to a verified login</h1>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Gateway · OIDC</b><a href="#f0">README.md · +17 −2</a><a href="#f1">go.mod · +7 −1</a><a href="#f2">go.sum · +6 −0</a><a href="#f3">authenticator.go · +450 −0</a><a href="#f4">authenticator_test.go · +728 −0</a><a href="#f5">config.go · +148 −0</a><a href="#f6">doc.go · +42 −0</a><a href="#f7">fakeprovider_test.go · +237 −0</a><a href="#f8">store.go · +97 −0</a><a href="#f9">store_test.go · +62 −0</a><a href="#f10">types.go · +78 −0</a></nav><main><small>MANAGED CANVAS / 02</small><h1>From a browser redirect to a verified login</h1>
 <p>The gateway previously had only an authentication interface. This package adds GET /auth/login and GET /auth/callback handlers. The existing catalogue contract stays unchanged.</p>
 <aside>★ The browser receives a short-lived binding cookie. Only <a href="#f10">SessionCreator</a> receives the verified login and tokens. The executable still needs #6 to mount the handlers.</aside>
-<svg viewBox="0 0 760 145" role="img" aria-label="OIDC code flow"><path d="M95 50H665" stroke="#285190" stroke-width="2"/><g transform="translate(95 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">LoginHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">state + nonce</text></g><g transform="translate(285 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Provider</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">PKCE S256</text></g><g transform="translate(475 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CallbackHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">verify ID token</text></g><g transform="translate(665 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CreateSession</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">server only</text></g></svg><p><a href="#f8">MemoryStore</a> is process-local. A restart loses pending logins. Tests use a <a href="#f7">simulated provider</a>.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/README.md#L56">gateway/README.md:56</a><p>Login stays disabled in the executable pending session creation.</p><a href="https://github.com/pcolson-inherent/OpenHands/blob/67c2645dee147e640b54ed238992d333ca3e1065/gateway/README.md">Previous version</a><details><summary>Diff · +10 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
-index dc2f815..b6ed32c 100644
+<svg viewBox="0 0 760 145" role="img" aria-label="OIDC code flow"><path d="M95 50H665" stroke="#285190" stroke-width="2"/><g transform="translate(95 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">LoginHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">state + nonce</text></g><g transform="translate(285 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">Provider</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">PKCE S256</text></g><g transform="translate(475 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CallbackHandler</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">verify ID token</text></g><g transform="translate(665 50)"><rect x="-82" y="-25" width="164" height="50" rx="8" fill="#e1eaf8"/><text y="5">CreateSession</text><path d="M0 25V45" stroke="#aa520a"/><text y="66">server only</text></g></svg><p><a href="#f8">MemoryStore</a> is process-local. A restart loses pending logins. Tests use a <a href="#f7">simulated provider</a>.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e6a30ec0eeeff4d4d26f0472eb242ce984b429dd/gateway/README.md#L56">gateway/README.md:56</a><p>Login stays disabled in the executable pending session creation.</p><a href="https://github.com/pcolson-inherent/OpenHands/blob/67c2645dee147e640b54ed238992d333ca3e1065/gateway/README.md">Previous version</a><details><summary>Diff · +17 −2</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index dc2f815..d561910 100644
 --- a/gateway/README.md
 +++ b/gateway/README.md
 @@ -5,7 +5,7 @@ It is separate from the local mode, which is untouched.
@@ -15,7 +15,7 @@ index dc2f815..b6ed32c 100644
  (`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
 
  ## Contract
-@@ -53,6 +53,14 @@ listener. Until the identity, tenant and kagent adapters exist they are wired
+@@ -53,6 +53,21 @@ listener. Until the identity, tenant and kagent adapters exist they are wired
  to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
  business route answers 503.
 
@@ -27,10 +27,17 @@ index dc2f815..b6ed32c 100644
 +public HTTPS callback URL. The default login transaction store supports one
 +replica only. Use a shared atomic transaction store before scaling out.
 +
++Configure Keycloak to issue ID tokens with the gateway client as the sole
++audience. The login handler allows 60 starts per socket peer per fixed
++one-minute window per replica, returning 429 before discovery or storage.
++Behind a reverse proxy all clients sharing its address share this budget.
++Apply per-client limits at the ingress and size the shared budget before
++rollout. Browser forwarding headers do not determine the peer.
++
  ## Tests
 
  ```sh
-@@ -61,7 +69,7 @@ go vet ./...
+@@ -61,7 +76,7 @@ go vet ./...
  go test -race -count=1 ./...
  ```
 
@@ -63,12 +70,12 @@ index 0000000..762924c
 +github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
 +github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
 +golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=
-+golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/internal/oidc/authenticator.go#L128">gateway/internal/oidc/authenticator.go:128</a><p>The callback consumes the transaction, checks the browser cookie and verifies the ID token before calling CreateSession.</p><details><summary>Diff · +414 −0</summary><pre>diff --git a/gateway/internal/oidc/authenticator.go b/gateway/internal/oidc/authenticator.go
++golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e6a30ec0eeeff4d4d26f0472eb242ce984b429dd/gateway/internal/oidc/authenticator.go#L164">gateway/internal/oidc/authenticator.go:164</a><p>Login starts are limited to 60 per socket peer per minute. Only the gateway audience is accepted. The callback consumes the transaction, checks the browser cookie and verifies the ID token before calling CreateSession.</p><details><summary>Diff · +450 −0</summary><pre>diff --git a/gateway/internal/oidc/authenticator.go b/gateway/internal/oidc/authenticator.go
 new file mode 100644
-index 0000000..45eb08c
+index 0000000..3271ec1
 --- /dev/null
 +++ b/gateway/internal/oidc/authenticator.go
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,450 @@
 +package oidc
 +
 +import (
@@ -81,6 +88,7 @@ index 0000000..45eb08c
 +	&quot;errors&quot;
 +	&quot;fmt&quot;
 +	&quot;net/http&quot;
++	&quot;net/netip&quot;
 +	&quot;net/url&quot;
 +	&quot;sync&quot;
 +	&quot;time&quot;
@@ -100,6 +108,7 @@ index 0000000..45eb08c
 +
 +	mu       sync.Mutex
 +	provider *provider
++	starts   loginWindow
 +}
 +
 +type provider struct {
@@ -157,12 +166,46 @@ index 0000000..45eb08c
 +	return a.provider, nil
 +}
 +
++// Limit starts before discovery or transaction allocation. Use the socket
++// peer, never forwarding headers provided by the browser. The fixed window
++// bounds both memory and the lifetime of stored peer addresses.
++type loginWindow struct {
++	mu     sync.Mutex
++	until  time.Time
++	counts map[netip.Addr]int
++}
++
++func (l *loginWindow) allow(remote string, now time.Time) bool {
++	peer, err := netip.ParseAddrPort(remote)
++	if err != nil {
++		return false
++	}
++	ip := peer.Addr().Unmap()
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if !now.Before(l.until) {
++		l.until = now.Add(time.Minute)
++		l.counts = make(map[netip.Addr]int)
++	}
++	n := l.counts[ip]
++	if n &gt;= 60 || (n == 0 &amp;&amp; len(l.counts) &gt;= 10000) {
++		return false
++	}
++	l.counts[ip] = n + 1
++	return true
++}
++
 +// ---- /login ----------------------------------------------------------------
 +
 +func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
 +	secureHeaders(w)
 +	if r.Method != http.MethodGet {
 +		methodNotAllowed(w)
++		return
++	}
++	if !a.starts.allow(r.RemoteAddr, a.cfg.Now()) {
++		w.Header().Set(&quot;Retry-After&quot;, &quot;60&quot;)
++		http.Error(w, &quot;too many login attempts&quot;, http.StatusTooManyRequests)
 +		return
 +	}
 +	p, err := a.discover()
@@ -350,9 +393,9 @@ index 0000000..45eb08c
 +	if err := idt.Claims(&amp;c); err != nil {
 +		return Identity{}, &quot;&quot;, fmt.Errorf(&quot;id token claims: %w&quot;, err)
 +	}
-+	// OIDC Core 3.1.3.7: with several audiences, azp must be present and be us.
-+	if len(idt.Audience) &gt; 1 &amp;&amp; c.AuthorizedParty != a.cfg.ClientID {
-+		return Identity{}, &quot;&quot;, errors.New(&quot;id token azp does not match the client&quot;)
++	// Verify already requires ClientID. No additional audience is trusted.
++	if len(idt.Audience) != 1 {
++		return Identity{}, &quot;&quot;, errors.New(&quot;id token must have exactly one audience&quot;)
 +	}
 +	if c.AuthorizedParty != &quot;&quot; &amp;&amp; c.AuthorizedParty != a.cfg.ClientID {
 +		return Identity{}, &quot;&quot;, errors.New(&quot;id token azp does not match the client&quot;)
@@ -482,12 +525,12 @@ index 0000000..45eb08c
 +func storeKey(state string) string {
 +	sum := sha256.Sum256([]byte(state))
 +	return hex.EncodeToString(sum[:])
-+}</pre></details></section><section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/internal/oidc/authenticator_test.go#L246">gateway/internal/oidc/authenticator_test.go:246</a><p>A local browser client follows redirects and records server-side token delivery.</p><details><summary>Diff · +697 −0</summary><pre>diff --git a/gateway/internal/oidc/authenticator_test.go b/gateway/internal/oidc/authenticator_test.go
++}</pre></details></section><section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e6a30ec0eeeff4d4d26f0472eb242ce984b429dd/gateway/internal/oidc/authenticator_test.go#L246">gateway/internal/oidc/authenticator_test.go:246</a><p>A local browser client follows redirects and records server-side token delivery.</p><details><summary>Diff · +728 −0</summary><pre>diff --git a/gateway/internal/oidc/authenticator_test.go b/gateway/internal/oidc/authenticator_test.go
 new file mode 100644
-index 0000000..47ba8aa
+index 0000000..223673d
 --- /dev/null
 +++ b/gateway/internal/oidc/authenticator_test.go
-@@ -0,0 +1,697 @@
+@@ -0,0 +1,728 @@
 +package oidc
 +
 +import (
@@ -1005,8 +1048,12 @@ index 0000000..47ba8aa
 +			c[&quot;aud&quot;] = []string{&quot;a&quot;, &quot;b&quot;}
 +			return nil, &quot;&quot;
 +		},
-+		&quot;multiple audiences with foreign azp&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
++		&quot;untrusted extra audience with correct azp&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
 +			c[&quot;aud&quot;] = []string{testClientID, &quot;other&quot;}
++			c[&quot;azp&quot;] = testClientID
++			return nil, &quot;&quot;
++		},
++		&quot;foreign azp&quot;: func(_ mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
 +			c[&quot;azp&quot;] = &quot;other&quot;
 +			return nil, &quot;&quot;
 +		},
@@ -1061,7 +1108,7 @@ index 0000000..47ba8aa
 +	e := newEnv(t)
 +	e.idp.setMint(func(req mintRequest, c map[string]any) (*rsa.PrivateKey, string) {
 +		c[&quot;at_hash&quot;] = atHash(req.AccessToken)
-+		c[&quot;aud&quot;] = []string{testClientID, &quot;account&quot;}
++		c[&quot;azp&quot;] = testClientID
 +		return nil, &quot;&quot;
 +	})
 +	b := newBrowser(t)
@@ -1184,6 +1231,33 @@ index 0000000..47ba8aa
 +	if _, err := New(loopback); err != nil {
 +		t.Fatalf(&quot;loopback http should be allowed for development: %v&quot;, err)
 +	}
++}
++
++func TestLoginLimitIsPerPeerAndExpires(t *testing.T) {
++	e := newEnv(t, func(c *Config) { c.Store = NewMemoryStore(c.Now, 63) })
++	login := func(peer string, want int) {
++		t.Helper()
++		r := httptest.NewRequest(http.MethodGet, e.loginURL(&quot;&quot;), nil)
++		r.RemoteAddr = peer
++		r.Header.Set(&quot;X-Forwarded-For&quot;, randomToken())
++		w := httptest.NewRecorder()
++		e.auth.LoginHandler().ServeHTTP(w, r)
++		if w.Code != want {
++			t.Fatalf(&quot;peer %s received %d, want %d&quot;, peer, w.Code, want)
++		}
++		if want == http.StatusTooManyRequests &amp;&amp; len(w.Result().Cookies()) != 0 {
++			t.Fatal(&quot;limited login set a transaction cookie&quot;)
++		}
++	}
++	for range 60 {
++		login(&quot;192.0.2.1:1234&quot;, http.StatusFound)
++	}
++	for range 4 {
++		login(&quot;192.0.2.1:5678&quot;, http.StatusTooManyRequests)
++	}
++	login(&quot;192.0.2.2:1234&quot;, http.StatusFound)
++	e.clock.Advance(time.Minute)
++	login(&quot;192.0.2.1:5678&quot;, http.StatusFound)
 +}</pre></details></section><section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/internal/oidc/config.go#L86">gateway/internal/oidc/config.go:86</a><p>The callback needs a dedicated path. Only loopback HTTP permits insecure cookies.</p><details><summary>Diff · +148 −0</summary><pre>diff --git a/gateway/internal/oidc/config.go b/gateway/internal/oidc/config.go
 new file mode 100644
 index 0000000..013c9b3
@@ -1337,9 +1411,9 @@ index 0000000..013c9b3
 +	}
 +	ip := net.ParseIP(host)
 +	return ip != nil &amp;&amp; ip.IsLoopback()
-+}</pre></details></section><section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/df6dcbe5ea49fbb86a34739f99f35c8eedf62332/gateway/internal/oidc/doc.go#L28">gateway/internal/oidc/doc.go:28</a><p>LoginHandler and CallbackHandler plug into a managed router.</p><details><summary>Diff · +42 −0</summary><pre>diff --git a/gateway/internal/oidc/doc.go b/gateway/internal/oidc/doc.go
++}</pre></details></section><section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e6a30ec0eeeff4d4d26f0472eb242ce984b429dd/gateway/internal/oidc/doc.go#L28">gateway/internal/oidc/doc.go:28</a><p>LoginHandler and CallbackHandler plug into a managed router.</p><details><summary>Diff · +42 −0</summary><pre>diff --git a/gateway/internal/oidc/doc.go b/gateway/internal/oidc/doc.go
 new file mode 100644
-index 0000000..e883048
+index 0000000..0871585
 --- /dev/null
 +++ b/gateway/internal/oidc/doc.go
 @@ -0,0 +1,42 @@
@@ -1362,8 +1436,8 @@ index 0000000..e883048
 +//   - a per login secret in an HttpOnly, Secure, SameSite=Lax cookie binds the
 +//     transaction to the browser that started it; a replayed callback URL from
 +//     another browser is refused before the code is exchanged.
-+//   - the ID token must carry the configured issuer, the client id as audience
-+//     (and azp when there are several), a valid asymmetric signature from the
++//   - the ID token must carry the configured issuer, the client ID as sole audience
++//     (and matching azp when present), a valid asymmetric signature from the
 +//     provider&#x27;s JWKS, an unexpired &quot;exp&quot;, the transaction&#x27;s nonce and, when
 +//     present, a matching at_hash.
 +//   - access, refresh and ID tokens only go to Config.Sessions. They are never
