@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Group management in Canvas</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Group management in Canvas</b><a href="#f0">gateway/gateway-client.test.ts · +220 −2</a><a href="#f1">members/gateway-members-client.test.ts · +500 −0</a><a href="#f2">members/gateway-members-permissions.test.ts · +178 −0</a><a href="#f3">gateway/gateway-app.test.tsx · +872 −3</a><a href="#f4">members/gateway-members.test.tsx · +833 −0</a><a href="#f5">docs/GATEWAY_MANAGED_MODE.md · +85 −2</a><a href="#f6">gateway/canvas-browser.mjs · +42 −3</a><a href="#f7">gateway/canvas_test.go · +6 −4</a><a href="#f8">/package.json · +1 −0</a><a href="#f9">gateway/gateway-client.ts · +153 −11</a><a href="#f10">gateway/gateway-config.ts · +22 −0</a><a href="#f11">gateway/gateway-types.ts · +29 −1</a><a href="#f12">members/gateway-members-client.ts · +389 −0</a><a href="#f13">members/gateway-members-permissions.ts · +117 −0</a><a href="#f14">members/gateway-members-types.ts · +66 −0</a><a href="#f15">gateway/gateway-create-group.tsx · +53 −0</a><a href="#f16">gateway/gateway-group-actions.tsx · +133 −0</a><a href="#f17">gateway/gateway-group-notice.tsx · +51 −0</a><a href="#f18">gateway/gateway-header.tsx · +8 −0</a><a href="#f19">gateway/gateway-spaces.tsx · +34 −3</a><a href="#f20">gateway/group-name-dialog.tsx · +99 −0</a><a href="#f21">members/gateway-member-add-form.tsx · +133 −0</a><a href="#f22">members/gateway-member-row.tsx · +152 −0</a><a href="#f23">members/gateway-members-labels.ts · +32 −0</a><a href="#f24">members/gateway-members.tsx · +389 −0</a><a href="#f25">members/use-gateway-members.ts · +60 −0</a><a href="#f26">gateway/space-workspace.tsx · +36 −1</a><a href="#f27">mutation/use-gateway-group-actions.ts · +133 −0</a><a href="#f28">mutation/use-gateway-members-access.ts · +85 −0</a><a href="#f29">query/query-keys.ts · +5 −0</a><a href="#f30">query/use-gateway-access.ts · +9 −3</a><a href="#f31">i18n/translation.json · +1296 −0</a><a href="#f32">utils/gateway-group-permissions.ts · +26 −0</a><a href="#f33">/vite.config.ts · +2 −0</a></nav><main><h1>From owner to administrator</h1><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/members/gateway-members.tsx#L380">members panel</a> is available to owners and administrators. Each action depends on the role and grant source. The gateway makes the final decision.</p><svg viewBox="0 0 760 164" role="img" aria-label="A transfer changes the owner to administrator and promotes a manual member to owner."><g fill="#285777"><rect x="15" y="12" width="270" height="58"/><rect x="15" y="95" width="270" height="58"/><rect x="475" y="12" width="270" height="58"/><rect x="475" y="95" width="270" height="58"/></g><g text-anchor="middle" fill="white" font-size="16"><text x="150" y="46">Owner</text><text x="150" y="130">Manual member</text><text x="610" y="46">Administrator</text><text x="610" y="130">New owner</text></g><path d="M285 41 H475 M285 124 H475" stroke="currentColor" stroke-width="2"/><text x="380" y="88" text-anchor="middle" fill="currentColor">Confirm transfer</text></svg><p><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/gateway/cmd/gateway/canvas-browser.mjs#L77">Chromium</a> exercises the managed build over TLS. After transfer, the previous owner can leave and can no longer archive the group. A separate group demonstrates archival. The test uses disposable identities.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/__tests__/api/gateway/gateway-client.test.ts#L1">__tests__/api/gateway/gateway-client.test.ts:1</a><details><summary>Source changes · +220 −2</summary><pre>diff --git a/__tests__/api/gateway/gateway-client.test.ts b/__tests__/api/gateway/gateway-client.test.ts
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Group management in Canvas</b><a href="#f0">gateway/gateway-client.test.ts · +220 −2</a><a href="#f1">members/gateway-members-client.test.ts · +500 −0</a><a href="#f2">members/gateway-members-permissions.test.ts · +178 −0</a><a href="#f3">gateway/gateway-app.test.tsx · +889 −3</a><a href="#f4">members/gateway-members.test.tsx · +881 −0</a><a href="#f5">docs/GATEWAY_MANAGED_MODE.md · +90 −2</a><a href="#f6">gateway/canvas-browser.mjs · +44 −3</a><a href="#f7">gateway/canvas_test.go · +6 −4</a><a href="#f8">/package.json · +2 −1</a><a href="#f9">gateway/gateway-client.ts · +154 −11</a><a href="#f10">gateway/gateway-config.ts · +22 −0</a><a href="#f11">gateway/gateway-types.ts · +29 −1</a><a href="#f12">members/gateway-members-client.ts · +389 −0</a><a href="#f13">members/gateway-members-permissions.ts · +117 −0</a><a href="#f14">members/gateway-members-types.ts · +66 −0</a><a href="#f15">gateway/gateway-create-group.tsx · +53 −0</a><a href="#f16">gateway/gateway-group-actions.tsx · +133 −0</a><a href="#f17">gateway/gateway-group-notice.tsx · +52 −0</a><a href="#f18">gateway/gateway-header.tsx · +8 −0</a><a href="#f19">gateway/gateway-spaces.tsx · +34 −3</a><a href="#f20">gateway/group-name-dialog.tsx · +99 −0</a><a href="#f21">members/gateway-member-add-form.tsx · +139 −0</a><a href="#f22">members/gateway-member-row.tsx · +152 −0</a><a href="#f23">members/gateway-members-labels.ts · +32 −0</a><a href="#f24">members/gateway-members.tsx · +392 −0</a><a href="#f25">members/use-gateway-members.ts · +60 −0</a><a href="#f26">gateway/space-workspace.tsx · +36 −1</a><a href="#f27">mutation/use-gateway-group-actions.ts · +135 −0</a><a href="#f28">mutation/use-gateway-members-access.ts · +85 −0</a><a href="#f29">query/query-keys.ts · +5 −0</a><a href="#f30">query/use-gateway-access.ts · +9 −3</a><a href="#f31">i18n/translation.json · +1296 −0</a><a href="#f32">utils/gateway-group-permissions.ts · +26 −0</a><a href="#f33">/vite.config.ts · +2 −0</a></nav><main><h1>From owner to administrator</h1><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/members/gateway-members.tsx#L380">members panel</a> is available to owners and administrators. Each action depends on the role and grant source. The gateway makes the final decision.</p><svg viewBox="0 0 760 164" role="img" aria-label="A transfer changes the owner to administrator and promotes a manual member to owner."><g fill="#285777"><rect x="15" y="12" width="270" height="58"/><rect x="15" y="95" width="270" height="58"/><rect x="475" y="12" width="270" height="58"/><rect x="475" y="95" width="270" height="58"/></g><g text-anchor="middle" fill="white" font-size="16"><text x="150" y="46">Owner</text><text x="150" y="130">Manual member</text><text x="610" y="46">Administrator</text><text x="610" y="130">New owner</text></g><path d="M285 41 H475 M285 124 H475" stroke="currentColor" stroke-width="2"/><text x="380" y="88" text-anchor="middle" fill="currentColor">Confirm transfer</text></svg><p><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/gateway/cmd/gateway/canvas-browser.mjs#L77">Chromium</a> exercises the managed build over TLS. After transfer, the previous owner can leave and can no longer archive the group. A separate group demonstrates archival. The test uses disposable identities.</p><p>New additions start as readers. Chromium verifies that the entire transfer button is visible before clicking at 1280 × 720. The synchronized access notice distinguishes leaving a direct membership from losing all access.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/__tests__/api/gateway/gateway-client.test.ts#L1">__tests__/api/gateway/gateway-client.test.ts:1</a><details><summary>Source changes · +220 −2</summary><pre>diff --git a/__tests__/api/gateway/gateway-client.test.ts b/__tests__/api/gateway/gateway-client.test.ts
 index 903814b..29b599d 100644
 --- a/__tests__/api/gateway/gateway-client.test.ts
 +++ b/__tests__/api/gateway/gateway-client.test.ts
@@ -256,7 +256,7 @@ index 903814b..29b599d 100644
    describe(&quot;logoutFromGateway&quot;, () =&gt; {
      it(&quot;posts the CSRF token and reports a plain logout&quot;, async () =&gt; {
        let csrf: string | null = null;</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/__tests__/api/gateway/members/gateway-members-client.test.ts#L1">__tests__/api/gateway/members/gateway-members-client.test.ts:1</a><details><summary>Source changes · +500 −0</summary><pre>diff --git a/__tests__/api/gateway/members/gateway-members-client.test.ts b/__tests__/api/gateway/members/gateway-members-client.test.ts
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/__tests__/api/gateway/members/gateway-members-client.test.ts#L1">__tests__/api/gateway/members/gateway-members-client.test.ts:1</a><details><summary>Source changes · +500 −0</summary><pre>diff --git a/__tests__/api/gateway/members/gateway-members-client.test.ts b/__tests__/api/gateway/members/gateway-members-client.test.ts
 new file mode 100644
 index 0000000..c025ec5
 --- /dev/null
@@ -762,7 +762,7 @@ index 0000000..c025ec5
 +    );
 +  });
 +});</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/__tests__/api/gateway/members/gateway-members-permissions.test.ts#L1">__tests__/api/gateway/members/gateway-members-permissions.test.ts:1</a><details><summary>Source changes · +178 −0</summary><pre>diff --git a/__tests__/api/gateway/members/gateway-members-permissions.test.ts b/__tests__/api/gateway/members/gateway-members-permissions.test.ts
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/__tests__/api/gateway/members/gateway-members-permissions.test.ts#L1">__tests__/api/gateway/members/gateway-members-permissions.test.ts:1</a><details><summary>Source changes · +178 −0</summary><pre>diff --git a/__tests__/api/gateway/members/gateway-members-permissions.test.ts b/__tests__/api/gateway/members/gateway-members-permissions.test.ts
 new file mode 100644
 index 0000000..65f40d1
 --- /dev/null
@@ -946,8 +946,8 @@ index 0000000..65f40d1
 +    expect(countOwners(members)).toBe(1);
 +  });
 +});</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/__tests__/components/features/gateway/gateway-app.test.tsx#L1">__tests__/components/features/gateway/gateway-app.test.tsx:1</a><details><summary>Source changes · +872 −3</summary><pre>diff --git a/__tests__/components/features/gateway/gateway-app.test.tsx b/__tests__/components/features/gateway/gateway-app.test.tsx
-index da65493..d7a2fba 100644
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/__tests__/components/features/gateway/gateway-app.test.tsx#L1">__tests__/components/features/gateway/gateway-app.test.tsx:1</a><details><summary>Source changes · +889 −3</summary><pre>diff --git a/__tests__/components/features/gateway/gateway-app.test.tsx b/__tests__/components/features/gateway/gateway-app.test.tsx
+index da65493..b6ab616 100644
 --- a/__tests__/components/features/gateway/gateway-app.test.tsx
 +++ b/__tests__/components/features/gateway/gateway-app.test.tsx
 @@ -45,6 +45,43 @@ const session = (overrides: Record&lt;string, unknown&gt; = {}) =&gt; ({
@@ -1012,7 +1012,7 @@ index da65493..d7a2fba 100644
    );
  }
 
-@@ -457,4 +495,835 @@ describe(&quot;managed mode gateway app&quot;, () =&gt; {
+@@ -457,4 +495,852 @@ describe(&quot;managed mode gateway app&quot;, () =&gt; {
        expect(screen.getByText(&quot;Ada Lovelace&quot;)).toBeInTheDocument();
      });
    });
@@ -1384,6 +1384,23 @@ index da65493..d7a2fba 100644
 +    });
 +
 +    describe(&quot;leave&quot;, () =&gt; {
++      it(&quot;explains why synchronized access cannot be removed here&quot;, async () =&gt; {
++        await openGroup(&quot;reader&quot;);
++        server.use(
++          http.post(`/v1/tenants/${GROUP.id}/leave`, () =&gt;
++            HttpResponse.json({ code: &quot;synced_membership&quot; }, { status: 409 }),
++          ),
++        );
++        const user = userEvent.setup();
++        await user.click(
++          screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$LEAVE_GROUP&quot; }),
++        );
++        await user.click(await screen.findByTestId(&quot;confirm-button&quot;));
++        expect(await screen.findByRole(&quot;alert&quot;)).toHaveTextContent(
++          &quot;GATEWAY$MEMBERS_ERROR_SYNCED&quot;,
++        );
++      });
++
 +      it.each([&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;])(
 +        &quot;lets a %s leave after confirmation and keeps the other spaces&quot;,
 +        async (role) =&gt; {
@@ -1848,12 +1865,12 @@ index da65493..d7a2fba 100644
 +    });
 +  });
  });</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/__tests__/components/features/gateway/members/gateway-members.test.tsx#L1">__tests__/components/features/gateway/members/gateway-members.test.tsx:1</a><details><summary>Source changes · +833 −0</summary><pre>diff --git a/__tests__/components/features/gateway/members/gateway-members.test.tsx b/__tests__/components/features/gateway/members/gateway-members.test.tsx
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/__tests__/components/features/gateway/members/gateway-members.test.tsx#L1">__tests__/components/features/gateway/members/gateway-members.test.tsx:1</a><details><summary>Source changes · +881 −0</summary><pre>diff --git a/__tests__/components/features/gateway/members/gateway-members.test.tsx b/__tests__/components/features/gateway/members/gateway-members.test.tsx
 new file mode 100644
-index 0000000..e0becdd
+index 0000000..d68c023
 --- /dev/null
 +++ b/__tests__/components/features/gateway/members/gateway-members.test.tsx
-@@ -0,0 +1,833 @@
+@@ -0,0 +1,881 @@
 +import React from &quot;react&quot;;
 +import { QueryClient, QueryClientProvider } from &quot;@tanstack/react-query&quot;;
 +import { render, screen, waitFor, within } from &quot;@testing-library/react&quot;;
@@ -2208,6 +2225,55 @@ index 0000000..e0becdd
 +});
 +
 +describe(&quot;GatewayMembers actions&quot;, () =&gt; {
++  it(&quot;drops an admin selection after losing ownership&quot;, async () =&gt; {
++    const gateway = installGateway({ tenants: { [TENANT]: ownerTenant() } });
++    const user = userEvent.setup();
++    renderMembers();
++    const label = key(&quot;GATEWAY$MEMBERS_ADD_ROLE_LABEL&quot;);
++    await user.selectOptions(await screen.findByLabelText(label), &quot;admin&quot;);
++    gateway.tenants[TENANT] = [
++      { id: ids.alice, manual: &quot;admin&quot; },
++      { id: ids.bob, manual: &quot;owner&quot; },
++    ];
++    await user.click(screen.getByTestId(&quot;gateway-members-refresh&quot;));
++    await waitFor(() =&gt;
++      expect(screen.getByLabelText(label)).toHaveValue(&quot;reader&quot;),
++    );
++    await user.type(
++      screen.getByLabelText(key(&quot;GATEWAY$MEMBERS_ADD_USER_LABEL&quot;)),
++      ids.newcomer,
++    );
++    await user.click(
++      screen.getByRole(&quot;button&quot;, { name: key(&quot;GATEWAY$MEMBERS_ADD_SUBMIT&quot;) }),
++    );
++    await waitFor(() =&gt;
++      expect(mutations(gateway.calls)[0]?.body).toEqual({
++        user_id: ids.newcomer,
++        role: &quot;reader&quot;,
++      }),
++    );
++  });
++
++  it(&quot;keeps the account ID for correction when the gateway refuses an addition&quot;, async () =&gt; {
++    installGateway({ tenants: { [TENANT]: ownerTenant() } });
++    server.use(
++      http.post(`${ORIGIN}/v1/tenants/${TENANT}/members`, () =&gt;
++        HttpResponse.json({ code: &quot;not_found&quot; }, { status: 404 }),
++      ),
++    );
++    const user = userEvent.setup();
++    renderMembers();
++    const label = key(&quot;GATEWAY$MEMBERS_ADD_USER_LABEL&quot;);
++    await user.type(await screen.findByLabelText(label), ids.newcomer);
++    await user.click(
++      screen.getByRole(&quot;button&quot;, { name: key(&quot;GATEWAY$MEMBERS_ADD_SUBMIT&quot;) }),
++    );
++    expect(await screen.findByRole(&quot;alert&quot;)).toHaveTextContent(
++      key(&quot;GATEWAY$MEMBERS_ERROR_NOT_FOUND&quot;),
++    );
++    expect(screen.getByLabelText(label)).toHaveValue(ids.newcomer);
++  });
++
 +  it(&quot;adds a member by account UUID and shows the refreshed list&quot;, async () =&gt; {
 +    const gateway = installGateway({ tenants: { [TENANT]: ownerTenant() } });
 +    const user = userEvent.setup();
@@ -2218,10 +2284,9 @@ index 0000000..e0becdd
 +      screen.getByLabelText(key(&quot;GATEWAY$MEMBERS_ADD_USER_LABEL&quot;)),
 +      `  ${ids.newcomer.toUpperCase()}  `,
 +    );
-+    await user.selectOptions(
++    expect(
 +      screen.getByLabelText(key(&quot;GATEWAY$MEMBERS_ADD_ROLE_LABEL&quot;)),
-+      &quot;reader&quot;,
-+    );
++    ).toHaveValue(&quot;reader&quot;);
 +    await user.click(
 +      screen.getByRole(&quot;button&quot;, { name: key(&quot;GATEWAY$MEMBERS_ADD_SUBMIT&quot;) }),
 +    );
@@ -2687,11 +2752,11 @@ index 0000000..e0becdd
 +    expect(gateway.calls).toEqual([]);
 +  });
 +});</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/docs/GATEWAY_MANAGED_MODE.md#L1">docs/GATEWAY_MANAGED_MODE.md:1</a><details><summary>Source changes · +85 −2</summary><pre>diff --git a/docs/GATEWAY_MANAGED_MODE.md b/docs/GATEWAY_MANAGED_MODE.md
-index d139ea1..4597467 100644
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/docs/GATEWAY_MANAGED_MODE.md#L1">docs/GATEWAY_MANAGED_MODE.md:1</a><details><summary>Source changes · +90 −2</summary><pre>diff --git a/docs/GATEWAY_MANAGED_MODE.md b/docs/GATEWAY_MANAGED_MODE.md
+index d139ea1..8cb0066 100644
 --- a/docs/GATEWAY_MANAGED_MODE.md
 +++ b/docs/GATEWAY_MANAGED_MODE.md
-@@ -49,11 +49,91 @@ not prefixed by `VITE_BASE_PATH`). The serving reverse proxy must route
+@@ -49,11 +49,96 @@ not prefixed by `VITE_BASE_PATH`). The serving reverse proxy must route
  | `GET /auth/session` | Identity, `expires_at` and `csrf_token`; 401 means signed out |
  | `GET /auth/login?return_to=&lt;local path&gt;` | Browser navigation to sign in |
  | `POST /auth/logout` with `X-CSRF-Token` | Ends the session; 204, or 200 `{ &quot;redirect&quot;: url }` to follow |
@@ -2733,9 +2798,10 @@ index d139ea1..4597467 100644
 +
 +After every success, and after a 401, 403, 404 or 409, Canvas revalidates the
 +whole access query (session and spaces) and shows what the gateway lists now.
-+A 403 or 404 is shown as &quot;refused, access refreshed&quot; and a 409 as &quot;the group
-+changed&quot;, with no distinction between a missing group and one the account may
-+not open. A name refusal (400 `invalid_name`) or an outage keeps the form open
++A 403 or 404 shows the same refusal for a missing or inaccessible group.
++A 409 with `synced_membership` explains that synchronization controls access.
++Other conflicts show that the group changed. A successful leave confirms
++removal of direct membership only. A name refusal (400 `invalid_name`) or an outage keeps the form open
 +and changes nothing. A 401 shows the sign in screen. Nothing is applied
 +locally, nothing is retried and there is no fallback.
 +
@@ -2743,6 +2809,10 @@ index d139ea1..4597467 100644
 +returns to the first listed space.
 +
 +## Members
++
++The add form starts with the reader role. Granting a stronger role requires
++an explicit selection. A change to the set of assignable roles resets the
++form. A failed submission keeps the account ID available for correction.
 +
 +The space of a group the account owns or administers lists its members. The
 +gateway only serves the list to those two roles, so Canvas mounts it for them
@@ -2784,7 +2854,7 @@ index d139ea1..4597467 100644
  ## Not included yet
 
  No kagent session exists at this stage: a space shows that execution is not
-@@ -75,5 +155,8 @@ The test serves the production build and gateway over loopback TLS, with a
+@@ -75,5 +160,8 @@ The test serves the production build and gateway over loopback TLS, with a
  disposable PostgreSQL database and a simulated OIDC issuer. Chromium signs
  in and opens two spaces in separate tabs. Both selections survive a reload.
  The test then leaves the group through the authenticated API, reloads the
@@ -2794,8 +2864,8 @@ index d139ea1..4597467 100644
 +ownership and leaves. Finally the user archives a second group and signs out.
 +No model runs.
  To record both tabs, set GATEWAY_VIDEO_DIR to an absolute, empty directory.</pre></details></section>
-<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/gateway/cmd/gateway/canvas-browser.mjs#L1">gateway/cmd/gateway/canvas-browser.mjs:1</a><details><summary>Source changes · +42 −3</summary><pre>diff --git a/gateway/cmd/gateway/canvas-browser.mjs b/gateway/cmd/gateway/canvas-browser.mjs
-index 4f500de..819c1b1 100644
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/gateway/cmd/gateway/canvas-browser.mjs#L1">gateway/cmd/gateway/canvas-browser.mjs:1</a><details><summary>Source changes · +44 −3</summary><pre>diff --git a/gateway/cmd/gateway/canvas-browser.mjs b/gateway/cmd/gateway/canvas-browser.mjs
+index 4f500de..e0949de 100644
 --- a/gateway/cmd/gateway/canvas-browser.mjs
 +++ b/gateway/cmd/gateway/canvas-browser.mjs
 @@ -2,7 +2,7 @@ import assert from &quot;node:assert/strict&quot;;
@@ -2816,7 +2886,7 @@ index 4f500de..819c1b1 100644
    if (
      (url.origin === origin &amp;&amp; appPath.test(url.pathname)) ||
      (url.origin === issuerOrigin &amp;&amp; url.pathname === &quot;/auth&quot;)
-@@ -67,7 +67,46 @@ try {
+@@ -67,7 +67,48 @@ try {
    await expect(other.locator(&quot;body&quot;)).not.toContainText(&quot;Platform&quot;);
    assert.equal(other.url(), personal);
    await hold();
@@ -2848,7 +2918,9 @@ index 4f500de..819c1b1 100644
 +  await page.getByTestId(&quot;confirm-button&quot;).click();
 +  await expect(role).toHaveValue(&quot;admin&quot;);
 +  await hold();
-+  await confirm(row.getByRole(&quot;button&quot;, { name: /Transfer ownership/ }));
++  const transfer = row.getByRole(&quot;button&quot;, { name: /Transfer ownership/ });
++  await expect(transfer).toBeInViewport({ ratio: 1 });
++  await confirm(transfer);
 +  await expect(action(&quot;Leave group&quot;)).toBeVisible();
 +  await expect(action(&quot;Archive group&quot;)).toHaveCount(0);
 +  await hold();
@@ -2864,7 +2936,7 @@ index 4f500de..819c1b1 100644
    await expect(page.getByTestId(&quot;gateway-signed-out&quot;)).toBeVisible();
    await hold();
    assert.deepEqual([...unexpected], []);</pre></details></section>
-<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/gateway/cmd/gateway/canvas_test.go#L14">gateway/cmd/gateway/canvas_test.go:14</a><details><summary>Source changes · +6 −4</summary><pre>diff --git a/gateway/cmd/gateway/canvas_test.go b/gateway/cmd/gateway/canvas_test.go
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/gateway/cmd/gateway/canvas_test.go#L14">gateway/cmd/gateway/canvas_test.go:14</a><details><summary>Source changes · +6 −4</summary><pre>diff --git a/gateway/cmd/gateway/canvas_test.go b/gateway/cmd/gateway/canvas_test.go
 index 3cbb09e..1a2e799 100644
 --- a/gateway/cmd/gateway/canvas_test.go
 +++ b/gateway/cmd/gateway/canvas_test.go
@@ -2897,20 +2969,22 @@ index 3cbb09e..1a2e799 100644
  &#9;cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
  &#9;if err := cmd.Run(); err != nil {
  &#9;&#9;t.Fatal(err)</pre></details></section>
-<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/package.json#L1">package.json:1</a><details><summary>Source changes · +1 −0</summary><pre>diff --git a/package.json b/package.json
-index e2432b7..51d567d 100644
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/package.json#L1">package.json:1</a><details><summary>Source changes · +2 −1</summary><pre>diff --git a/package.json b/package.json
+index e2432b7..4a0e4cf 100644
 --- a/package.json
 +++ b/package.json
-@@ -90,6 +90,7 @@
+@@ -89,7 +89,8 @@
+     &quot;build&quot;: &quot;npm run build:app&quot;,
      &quot;build:mock&quot;: &quot;npm run make-i18n &amp;&amp; cross-env VITE_MOCK_API=true react-router build&quot;,
      &quot;start&quot;: &quot;npx sirv-cli build/ --single&quot;,
-     &quot;test&quot;: &quot;npm run make-i18n &amp;&amp; vitest run&quot;,
-+    &quot;test:kagent&quot;: &quot;node --test &#x27;integration/kagent/test/*.test.mjs&#x27;&quot;,
+-    &quot;test&quot;: &quot;npm run make-i18n &amp;&amp; vitest run&quot;,
++    &quot;test&quot;: &quot;npm run test:kagent &amp;&amp; npm run make-i18n &amp;&amp; vitest run&quot;,
++    &quot;test:kagent&quot;: &quot;node --test \&quot;integration/kagent/test/*.test.mjs\&quot;&quot;,
      &quot;test:e2e&quot;: &quot;playwright test --pass-with-no-tests&quot;,
      &quot;test:e2e:live&quot;: &quot;node --env-file-if-exists=.env tests/e2e/live/scripts/run-live-e2e.mjs&quot;,
      &quot;test:e2e:mock-llm&quot;: &quot;playwright test --config=playwright.mock-llm.config.ts&quot;,</pre></details></section>
-<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/api/gateway/gateway-client.ts#L1">src/api/gateway/gateway-client.ts:1</a><details><summary>Source changes · +153 −11</summary><pre>diff --git a/src/api/gateway/gateway-client.ts b/src/api/gateway/gateway-client.ts
-index cfc61d7..9a45182 100644
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/api/gateway/gateway-client.ts#L70">src/api/gateway/gateway-client.ts:70</a><details><summary>Source changes · +154 −11</summary><pre>diff --git a/src/api/gateway/gateway-client.ts b/src/api/gateway/gateway-client.ts
+index cfc61d7..b33dafd 100644
 --- a/src/api/gateway/gateway-client.ts
 +++ b/src/api/gateway/gateway-client.ts
 @@ -1,21 +1,33 @@
@@ -3012,7 +3086,7 @@ index cfc61d7..9a45182 100644
    const response = await request(GATEWAY_TENANTS_PATH, {
      headers: { Accept: &quot;application/json&quot; },
    });
-@@ -194,6 +222,120 @@ export async function logoutFromGateway(
+@@ -194,6 +222,121 @@ export async function logoutFromGateway(
    };
  }
 
@@ -3023,7 +3097,8 @@ index cfc61d7..9a45182 100644
 +    return &quot;invalid_name&quot;;
 +  }
 +  if (status === HTTP_FORBIDDEN || status === HTTP_NOT_FOUND) return &quot;denied&quot;;
-+  if (status === HTTP_CONFLICT) return &quot;conflict&quot;;
++  if (status === HTTP_CONFLICT)
++    return code === &quot;synced_membership&quot; ? code : &quot;conflict&quot;;
 +  return &quot;unavailable&quot;;
 +}
 +
@@ -3132,7 +3207,7 @@ index cfc61d7..9a45182 100644
 +
  const ASCII_CONTROL_LIMIT = 0x20;
  const ASCII_DELETE = 0x7f;</pre></details></section>
-<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/api/gateway/gateway-config.ts#L1">src/api/gateway/gateway-config.ts:1</a><details><summary>Source changes · +22 −0</summary><pre>diff --git a/src/api/gateway/gateway-config.ts b/src/api/gateway/gateway-config.ts
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/api/gateway/gateway-config.ts#L9">src/api/gateway/gateway-config.ts:9</a><details><summary>Source changes · +22 −0</summary><pre>diff --git a/src/api/gateway/gateway-config.ts b/src/api/gateway/gateway-config.ts
 index 7c10d65..e34564c 100644
 --- a/src/api/gateway/gateway-config.ts
 +++ b/src/api/gateway/gateway-config.ts
@@ -3165,8 +3240,8 @@ index 7c10d65..e34564c 100644
 +  unsupportedMediaType: 415,
 +  noContent: 204,
 +} as const;</pre></details></section>
-<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/api/gateway/gateway-types.ts#L1">src/api/gateway/gateway-types.ts:1</a><details><summary>Source changes · +29 −1</summary><pre>diff --git a/src/api/gateway/gateway-types.ts b/src/api/gateway/gateway-types.ts
-index b04d937..d4f6561 100644
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/api/gateway/gateway-types.ts#L1">src/api/gateway/gateway-types.ts:1</a><details><summary>Source changes · +29 −1</summary><pre>diff --git a/src/api/gateway/gateway-types.ts b/src/api/gateway/gateway-types.ts
+index b04d937..9c26565 100644
 --- a/src/api/gateway/gateway-types.ts
 +++ b/src/api/gateway/gateway-types.ts
 @@ -1,5 +1,6 @@
@@ -3206,12 +3281,12 @@ index b04d937..d4f6561 100644
 + * Everything else, including a malformed refusal, is `unavailable`.
 + */
 +export type GatewayMutationReason =
-+  &quot;invalid_name&quot; | &quot;denied&quot; | &quot;conflict&quot; | &quot;unavailable&quot;;
++  &quot;invalid_name&quot; | &quot;denied&quot; | &quot;conflict&quot; | &quot;synced_membership&quot; | &quot;unavailable&quot;;
 +
  /** The signed in account (`GET /auth/session`). The gateway never sends a provider token. */
  export interface GatewaySession {
    issuer: string;</pre></details></section>
-<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/api/gateway/members/gateway-members-client.ts#L1">src/api/gateway/members/gateway-members-client.ts:1</a><details><summary>Source changes · +389 −0</summary><pre>diff --git a/src/api/gateway/members/gateway-members-client.ts b/src/api/gateway/members/gateway-members-client.ts
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/api/gateway/members/gateway-members-client.ts#L60">src/api/gateway/members/gateway-members-client.ts:60</a><details><summary>Source changes · +389 −0</summary><pre>diff --git a/src/api/gateway/members/gateway-members-client.ts b/src/api/gateway/members/gateway-members-client.ts
 new file mode 100644
 index 0000000..28ebba4
 --- /dev/null
@@ -3606,7 +3681,7 @@ index 0000000..28ebba4
 +  });
 +  if (!response.ok) throw await failureOf(response);
 +}</pre></details></section>
-<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/api/gateway/members/gateway-members-permissions.ts#L1">src/api/gateway/members/gateway-members-permissions.ts:1</a><details><summary>Source changes · +117 −0</summary><pre>diff --git a/src/api/gateway/members/gateway-members-permissions.ts b/src/api/gateway/members/gateway-members-permissions.ts
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/api/gateway/members/gateway-members-permissions.ts#L59">src/api/gateway/members/gateway-members-permissions.ts:59</a><details><summary>Source changes · +117 −0</summary><pre>diff --git a/src/api/gateway/members/gateway-members-permissions.ts b/src/api/gateway/members/gateway-members-permissions.ts
 new file mode 100644
 index 0000000..96b457b
 --- /dev/null
@@ -3729,7 +3804,7 @@ index 0000000..96b457b
 +    keepsSyncedAccess: hasSyncedGrant,
 +  };
 +}</pre></details></section>
-<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/api/gateway/members/gateway-members-types.ts#L1">src/api/gateway/members/gateway-members-types.ts:1</a><details><summary>Source changes · +66 −0</summary><pre>diff --git a/src/api/gateway/members/gateway-members-types.ts b/src/api/gateway/members/gateway-members-types.ts
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/api/gateway/members/gateway-members-types.ts#L1">src/api/gateway/members/gateway-members-types.ts:1</a><details><summary>Source changes · +66 −0</summary><pre>diff --git a/src/api/gateway/members/gateway-members-types.ts b/src/api/gateway/members/gateway-members-types.ts
 new file mode 100644
 index 0000000..1dfac37
 --- /dev/null
@@ -3801,7 +3876,7 @@ index 0000000..1dfac37
 + */
 +export type GatewayMembersAccessChange =
 +  &quot;transferred&quot; | &quot;denied&quot; | &quot;conflict&quot; | &quot;stale&quot;;</pre></details></section>
-<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/gateway-create-group.tsx#L1">src/components/features/gateway/gateway-create-group.tsx:1</a><details><summary>Source changes · +53 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-create-group.tsx b/src/components/features/gateway/gateway-create-group.tsx
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/gateway-create-group.tsx#L15">src/components/features/gateway/gateway-create-group.tsx:15</a><details><summary>Source changes · +53 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-create-group.tsx b/src/components/features/gateway/gateway-create-group.tsx
 new file mode 100644
 index 0000000..6624e76
 --- /dev/null
@@ -3860,7 +3935,7 @@ index 0000000..6624e76
 +    &lt;/&gt;
 +  );
 +}</pre></details></section>
-<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/gateway-group-actions.tsx#L1">src/components/features/gateway/gateway-group-actions.tsx:1</a><details><summary>Source changes · +133 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-group-actions.tsx b/src/components/features/gateway/gateway-group-actions.tsx
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/gateway-group-actions.tsx#L24">src/components/features/gateway/gateway-group-actions.tsx:24</a><details><summary>Source changes · +133 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-group-actions.tsx b/src/components/features/gateway/gateway-group-actions.tsx
 new file mode 100644
 index 0000000..5bd4ba8
 --- /dev/null
@@ -3999,12 +4074,12 @@ index 0000000..5bd4ba8
 +    &lt;/div&gt;
 +  );
 +}</pre></details></section>
-<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/gateway-group-notice.tsx#L1">src/components/features/gateway/gateway-group-notice.tsx:1</a><details><summary>Source changes · +51 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-group-notice.tsx b/src/components/features/gateway/gateway-group-notice.tsx
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/gateway-group-notice.tsx#L25">src/components/features/gateway/gateway-group-notice.tsx:25</a><details><summary>Source changes · +52 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-group-notice.tsx b/src/components/features/gateway/gateway-group-notice.tsx
 new file mode 100644
-index 0000000..d9cfa3c
+index 0000000..dcd16f7
 --- /dev/null
 +++ b/src/components/features/gateway/gateway-group-notice.tsx
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +import { useTranslation } from &quot;react-i18next&quot;;
 +import { I18nKey } from &quot;#/i18n/declaration&quot;;
 +import { BrandButton } from &quot;#/components/features/settings/brand-button&quot;;
@@ -4023,6 +4098,7 @@ index 0000000..d9cfa3c
 +};
 +
 +const REFUSED_KEYS = {
++  synced_membership: I18nKey.GATEWAY$MEMBERS_ERROR_SYNCED,
 +  denied: I18nKey.GATEWAY$NOTICE_REFUSED_DENIED,
 +  conflict: I18nKey.GATEWAY$NOTICE_REFUSED_CONFLICT,
 +} as const;
@@ -4056,7 +4132,7 @@ index 0000000..d9cfa3c
 +    &lt;/div&gt;
 +  );
 +}</pre></details></section>
-<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/gateway-header.tsx#L1">src/components/features/gateway/gateway-header.tsx:1</a><details><summary>Source changes · +8 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-header.tsx b/src/components/features/gateway/gateway-header.tsx
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/gateway-header.tsx#L37">src/components/features/gateway/gateway-header.tsx:37</a><details><summary>Source changes · +8 −0</summary><pre>diff --git a/src/components/features/gateway/gateway-header.tsx b/src/components/features/gateway/gateway-header.tsx
 index 201ea05..1ea11f3 100644
 --- a/src/components/features/gateway/gateway-header.tsx
 +++ b/src/components/features/gateway/gateway-header.tsx
@@ -4096,7 +4172,7 @@ index 201ea05..1ea11f3 100644
          &lt;BrandButton
            type=&quot;button&quot;
            variant=&quot;secondary&quot;</pre></details></section>
-<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/gateway-spaces.tsx#L1">src/components/features/gateway/gateway-spaces.tsx:1</a><details><summary>Source changes · +34 −3</summary><pre>diff --git a/src/components/features/gateway/gateway-spaces.tsx b/src/components/features/gateway/gateway-spaces.tsx
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/gateway-spaces.tsx#L32">src/components/features/gateway/gateway-spaces.tsx:32</a><details><summary>Source changes · +34 −3</summary><pre>diff --git a/src/components/features/gateway/gateway-spaces.tsx b/src/components/features/gateway/gateway-spaces.tsx
 index 0a92a9f..9f39444 100644
 --- a/src/components/features/gateway/gateway-spaces.tsx
 +++ b/src/components/features/gateway/gateway-spaces.tsx
@@ -4176,7 +4252,7 @@ index 0a92a9f..9f39444 100644
      &lt;/div&gt;
    );
  }</pre></details></section>
-<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/group-name-dialog.tsx#L1">src/components/features/gateway/group-name-dialog.tsx:1</a><details><summary>Source changes · +99 −0</summary><pre>diff --git a/src/components/features/gateway/group-name-dialog.tsx b/src/components/features/gateway/group-name-dialog.tsx
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/group-name-dialog.tsx#L20">src/components/features/gateway/group-name-dialog.tsx:20</a><details><summary>Source changes · +99 −0</summary><pre>diff --git a/src/components/features/gateway/group-name-dialog.tsx b/src/components/features/gateway/group-name-dialog.tsx
 new file mode 100644
 index 0000000..ff8259e
 --- /dev/null
@@ -4281,12 +4357,12 @@ index 0000000..ff8259e
 +    &lt;/ModalBackdrop&gt;
 +  );
 +}</pre></details></section>
-<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/members/gateway-member-add-form.tsx#L1">src/components/features/gateway/members/gateway-member-add-form.tsx:1</a><details><summary>Source changes · +133 −0</summary><pre>diff --git a/src/components/features/gateway/members/gateway-member-add-form.tsx b/src/components/features/gateway/members/gateway-member-add-form.tsx
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/members/gateway-member-add-form.tsx#L30">src/components/features/gateway/members/gateway-member-add-form.tsx:30</a><details><summary>Source changes · +139 −0</summary><pre>diff --git a/src/components/features/gateway/members/gateway-member-add-form.tsx b/src/components/features/gateway/members/gateway-member-add-form.tsx
 new file mode 100644
-index 0000000..c788fd8
+index 0000000..3e98fe4
 --- /dev/null
 +++ b/src/components/features/gateway/members/gateway-member-add-form.tsx
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,139 @@
 +import React from &quot;react&quot;;
 +import { useTranslation } from &quot;react-i18next&quot;;
 +import { isCanonicalGatewayUuid } from &quot;#/api/gateway/members/gateway-members-client&quot;;
@@ -4304,7 +4380,11 @@ index 0000000..c788fd8
 +  /** Roles the signed in account may grant. */
 +  roles: readonly GatewayAssignableRole[];
 +  disabled: boolean;
-+  onAdd: (userId: string, role: GatewayAssignableRole) =&gt; void;
++  onAdd: (
++    userId: string,
++    role: GatewayAssignableRole,
++    reset: () =&gt; void,
++  ) =&gt; void;
 +}
 +
 +/**
@@ -4323,7 +4403,7 @@ index 0000000..c788fd8
 +  const roleId = React.useId();
 +  const helpId = React.useId();
 +  const [userId, setUserId] = React.useState(&quot;&quot;);
-+  const [role, setRole] = React.useState&lt;GatewayAssignableRole&gt;(roles[0]);
++  const [role, setRole] = React.useState&lt;GatewayAssignableRole&gt;(&quot;reader&quot;);
 +  const [error, setError] = React.useState&lt;I18nKey | null&gt;(null);
 +
 +  const submit = (event: React.FormEvent&lt;HTMLFormElement&gt;) =&gt; {
@@ -4342,8 +4422,10 @@ index 0000000..c788fd8
 +    }
 +    setError(problem);
 +    if (problem !== null) return;
-+    onAdd(candidate, role);
-+    setUserId(&quot;&quot;);
++    onAdd(candidate, role, () =&gt; {
++      setUserId(&quot;&quot;);
++      setRole(&quot;reader&quot;);
++    });
 +  };
 +
 +  return (
@@ -4420,7 +4502,7 @@ index 0000000..c788fd8
 +    &lt;/form&gt;
 +  );
 +}</pre></details></section>
-<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/members/gateway-member-row.tsx#L1">src/components/features/gateway/members/gateway-member-row.tsx:1</a><details><summary>Source changes · +152 −0</summary><pre>diff --git a/src/components/features/gateway/members/gateway-member-row.tsx b/src/components/features/gateway/members/gateway-member-row.tsx
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/members/gateway-member-row.tsx#L33">src/components/features/gateway/members/gateway-member-row.tsx:33</a><details><summary>Source changes · +152 −0</summary><pre>diff --git a/src/components/features/gateway/members/gateway-member-row.tsx b/src/components/features/gateway/members/gateway-member-row.tsx
 new file mode 100644
 index 0000000..99e3aec
 --- /dev/null
@@ -4578,7 +4660,7 @@ index 0000000..99e3aec
 +    &lt;/tr&gt;
 +  );
 +}</pre></details></section>
-<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/members/gateway-members-labels.ts#L1">src/components/features/gateway/members/gateway-members-labels.ts:1</a><details><summary>Source changes · +32 −0</summary><pre>diff --git a/src/components/features/gateway/members/gateway-members-labels.ts b/src/components/features/gateway/members/gateway-members-labels.ts
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/members/gateway-members-labels.ts#L7">src/components/features/gateway/members/gateway-members-labels.ts:7</a><details><summary>Source changes · +32 −0</summary><pre>diff --git a/src/components/features/gateway/members/gateway-members-labels.ts b/src/components/features/gateway/members/gateway-members-labels.ts
 new file mode 100644
 index 0000000..15c36ec
 --- /dev/null
@@ -4616,12 +4698,12 @@ index 0000000..15c36ec
 +): I18nKey {
 +  return FAILURE_KEYS[failure];
 +}</pre></details></section>
-<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/members/gateway-members.tsx#L1">src/components/features/gateway/members/gateway-members.tsx:1</a><details><summary>Source changes · +389 −0</summary><pre>diff --git a/src/components/features/gateway/members/gateway-members.tsx b/src/components/features/gateway/members/gateway-members.tsx
+<section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/members/gateway-members.tsx#L383">src/components/features/gateway/members/gateway-members.tsx:383</a><details><summary>Source changes · +392 −0</summary><pre>diff --git a/src/components/features/gateway/members/gateway-members.tsx b/src/components/features/gateway/members/gateway-members.tsx
 new file mode 100644
-index 0000000..7cc3a86
+index 0000000..6bc7a33
 --- /dev/null
 +++ b/src/components/features/gateway/members/gateway-members.tsx
-@@ -0,0 +1,389 @@
+@@ -0,0 +1,392 @@
 +import React from &quot;react&quot;;
 +import { useTranslation } from &quot;react-i18next&quot;;
 +import {
@@ -4769,13 +4851,14 @@ index 0000000..7cc3a86
 +    actor: GatewayMembersActor,
 +    next: GatewayMembersCommand,
 +    success: I18nKey,
-+    onSettled?: () =&gt; void,
++    callbacks: { onSettled?: () =&gt; void; onSuccess?: () =&gt; void },
 +  ) =&gt; {
 +    setNotice(null);
 +    command.mutate(
 +      { actor, command: next },
 +      {
 +        onSuccess: () =&gt; {
++          callbacks.onSuccess?.();
 +          setNotice({ tone: &quot;success&quot;, message: success });
 +          // Giving the ownership away changes the account&#x27;s own role.
 +          if (next.type === &quot;transfer&quot;) onAccessChanged?.(&quot;transferred&quot;);
@@ -4790,7 +4873,7 @@ index 0000000..7cc3a86
 +          const change = CHANGE_ACCESS_BY_FAILURE[failure];
 +          if (change) onAccessChanged?.(change);
 +        },
-+        onSettled,
++        onSettled: callbacks.onSettled,
 +      },
 +    );
 +  };
@@ -4873,14 +4956,16 @@ index 0000000..7cc3a86
 +      &lt;&gt;
 +        {roles.length &gt; 0 &amp;&amp; (
 +          &lt;GatewayMemberAddForm
++            key={roles.join(&quot;,&quot;)}
 +            members={data.members}
 +            roles={roles}
 +            disabled={busy}
-+            onAdd={(userId, role) =&gt;
++            onAdd={(userId, role, reset) =&gt;
 +              run(
 +                data.actor,
 +                { type: &quot;add&quot;, userId, role },
 +                I18nKey.GATEWAY$MEMBERS_DONE_ADDED,
++                { onSuccess: reset },
 +              )
 +            }
 +          /&gt;
@@ -4894,7 +4979,7 @@ index 0000000..7cc3a86
 +            &lt;table
 +              aria-label={t(I18nKey.GATEWAY$MEMBERS_LIST_LABEL)}
 +              aria-busy={busy}
-+              className=&quot;w-full min-w-max text-left&quot;
++              className=&quot;w-full min-w-2xl text-left&quot;
 +            &gt;
 +              &lt;thead&gt;
 +                &lt;tr className=&quot;text-xs text-muted&quot;&gt;
@@ -4979,9 +5064,9 @@ index 0000000..7cc3a86
 +          isConfirming={command.isPending}
 +          onCancel={() =&gt; setPending(null)}
 +          onConfirm={() =&gt;
-+            run(pending.actor, pending.command, pending.success, () =&gt;
-+              setPending(null),
-+            )
++            run(pending.actor, pending.command, pending.success, {
++              onSettled: () =&gt; setPending(null),
++            })
 +          }
 +        /&gt;
 +      )}
@@ -5011,7 +5096,7 @@ index 0000000..7cc3a86
 +    /&gt;
 +  );
 +}</pre></details></section>
-<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/members/use-gateway-members.ts#L1">src/components/features/gateway/members/use-gateway-members.ts:1</a><details><summary>Source changes · +60 −0</summary><pre>diff --git a/src/components/features/gateway/members/use-gateway-members.ts b/src/components/features/gateway/members/use-gateway-members.ts
+<section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/members/use-gateway-members.ts#L19">src/components/features/gateway/members/use-gateway-members.ts:19</a><details><summary>Source changes · +60 −0</summary><pre>diff --git a/src/components/features/gateway/members/use-gateway-members.ts b/src/components/features/gateway/members/use-gateway-members.ts
 new file mode 100644
 index 0000000..6b04e59
 --- /dev/null
@@ -5077,8 +5162,8 @@ index 0000000..6b04e59
 +    meta: { disableToast: true },
 +  });
 +}</pre></details></section>
-<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/components/features/gateway/space-workspace.tsx#L1">src/components/features/gateway/space-workspace.tsx:1</a><details><summary>Source changes · +36 −1</summary><pre>diff --git a/src/components/features/gateway/space-workspace.tsx b/src/components/features/gateway/space-workspace.tsx
-index dc0d06e..4464a4d 100644
+<section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/components/features/gateway/space-workspace.tsx#L25">src/components/features/gateway/space-workspace.tsx:25</a><details><summary>Source changes · +36 −1</summary><pre>diff --git a/src/components/features/gateway/space-workspace.tsx b/src/components/features/gateway/space-workspace.tsx
+index dc0d06e..0b51e36 100644
 --- a/src/components/features/gateway/space-workspace.tsx
 +++ b/src/components/features/gateway/space-workspace.tsx
 @@ -1,10 +1,19 @@
@@ -5140,18 +5225,18 @@ index dc0d06e..4464a4d 100644
 +          onAccessChanged={(change) =&gt;
 +            membersAccess.onAccessChanged(membersScope, change)
 +          }
-+          className=&quot;mt-8 w-full max-w-3xl px-4&quot;
++          className=&quot;mt-8 w-full max-w-6xl px-4&quot;
 +        /&gt;
 +      )}
        &lt;GatewayStatusCard
          testId=&quot;gateway-execution-unavailable&quot;
          headingLevel=&quot;h2&quot;</pre></details></section>
-<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/hooks/mutation/use-gateway-group-actions.ts#L1">src/hooks/mutation/use-gateway-group-actions.ts:1</a><details><summary>Source changes · +133 −0</summary><pre>diff --git a/src/hooks/mutation/use-gateway-group-actions.ts b/src/hooks/mutation/use-gateway-group-actions.ts
+<section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/hooks/mutation/use-gateway-group-actions.ts#L32">src/hooks/mutation/use-gateway-group-actions.ts:32</a><details><summary>Source changes · +135 −0</summary><pre>diff --git a/src/hooks/mutation/use-gateway-group-actions.ts b/src/hooks/mutation/use-gateway-group-actions.ts
 new file mode 100644
-index 0000000..b8cd37f
+index 0000000..a641397
 --- /dev/null
 +++ b/src/hooks/mutation/use-gateway-group-actions.ts
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,135 @@
 +import { useMutation, useQueryClient } from &quot;@tanstack/react-query&quot;;
 +import {
 +  GatewayError,
@@ -5173,7 +5258,7 @@ index 0000000..b8cd37f
 +/** What the screen tells the user once a write is over and access is refreshed. */
 +export type GatewayGroupNotice =
 +  | { kind: &quot;done&quot;; action: GatewayGroupAction }
-+  | { kind: &quot;refused&quot;; reason: &quot;denied&quot; | &quot;conflict&quot; };
++  | { kind: &quot;refused&quot;; reason: &quot;denied&quot; | &quot;conflict&quot; | &quot;synced_membership&quot; };
 +
 +interface Options {
 +  /** From the verified session; `null` while access is not ready. */
@@ -5241,7 +5326,9 @@ index 0000000..b8cd37f
 +      }
 +      if (
 +        error instanceof GatewayMutationError &amp;&amp;
-+        (error.reason === &quot;denied&quot; || error.reason === &quot;conflict&quot;)
++        (error.reason === &quot;denied&quot; ||
++          error.reason === &quot;conflict&quot; ||
++          error.reason === &quot;synced_membership&quot;)
 +      ) {
 +        onNotice({ kind: &quot;refused&quot;, reason: error.reason });
 +        await revalidate();
@@ -5285,7 +5372,7 @@ index 0000000..b8cd37f
 +}
 +
 +export type GatewayGroupActions = ReturnType&lt;typeof useGatewayGroupActions&gt;;</pre></details></section>
-<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/hooks/mutation/use-gateway-members-access.ts#L1">src/hooks/mutation/use-gateway-members-access.ts:1</a><details><summary>Source changes · +85 −0</summary><pre>diff --git a/src/hooks/mutation/use-gateway-members-access.ts b/src/hooks/mutation/use-gateway-members-access.ts
+<section id="f28"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/hooks/mutation/use-gateway-members-access.ts#L21">src/hooks/mutation/use-gateway-members-access.ts:21</a><details><summary>Source changes · +85 −0</summary><pre>diff --git a/src/hooks/mutation/use-gateway-members-access.ts b/src/hooks/mutation/use-gateway-members-access.ts
 new file mode 100644
 index 0000000..f126e4a
 --- /dev/null
@@ -5376,7 +5463,7 @@ index 0000000..f126e4a
 +}
 +
 +export type GatewayMembersAccess = ReturnType&lt;typeof useGatewayMembersAccess&gt;;</pre></details></section>
-<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/hooks/query/query-keys.ts#L1">src/hooks/query/query-keys.ts:1</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/src/hooks/query/query-keys.ts b/src/hooks/query/query-keys.ts
+<section id="f29"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/hooks/query/query-keys.ts#L8">src/hooks/query/query-keys.ts:8</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/src/hooks/query/query-keys.ts b/src/hooks/query/query-keys.ts
 index ea5ba98..b1344c0 100644
 --- a/src/hooks/query/query-keys.ts
 +++ b/src/hooks/query/query-keys.ts
@@ -5392,7 +5479,7 @@ index ea5ba98..b1344c0 100644
  } as const;
 
  export const CONVERSATION_CONFIGURATION_QUERY_KEYS = {</pre></details></section>
-<section id="f30"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/hooks/query/use-gateway-access.ts#L1">src/hooks/query/use-gateway-access.ts:1</a><details><summary>Source changes · +9 −3</summary><pre>diff --git a/src/hooks/query/use-gateway-access.ts b/src/hooks/query/use-gateway-access.ts
+<section id="f30"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/hooks/query/use-gateway-access.ts#L68">src/hooks/query/use-gateway-access.ts:68</a><details><summary>Source changes · +9 −3</summary><pre>diff --git a/src/hooks/query/use-gateway-access.ts b/src/hooks/query/use-gateway-access.ts
 index 494f189..795ee32 100644
 --- a/src/hooks/query/use-gateway-access.ts
 +++ b/src/hooks/query/use-gateway-access.ts
@@ -5429,8 +5516,8 @@ index 494f189..795ee32 100644
      },
      ...FRESH_ACCESS_QUERY_OPTIONS,
    });</pre></details></section>
-<section id="f31"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/i18n/translation.json#L1">src/i18n/translation.json:1</a><details><summary>Source changes · +1296 −0</summary><pre>diff --git a/src/i18n/translation.json b/src/i18n/translation.json
-index ca1cf9f..deacd0f 100644
+<section id="f31"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/i18n/translation.json#L1">src/i18n/translation.json:1</a><details><summary>Source changes · +1296 −0</summary><pre>diff --git a/src/i18n/translation.json b/src/i18n/translation.json
+index ca1cf9f..f7a8356 100644
 --- a/src/i18n/translation.json
 +++ b/src/i18n/translation.json
 @@ -53,6 +53,1032 @@
@@ -6616,22 +6703,22 @@ index ca1cf9f..deacd0f 100644
 +    &quot;id&quot;: &quot;Keluar dari grup&quot;
 +  },
 +  &quot;GATEWAY$LEAVE_GROUP_CONFIRM&quot;: {
-+    &quot;en&quot;: &quot;Leave the group {{name}}? You will lose access to it. Your personal space and your other groups are not affected.&quot;,
-+    &quot;ja&quot;: &quot;グループ「{{name}}」から退出しますか？このグループにアクセスできなくなります。個人スペースやほかのグループには影響しません。&quot;,
-+    &quot;zh-CN&quot;: &quot;要退出群组“{{name}}”吗？您将无法再访问该群组。您的个人空间和其他群组不受影响。&quot;,
-+    &quot;zh-TW&quot;: &quot;要退出群組「{{name}}」嗎？您將無法再存取該群組。您的個人空間和其他群組不受影響。&quot;,
-+    &quot;ko-KR&quot;: &quot;그룹 “{{name}}”에서 나가시겠습니까? 이 그룹에 더 이상 접근할 수 없게 됩니다. 개인 스페이스와 다른 그룹은 영향을 받지 않습니다.&quot;,
-+    &quot;no&quot;: &quot;Vil du forlate gruppen {{name}}? Du mister tilgangen til den. Ditt personlige område og dine andre grupper påvirkes ikke.&quot;,
-+    &quot;it&quot;: &quot;Lasciare il gruppo {{name}}? Perderai l&#x27;accesso al gruppo. Il tuo spazio personale e gli altri gruppi non sono interessati.&quot;,
-+    &quot;pt&quot;: &quot;Sair do grupo {{name}}? Você perderá o acesso a ele. Seu espaço pessoal e seus outros grupos não são afetados.&quot;,
-+    &quot;es&quot;: &quot;¿Salir del grupo {{name}}? Perderás el acceso a él. Tu espacio personal y tus otros grupos no se ven afectados.&quot;,
-+    &quot;ar&quot;: &quot;هل تريد مغادرة المجموعة {{name}}؟ ستفقد الوصول إليها. لن تتأثر مساحتك الشخصية ولا مجموعاتك الأخرى.&quot;,
-+    &quot;fr&quot;: &quot;Quitter le groupe {{name}} ? Vous perdrez l&#x27;accès à ce groupe. Votre espace personnel et vos autres groupes ne sont pas affectés.&quot;,
-+    &quot;tr&quot;: &quot;{{name}} grubundan ayrılmak istiyor musunuz? Gruba erişiminizi kaybedersiniz. Kişisel alanınız ve diğer gruplarınız etkilenmez.&quot;,
-+    &quot;de&quot;: &quot;Gruppe {{name}} verlassen? Sie verlieren den Zugriff darauf. Ihr persönlicher Bereich und Ihre anderen Gruppen bleiben unberührt.&quot;,
-+    &quot;uk&quot;: &quot;Залишити групу {{name}}? Ви втратите доступ до неї. Ваш особистий простір та інші групи не зміняться.&quot;,
-+    &quot;ca&quot;: &quot;Voleu sortir del grup {{name}}? Perdreu l&#x27;accés al grup. El vostre espai personal i els altres grups no es veuen afectats.&quot;,
-+    &quot;id&quot;: &quot;Keluar dari grup {{name}}? Anda akan kehilangan akses ke grup ini. Ruang pribadi dan grup Anda yang lain tidak terpengaruh.&quot;
++    &quot;en&quot;: &quot;Leave {{name}}? Any synchronized access will remain active.&quot;,
++    &quot;ja&quot;: &quot;「{{name}}」から退出しますか？同期によるアクセス権は残ります。&quot;,
++    &quot;zh-CN&quot;: &quot;退出“{{name}}”吗？通过同步获得的访问权限仍然有效。&quot;,
++    &quot;zh-TW&quot;: &quot;要退出「{{name}}」嗎？透過同步取得的存取權仍然有效。&quot;,
++    &quot;ko-KR&quot;: &quot;{{name}}에서 나가시겠습니까? 동기화로 부여된 접근 권한은 유지됩니다.&quot;,
++    &quot;no&quot;: &quot;Vil du forlate {{name}}? Synkronisert tilgang beholdes.&quot;,
++    &quot;it&quot;: &quot;Vuoi lasciare {{name}}? Gli accessi sincronizzati resteranno attivi.&quot;,
++    &quot;pt&quot;: &quot;Sair de {{name}}? O acesso sincronizado continuará ativo.&quot;,
++    &quot;es&quot;: &quot;¿Salir de {{name}}? Se mantendrá el acceso sincronizado.&quot;,
++    &quot;ar&quot;: &quot;هل تريد مغادرة {{name}}؟ ستظل صلاحيات الوصول المتزامنة سارية.&quot;,
++    &quot;fr&quot;: &quot;Quitter {{name}} ? Les accès synchronisés resteront actifs.&quot;,
++    &quot;tr&quot;: &quot;{{name}} grubundan ayrılmak istiyor musunuz? Eşitlenen erişim hakları korunur.&quot;,
++    &quot;de&quot;: &quot;{{name}} verlassen? Synchronisierte Zugriffsrechte bleiben erhalten.&quot;,
++    &quot;uk&quot;: &quot;Залишити групу {{name}}? Синхронізований доступ збережеться.&quot;,
++    &quot;ca&quot;: &quot;Voleu sortir de {{name}}? Es mantindrà l’accés sincronitzat.&quot;,
++    &quot;id&quot;: &quot;Keluar dari {{name}}? Akses yang disinkronkan akan tetap aktif.&quot;
 +  },
 +  &quot;GATEWAY$NOTICE_GROUP_CREATED&quot;: {
 +    &quot;en&quot;: &quot;Group created.&quot;,
@@ -6688,22 +6775,22 @@ index ca1cf9f..deacd0f 100644
 +    &quot;id&quot;: &quot;Grup diarsipkan.&quot;
 +  },
 +  &quot;GATEWAY$NOTICE_GROUP_LEFT&quot;: {
-+    &quot;en&quot;: &quot;You left the group.&quot;,
-+    &quot;ja&quot;: &quot;グループから退出しました。&quot;,
-+    &quot;zh-CN&quot;: &quot;您已退出该群组。&quot;,
-+    &quot;zh-TW&quot;: &quot;您已退出該群組。&quot;,
-+    &quot;ko-KR&quot;: &quot;그룹에서 나갔습니다.&quot;,
-+    &quot;no&quot;: &quot;Du har forlatt gruppen.&quot;,
-+    &quot;it&quot;: &quot;Hai lasciato il gruppo.&quot;,
-+    &quot;pt&quot;: &quot;Você saiu do grupo.&quot;,
-+    &quot;es&quot;: &quot;Has salido del grupo.&quot;,
-+    &quot;ar&quot;: &quot;لقد غادرت المجموعة.&quot;,
-+    &quot;fr&quot;: &quot;Vous avez quitté le groupe.&quot;,
-+    &quot;tr&quot;: &quot;Gruptan ayrıldınız.&quot;,
-+    &quot;de&quot;: &quot;Sie haben die Gruppe verlassen.&quot;,
-+    &quot;uk&quot;: &quot;Ви залишили групу.&quot;,
-+    &quot;ca&quot;: &quot;Heu sortit del grup.&quot;,
-+    &quot;id&quot;: &quot;Anda telah keluar dari grup.&quot;
++    &quot;en&quot;: &quot;Your direct membership was removed.&quot;,
++    &quot;ja&quot;: &quot;直接のメンバー登録を解除しました。&quot;,
++    &quot;zh-CN&quot;: &quot;您的直接成员资格已移除。&quot;,
++    &quot;zh-TW&quot;: &quot;已移除您的直接成員資格。&quot;,
++    &quot;ko-KR&quot;: &quot;직접 부여된 멤버십이 삭제되었습니다.&quot;,
++    &quot;no&quot;: &quot;Ditt direkte medlemskap er fjernet.&quot;,
++    &quot;it&quot;: &quot;La tua iscrizione diretta è stata rimossa.&quot;,
++    &quot;pt&quot;: &quot;Sua associação direta foi removida.&quot;,
++    &quot;es&quot;: &quot;Se ha eliminado tu membresía directa.&quot;,
++    &quot;ar&quot;: &quot;أُزيلت عضويتك المباشرة.&quot;,
++    &quot;fr&quot;: &quot;Votre adhésion directe a été supprimée.&quot;,
++    &quot;tr&quot;: &quot;Doğrudan üyeliğiniz kaldırıldı.&quot;,
++    &quot;de&quot;: &quot;Ihre direkte Mitgliedschaft wurde entfernt.&quot;,
++    &quot;uk&quot;: &quot;Ваше пряме членство скасовано.&quot;,
++    &quot;ca&quot;: &quot;S’ha suprimit la vostra pertinença directa al grup.&quot;,
++    &quot;id&quot;: &quot;Keanggotaan langsung Anda telah dihapus.&quot;
 +  },
 +  &quot;GATEWAY$NOTICE_REFUSED_DENIED&quot;: {
 +    &quot;en&quot;: &quot;The gateway refused this action. Your access was refreshed from the gateway.&quot;,
@@ -6742,7 +6829,7 @@ index ca1cf9f..deacd0f 100644
 +    &quot;id&quot;: &quot;Grup berubah sementara itu, sehingga tindakan tidak diterapkan. Akses Anda telah diperbarui dari gateway.&quot;
    }
  }</pre></details></section>
-<section id="f32"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/src/utils/gateway-group-permissions.ts#L1">src/utils/gateway-group-permissions.ts:1</a><details><summary>Source changes · +26 −0</summary><pre>diff --git a/src/utils/gateway-group-permissions.ts b/src/utils/gateway-group-permissions.ts
+<section id="f32"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/src/utils/gateway-group-permissions.ts#L9">src/utils/gateway-group-permissions.ts:9</a><details><summary>Source changes · +26 −0</summary><pre>diff --git a/src/utils/gateway-group-permissions.ts b/src/utils/gateway-group-permissions.ts
 new file mode 100644
 index 0000000..b6cbb89
 --- /dev/null
@@ -6774,7 +6861,7 @@ index 0000000..b6cbb89
 +export const canManageGroupMembers = (tenant: GatewayTenant): boolean =&gt;
 +  tenant.kind === &quot;group&quot; &amp;&amp;
 +  (tenant.role === &quot;owner&quot; || tenant.role === &quot;admin&quot;);</pre></details></section>
-<section id="f33"><a href="https://github.com/pcolson-inherent/OpenHands/blob/d76c980b55690b8a6e66fe0491d0148ae28d4752/vite.config.ts#L1">vite.config.ts:1</a><details><summary>Source changes · +2 −0</summary><pre>diff --git a/vite.config.ts b/vite.config.ts
+<section id="f33"><a href="https://github.com/pcolson-inherent/OpenHands/blob/79cb91c8d40dbc52b478458c401ada5be8aae3df/vite.config.ts#L1">vite.config.ts:1</a><details><summary>Source changes · +2 −0</summary><pre>diff --git a/vite.config.ts b/vite.config.ts
 index 92e8801..5f0f9c7 100644
 --- a/vite.config.ts
 +++ b/vite.config.ts
