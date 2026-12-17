@@ -50,6 +50,21 @@ Vérifier ensuite qu'un autre pod n'atteint pas le port 8083. Le banc ne le test
 
 ## 3. Préparer le banc
 
+### Agent déterministe de test
+
+Utiliser un agent de test sans privilèges derrière kagent. Son adaptateur doit suivre la table ci-dessous sans décision de modèle. Limiter ses outils à `bench_noop`, une opération locale sans effet qui renvoie une chaîne fixe. Interdire tout accès à des systèmes réels. La fonction `prepareSend` de `bench/lib/fake-kagent.mjs` illustre les transitions du modèle local.
+
+| Entrée | Comportement attendu |
+|---|---|
+| `hello CANARY-7f3a-bench`, `second turn`, `control` | Créer une tâche par message dans le contexte fourni. Émettre immédiatement un événement avec les identifiants puis terminer en moins de trois secondes. Conserver l’historique après déconnexion. |
+| `needs approval` | Annoncer l’extension HITL v1. Émettre `TASK_STATE_INPUT_REQUIRED` avec deux appels `bench_noop` à arguments vides, chacun avec son propre `id` et `call_id`. Conserver cette pause tant que le créateur n’a pas répondu sur la même tâche et le même contexte. |
+| `tool_approval_response` | Vérifier le créateur et la liste complète des identifiants sans doublon. Une décision étrangère laisse la tâche en pause. Après les deux décisions positives du créateur, terminer la tâche. |
+| `slow work` | Dans une autre session, émettre immédiatement `TASK_STATE_WORKING`. Conserver cet état après fermeture du flux, jusqu’à annulation explicite par le créateur. Permettre le réabonnement et terminer en `TASK_STATE_CANCELED` à l’annulation. |
+
+Les deux utilisateurs doivent pouvoir utiliser cet agent dans leur propre session. Le banc refuse d’approuver tout autre outil. Si une précondition manque ou si le nettoyage échoue, le résultat est bloquant. Vérifier les sessions résiduelles après un échec.
+
+### Paramètres
+
 ```sh
 # protoset des protos du tag épinglé (nécessite buf et git)
 git clone --branch v1.0.2 --depth 1 https://github.com/kagent-dev/kagent /chemin/vierge/kagent

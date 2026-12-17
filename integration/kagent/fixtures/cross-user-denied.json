@@ -183,6 +183,10 @@
                   {
                     "id": "tool-1",
                     "approved": true
+                  },
+                  {
+                    "id": "tool-2",
+                    "approved": true
                   }
                 ]
               }

@@ -93,18 +93,24 @@
                   "role": "ROLE_AGENT",
                   "parts": [
                     {
-                      "text": "Allow these calls? (deploy)"
+                      "text": "Allow the test calls?"
                     }
                   ],
                   "metadata": {
                     "https://kagent.dev/extensions/hitl/v1": {
                       "type": "tool_approval_request",
-                      "hint": "Allow these calls? (deploy)",
+                      "hint": "Allow the test calls?",
                       "tools": [
                         {
                           "id": "tool-1",
                           "call_id": "call-1",
-                          "name": "deploy",
+                          "name": "bench_noop",
+                          "args": {}
+                        },
+                        {
+                          "id": "tool-2",
+                          "call_id": "call-2",
+                          "name": "bench_noop",
                           "args": {}
                         }
                       ]
@@ -146,6 +152,10 @@
                 "approvals": [
                   {
                     "id": "tool-1",
+                    "approved": true
+                  },
+                  {
+                    "id": "tool-2",
                     "approved": true
                   }
                 ]
@@ -195,6 +205,10 @@
                     "approvals": [
                       {
                         "id": "tool-1",
+                        "approved": true
+                      },
+                      {
+                        "id": "tool-2",
                         "approved": true
                       }
                     ]

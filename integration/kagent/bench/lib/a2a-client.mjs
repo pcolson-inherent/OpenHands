@@ -114,10 +114,13 @@ export class A2AClient {
   }
 
   #rpcError(payload, status, requestId) {
-    // a2a-go v2.7.0 maps ErrTaskNotFound to -32001.
-    const missing = status === 200 && payload.jsonrpc === "2.0" && payload.id === requestId &&
-      !("result" in payload) && payload.error.code === -32001 && typeof payload.error.message === "string";
-    return new A2AError(missing ? "not_found" : "rpc_error", payload.error.message ?? "rpc error", {
+    // a2a-go v2.7.0 maps ErrTaskNotFound to -32001 and ErrUnauthorized to -31403.
+    const correlated = status === 200 && payload.jsonrpc === "2.0" && payload.id === requestId &&
+      !("result" in payload) && typeof payload.error.message === "string";
+    let kind = "rpc_error";
+    if (correlated && payload.error.code === -32001) kind = "not_found";
+    if (correlated && payload.error.code === -31403) kind = "denied";
+    return new A2AError(kind, payload.error.message ?? "rpc error", {
       status,
       rpcCode: payload.error.code,
       body: JSON.stringify(payload.error),

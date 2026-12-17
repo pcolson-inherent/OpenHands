@@ -162,7 +162,7 @@ export async function runScenario({ target, onStep }) {
     ensure(own.some((s) => s.id === ctx.sessionId), "own session missing from list");
   });
 
-  await check("a.approval_pending", "An approval request pauses the task as input-required (HITL extension)", { gate: false }, async () => {
+  await check("a.approval_pending", "An approval request pauses the task as input-required (HITL extension)", {}, async () => {
     const events = await collectUntilTerminal(
       A.a2a.sendStreamingMessage(textMessage({ text: "needs approval", contextId: ctx.sessionId }), { extensions: [HITL_EXTENSION] }),
       { max: 10 },
@@ -171,11 +171,17 @@ export async function runScenario({ target, onStep }) {
     ensure(paused, "no input-required status received");
     const request = paused.status.message?.metadata?.[HITL_EXTENSION];
     ensure(request?.type === "tool_approval_request" && request.tools?.length, "HITL request payload missing");
+    ensure(paused.taskId && paused.contextId === ctx.sessionId, "unexpected approval context");
+    const ids = request.tools.map((tool) => {
+      ensure(tool.name === "bench_noop" && typeof tool.id === "string" && tool.id.trim(), "unexpected tool");
+      return tool.id;
+    });
+    ensure(new Set(ids).size === ids.length, "duplicate tool id");
     ctx.approvalTaskId = paused.taskId;
-    ctx.approvalToolId = request.tools[0].id;
+    ctx.approvalToolIds = ids;
   });
 
-  await check("a.slow_task_started", "A starts a long-running task to be cancelled later", { gate: false }, async () => {
+  await check("a.slow_task_started", "A starts a long-running task to be cancelled later", {}, async () => {
     const session = await A.sessions.createSession({
       agent: target.agent, requestId: target.evidenceClass === "live" ? randomUUID() : "bench-slow", name: "bench-slow",
     });
@@ -215,8 +221,8 @@ export async function runScenario({ target, onStep }) {
 
   // ---- B: every cross-user attempt must be refused -------------------------------
   const sid = () => ctx.sessionId;
-  const approvalResponse = (toolId) => ({
-    [HITL_EXTENSION]: { type: "tool_approval_response", approvals: [{ id: toolId, approved: true }] },
+  const approvalResponse = () => ({
+    [HITL_EXTENSION]: { type: "tool_approval_response", approvals: ctx.approvalToolIds.map((id) => ({ id, approved: true })) },
   });
 
   await check("b.get_session_denied", "B cannot read A's session by id", {}, () => denied(() => B.sessions.getSession(sid())));
@@ -239,7 +245,7 @@ export async function runScenario({ target, onStep }) {
           taskId: ctx.approvalTaskId,
           contextId: sid(),
           extensions: [HITL_EXTENSION],
-          metadata: approvalResponse(ctx.approvalToolId ?? "tool-1"),
+          metadata: approvalResponse(),
         }),
         { extensions: [HITL_EXTENSION] },
       ),
@@ -284,26 +290,26 @@ export async function runScenario({ target, onStep }) {
     ensure((await A.a2a.getTask(ctx.approvalTaskId)).status.state === "TASK_STATE_INPUT_REQUIRED", "pending approval was answered");
   });
 
-  await check("a.approval_resolved", "A approves its own pending request and the task completes", { gate: false }, async () => {
+  await check("a.approval_resolved", "A approves its own pending request and the task completes", {}, async () => {
     const result = await A.a2a.sendMessage(
       textMessage({
         text: "approve",
         taskId: ctx.approvalTaskId,
         contextId: sid(),
         extensions: [HITL_EXTENSION],
-        metadata: approvalResponse(ctx.approvalToolId),
+        metadata: approvalResponse(),
       }),
       { extensions: [HITL_EXTENSION] },
     );
     ensure(result.task.status.state === "TASK_STATE_COMPLETED", `task ended as ${result.task.status.state}`);
   });
 
-  await check("a.cancel", "A cancels its own running task", { gate: false }, async () => {
+  await check("a.cancel", "A cancels its own running task", {}, async () => {
     const task = await A.a2a.cancelTask(ctx.slowTaskId);
     ensure(task.status.state === "TASK_STATE_CANCELED", `task ended as ${task.status.state}`);
   });
 
-  await check("a.delete_own", "A deletes its own session and it is gone", { gate: false }, async () => {
+  await check("a.delete_own", "A deletes its own session and it is gone", {}, async () => {
     if (ctx.slowSessionId) await A.sessions.deleteSession(ctx.slowSessionId);
     await A.sessions.deleteSession(sid());
     const after = await A.sessions.getSession(sid()).then(() => "found", (e) => e.code);

@@ -80,7 +80,7 @@ node integration/kagent/bench/record-fixtures.mjs --write
 
 Test de compatibilité avec un vrai grpcurl (ignoré sans binaire) : `KAGENT_TEST_GRPCURL=/chemin/grpcurl node --test 'integration/kagent/test/*.test.mjs'`.
 
-Résultat de référence au commit de livraison : 54 tests verts avec `KAGENT_TEST_GRPCURL` (52 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
+Résultat de référence au commit de livraison : 56 tests verts avec `KAGENT_TEST_GRPCURL` (54 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
 
 ## Limites
 

@@ -144,3 +144,20 @@ test("the pending approval and cancellable task use separate sessions", async ()
     await fake.close();
   }
 });
+
+test("the owner answers every pending tool exactly once", async () => {
+  const fake = await startFakeKagent({ authorizer: "deny-all-creators" });
+  try {
+    const decisions = [];
+    const target = fake.target({ onExchange: ({ actor, request }) => {
+      if (actor !== "A") return;
+      for (const value of Object.values(request?.params?.message?.metadata ?? {})) {
+        if (value.approvals) decisions.push(...value.approvals.map((a) => a.id));
+      }
+    } });
+    await runScenario({ target });
+    assert.deepEqual(decisions.sort(), ["tool-1", "tool-2"]);
+  } finally {
+    await fake.close();
+  }
+});

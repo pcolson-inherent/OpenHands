@@ -84,7 +84,7 @@ Limite connue de la version : la liaison d'outil MCP n'expose pas de politique d
 
 ## 6. Erreurs
 
-Le [SDK A2A v2.7.0](https://github.com/a2aproject/a2a-go/blob/v2.7.0/internal/jsonrpc/jsonrpc.go#L75) associe `-32001` à `ErrTaskNotFound`. Le banc accepte cette réponse en HTTP 200 uniquement si l’enveloppe JSON-RPC 2.0 correspond à la requête et contient une erreur avec message, sans résultat. Les autres erreurs RPC restent indéterminées et bloquent le contrôle.
+Le [SDK A2A v2.7.0](https://github.com/a2aproject/a2a-go/blob/v2.7.0/internal/jsonrpc/jsonrpc.go#L75) associe `-32001` à `ErrTaskNotFound` et `-31403` à `ErrUnauthorized`. Le banc accepte ces réponses en HTTP 200 uniquement si l’enveloppe JSON-RPC 2.0 correspond à la requête et contient une erreur avec message, sans résultat. Les autres erreurs RPC restent indéterminées et bloquent le contrôle.
 
 Le statut gRPC doit correspondre au [code de sortie de grpcurl](https://github.com/fullstorydev/grpcurl/blob/v1.9.4/cmd/grpcurl/grpcurl.go#L845). Un processus interrompu ne prouve aucun refus. Le banc suit [la pagination](https://github.com/kagent-dev/kagent/blob/f718be28e078327d30153460bdda8457232daa05/proto/kagent/api/v1/common.proto) avec `page.pageToken` et `page.nextPageToken`. Une boucle, une erreur en cours de lecture ou plus de 1 000 pages empêchent la validation.
 

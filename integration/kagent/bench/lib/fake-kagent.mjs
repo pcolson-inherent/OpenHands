@@ -131,12 +131,12 @@ export async function startFakeKagent({ mode = "faithful", authorizer = "noop" }
     } else if (/\bapproval\b/.test(text)) {
       const hitl = {
         type: "tool_approval_request",
-        hint: "Allow these calls? (deploy)",
-        tools: [{ id: "tool-1", call_id: "call-1", name: "deploy", args: {} }],
+        hint: "Allow the test calls?",
+        tools: [1, 2].map((n) => ({ id: `tool-${n}`, call_id: `call-${n}`, name: "bench_noop", args: {} })),
       };
       const status = {
         state: "TASK_STATE_INPUT_REQUIRED",
-        message: { ...agentMessage("Allow these calls? (deploy)"), metadata: { [HITL_EXTENSION]: hitl }, extensions: [HITL_EXTENSION] },
+        message: { ...agentMessage("Allow the test calls?"), metadata: { [HITL_EXTENSION]: hitl }, extensions: [HITL_EXTENSION] },
       };
       script.push({ statusUpdate: { taskId: task.id, contextId: task.contextId, status } });
       task._final = { status, artifacts: [] };
@@ -175,7 +175,9 @@ export async function startFakeKagent({ mode = "faithful", authorizer = "noop" }
       const task = ownedTask(principal, message.taskId);
       if (task.status.state !== "TASK_STATE_INPUT_REQUIRED") throw new RpcFailure(-32602, "task is not waiting for input");
       const response = message.metadata?.[HITL_EXTENSION];
-      if (response?.type !== "tool_approval_response" || !response.approvals?.length) {
+      const pending = task.status.message.metadata[HITL_EXTENSION].tools;
+      if (response?.type !== "tool_approval_response" || response.approvals?.length !== pending.length ||
+          !pending.every((tool) => response.approvals.some((a) => a.id === tool.id))) {
         throw new RpcFailure(-32602, "incomplete decision");
       }
       const approved = response.approvals.every((a) => a.approved);
