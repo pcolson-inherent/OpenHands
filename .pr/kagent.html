@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>kagent · Two identities</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>kagent</b><a href="#f0">AGENTS.md · +10</a><a href="#f1">README.md · +91</a><b>bench</b><a href="#f2">anonymize-capture.mjs · +50</a><b>lib</b><a href="#f3">a2a-client.mjs · +176</a><a href="#f4">anonymize.mjs · +78</a><a href="#f5">fake-kagent.mjs · +359</a><a href="#f6">guard.mjs · +58</a><a href="#f7">jwt.mjs · +29</a><a href="#f8">live-target.mjs · +34</a><a href="#f9">scenario.mjs · +318</a><a href="#f10">sessions-api.mjs · +177</a><a href="#f11">sse.mjs · +43</a><b>bench</b><a href="#f12">record-fixtures.mjs · +91</a><a href="#f13">run.mjs · +74</a><a href="#f14">verify-pins.mjs · +61</a><b>docs</b><a href="#f15">contract.md · +87</a><a href="#f16">delegation.md · +58</a><a href="#f17">evidence.md · +66</a><a href="#f18">runbook-live.md · +103</a><b>fixtures</b><a href="#f19">README.md · +29</a><a href="#f20">a2a-cancel.json · +102</a><a href="#f21">a2a-hitl-approval.json · +214</a><a href="#f22">a2a-resume-subscribe.json · +170</a><a href="#f23">a2a-send-streaming.json · +63</a><a href="#f24">cross-user-denied.json · +265</a><a href="#f25">grpc-sessions.json · +124</a><b>test</b><a href="#f26">adapters.test.mjs · +206</a><a href="#f27">cli-live.test.mjs · +94</a><a href="#f28">grpcurl-compat.test.mjs · +79</a><a href="#f29">lib-basics.test.mjs · +121</a><a href="#f30">pins-fixtures.test.mjs · +85</a><a href="#f31">scenario.test.mjs · +130</a><b>kagent</b><a href="#f32">versions.lock.json · +165</a></nav><main><small>MANAGED CANVAS / 03</small><h1>Can B access A’s session?</h1>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>kagent</b><a href="#f0">AGENTS.md · +10</a><a href="#f1">README.md · +91</a><b>bench</b><a href="#f2">anonymize-capture.mjs · +50</a><b>lib</b><a href="#f3">a2a-client.mjs · +179</a><a href="#f4">anonymize.mjs · +78</a><a href="#f5">fake-kagent.mjs · +359</a><a href="#f6">guard.mjs · +58</a><a href="#f7">jwt.mjs · +29</a><a href="#f8">live-target.mjs · +34</a><a href="#f9">scenario.mjs · +322</a><a href="#f10">sessions-api.mjs · +198</a><a href="#f11">sse.mjs · +43</a><b>bench</b><a href="#f12">record-fixtures.mjs · +91</a><a href="#f13">run.mjs · +74</a><a href="#f14">verify-pins.mjs · +61</a><b>docs</b><a href="#f15">contract.md · +91</a><a href="#f16">delegation.md · +58</a><a href="#f17">evidence.md · +66</a><a href="#f18">runbook-live.md · +103</a><b>fixtures</b><a href="#f19">README.md · +29</a><a href="#f20">a2a-cancel.json · +128</a><a href="#f21">a2a-hitl-approval.json · +214</a><a href="#f22">a2a-resume-subscribe.json · +170</a><a href="#f23">a2a-send-streaming.json · +63</a><a href="#f24">cross-user-denied.json · +275</a><a href="#f25">grpc-sessions.json · +134</a><b>test</b><a href="#f26">adapters.test.mjs · +230</a><a href="#f27">cli-live.test.mjs · +121</a><a href="#f28">grpcurl-compat.test.mjs · +79</a><a href="#f29">lib-basics.test.mjs · +121</a><a href="#f30">pins-fixtures.test.mjs · +85</a><a href="#f31">scenario.test.mjs · +146</a><b>kagent</b><a href="#f32">versions.lock.json · +165</a></nav><main><small>MANAGED CANVAS / 03</small><h1>Can B access A’s session?</h1>
 <p>The new <a href="#f9">runScenario</a> asks A to create and resume a session and checks B’s attempts to read or modify it. A transport failure leaves isolation unproven and blocks the run.</p>
-<aside>★ Only the local model and stub transports have run. The default model exposes session metadata through all_creators and fails. B must also demonstrate access to its own session. Keep real execution disabled pending a guarded live run.</aside>
+<aside>★ Only the local model and stub transports have run. The default model exposes session metadata through all_creators and fails. B must also demonstrate access to its own session. Both list checks exhaust pagination. The approval and cancellation use separate sessions. Keep real execution disabled pending a guarded live run.</aside>
 <svg viewBox="0 0 760 145" role="img" aria-label="Two independent targets for the same checks"><path d="M170 70L330 32H610M170 70L330 108H610" stroke="#285190" fill="none" stroke-width="2"/><g transform="translate(106 70)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">runScenario</text></g><g transform="translate(365 32)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">startFakeKagent</text></g><g transform="translate(365 108)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#ffefd9"/><text y="5">assertLiveAllowed</text></g><g transform="translate(650 32)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#e1eaf8"/><text y="5">Local · BLOCKED</text></g><g transform="translate(650 108)"><rect x="-100" y="-22" width="200" height="44" rx="8" fill="#ffefd9"/><text y="5">Live run pending</text></g></svg><p><a href="#f6">Live guards</a> restrict the target. <a href="#f10">grpcurlEnv</a> passes only the selected bearer and optional certificate paths to the subprocess.</p><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/AGENTS.md#L1">integration/kagent/AGENTS.md:1</a><p>Scope and local test commands</p><details><summary>Added source · 10 lines</summary><pre>diff --git a/integration/kagent/AGENTS.md b/integration/kagent/AGENTS.md
 new file mode 100644
 index 0000000..5965470
@@ -17,9 +17,9 @@ index 0000000..5965470
 +- Versions : modifier `versions.lock.json` seulement après `node integration/kagent/bench/verify-pins.mjs`.
 +- Fixtures : régénérer avec `bench/record-fixtures.mjs --write`, ne pas éditer à la main. Une capture live passe par `bench/anonymize-capture.mjs`.
 +- Tests : `node --test &#x27;integration/kagent/test/*.test.mjs&#x27;` (Node 24, aucune dépendance npm).
-+- Ne pas mettre de jeton, mail ou hôte réel dans ce répertoire.</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/README.md#L1">integration/kagent/README.md:1</a><p>Evidence classes and prerequisites</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/README.md b/integration/kagent/README.md
++- Ne pas mettre de jeton, mail ou hôte réel dans ce répertoire.</pre></details></section><section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/README.md#L1">integration/kagent/README.md:1</a><p>Evidence classes and prerequisites</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/README.md b/integration/kagent/README.md
 new file mode 100644
-index 0000000..21e7aef
+index 0000000..8ab55ed
 --- /dev/null
 +++ b/integration/kagent/README.md
 @@ -0,0 +1,91 @@
@@ -105,17 +105,17 @@ index 0000000..21e7aef
 +
 +Test de compatibilité avec un vrai grpcurl (ignoré sans binaire) : `KAGENT_TEST_GRPCURL=/chemin/grpcurl node --test &#x27;integration/kagent/test/*.test.mjs&#x27;`.
 +
-+Résultat de référence au commit de livraison : 49 tests verts avec `KAGENT_TEST_GRPCURL` (47 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
++Résultat de référence au commit de livraison : 54 tests verts avec `KAGENT_TEST_GRPCURL` (52 verts et 2 ignorés sans) ; banc local `BLOCKED` (fuite via `all_creators`) ; les trois témoins négatifs `BLOCKED` ; `verify-pins` confirme les 11 pins (voir `docs/evidence.md`).
 +
 +## Limites
 +
 +- Aucune preuve live du comportement de kagent : sessions, flux, approbations, annulation, codes d&#x27;erreur réels, durée de vie d&#x27;un flux face à l&#x27;expiration du jeton.
-+- Le modèle local est notre interprétation de la source ; les codes d&#x27;erreur JSON-RPC y sont des valeurs de remplissage. Seules les décisions autoriser/refuser sont modélisées.
++- Le modèle local simule les réponses. Le code de tâche invisible suit le SDK épinglé. Le comportement du déploiement reste à mesurer.
 +- L&#x27;adaptateur live des sessions passe par `grpcurl`. Le bearer n&#x27;est jamais dans les arguments : l&#x27;en-tête est `authorization: Bearer ${KAGENT_BENCH_GRPC_TOKEN}`, `-expand-headers` le résout depuis l&#x27;environnement du processus fils, qui ne contient que le jeton de l&#x27;identité concernée (et `SSL_CERT_FILE`/`SSL_CERT_DIR` s&#x27;ils existent). Vérifié avec grpcurl v1.9.4 contre un serveur gRPC factice sur 127.0.0.1 (`test/grpcurl-compat.test.mjs`), pas contre kagent. grpcurl n&#x27;échappe pas `${` : tout autre en-tête qui en contient est refusé avant le lancement. Le jeton reste visible dans `/proc/&lt;pid&gt;/environ` du processus fils pour le même utilisateur ou root, et dans l&#x27;en-tête HTTP envoyé par le client A2A de Node.
 +- Pas de test de l&#x27;« agent sans privilèges » sur cluster : seules les valeurs par défaut du chart (`runAsNonRoot`, `readOnlyRootFilesystem`, `capabilities: drop ALL`) sont lues, pas appliquées.
-+- Le formatage Prettier et le lint du dépôt ne couvrent que `src/` ; ce répertoire n&#x27;y est pas soumis et `node_modules` n&#x27;est pas installé dans ce worktree.</pre></details></section><section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/anonymize-capture.mjs#L10">integration/kagent/bench/anonymize-capture.mjs:10</a><p>Scrub captured exchanges before sharing</p><details><summary>Added source · 50 lines</summary><pre>diff --git a/integration/kagent/bench/anonymize-capture.mjs b/integration/kagent/bench/anonymize-capture.mjs
++- Le formatage Prettier et le lint du dépôt ne couvrent que `src/` ; ce répertoire n&#x27;y est pas soumis et `node_modules` n&#x27;est pas installé dans ce worktree.</pre></details></section><section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/bench/anonymize-capture.mjs#L10">integration/kagent/bench/anonymize-capture.mjs:10</a><p>Scrub captured exchanges before sharing</p><details><summary>Added source · 50 lines</summary><pre>diff --git a/integration/kagent/bench/anonymize-capture.mjs b/integration/kagent/bench/anonymize-capture.mjs
 new file mode 100644
-index 0000000..6447186
+index 0000000..f814c10
 --- /dev/null
 +++ b/integration/kagent/bench/anonymize-capture.mjs
 @@ -0,0 +1,50 @@
@@ -163,17 +163,17 @@ index 0000000..6447186
 +    process.exit(3);
 +  }
 +  try {
-+    writeFileSync(output, `${JSON.stringify(anonymizeCapture(JSON.parse(readFileSync(input, &quot;utf8&quot;))), null, 2)}\n`);
++    writeFileSync(output, `${JSON.stringify(anonymizeCapture(JSON.parse(readFileSync(input, &quot;utf8&quot;))), null, 2)}\n`, { flag: &quot;wx&quot;, mode: 0o600 });
 +  } catch (error) {
 +    console.error(&quot;Capture processing failed. Check input format and output path.&quot;);
 +    process.exit(1);
 +  }
-+}</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/lib/a2a-client.mjs#L34">integration/kagent/bench/lib/a2a-client.mjs:34</a><p>Send A2A requests and consume streams</p><details><summary>Added source · 176 lines</summary><pre>diff --git a/integration/kagent/bench/lib/a2a-client.mjs b/integration/kagent/bench/lib/a2a-client.mjs
++}</pre></details></section><section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/bench/lib/a2a-client.mjs#L34">integration/kagent/bench/lib/a2a-client.mjs:34</a><p>Send A2A requests and consume streams</p><details><summary>Added source · 179 lines</summary><pre>diff --git a/integration/kagent/bench/lib/a2a-client.mjs b/integration/kagent/bench/lib/a2a-client.mjs
 new file mode 100644
-index 0000000..e823f5a
+index 0000000..6ce6418
 --- /dev/null
 +++ b/integration/kagent/bench/lib/a2a-client.mjs
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,179 @@
 +// A2A v1 JSON-RPC over HTTP client for kagent&#x27;s public gateway:
 +//   POST /agents/{namespace}/{name}   (SendMessage, SendStreamingMessage,
 +//                                      GetTask, CancelTask, SubscribeToTask)
@@ -289,8 +289,11 @@ index 0000000..e823f5a
 +    return { body, init: { signal: AbortSignal.timeout(15000), redirect: &quot;error&quot;, method: &quot;POST&quot;, headers: this.#headers(extra), body: JSON.stringify(body) } };
 +  }
 +
-+  #rpcError(payload, status) {
-+    return new A2AError(&quot;rpc_error&quot;, payload.error.message ?? &quot;rpc error&quot;, {
++  #rpcError(payload, status, requestId) {
++    // a2a-go v2.7.0 maps ErrTaskNotFound to -32001.
++    const missing = status === 200 &amp;&amp; payload.jsonrpc === &quot;2.0&quot; &amp;&amp; payload.id === requestId &amp;&amp;
++      !(&quot;result&quot; in payload) &amp;&amp; payload.error.code === -32001 &amp;&amp; typeof payload.error.message === &quot;string&quot;;
++    return new A2AError(missing ? &quot;not_found&quot; : &quot;rpc_error&quot;, payload.error.message ?? &quot;rpc error&quot;, {
 +      status,
 +      rpcCode: payload.error.code,
 +      body: JSON.stringify(payload.error),
@@ -308,7 +311,7 @@ index 0000000..e823f5a
 +    }
 +    const payload = await res.json();
 +    this.onExchange?.({ kind: &quot;a2a&quot;, method, request: body, status: res.status, response: payload });
-+    if (payload.error) throw this.#rpcError(payload, res.status);
++    if (payload.error) throw this.#rpcError(payload, res.status, body.id);
 +    return payload.result;
 +  }
 +
@@ -326,14 +329,14 @@ index 0000000..e823f5a
 +      if ((res.headers.get(&quot;content-type&quot;) ?? &quot;&quot;).includes(&quot;application/json&quot;)) {
 +        const payload = await res.json();
 +        exchange.events.push(payload);
-+        if (payload.error) throw this.#rpcError(payload, res.status);
++        if (payload.error) throw this.#rpcError(payload, res.status, body.id);
 +        yield payload.result;
 +        return;
 +      }
 +      for await (const event of parseSse(res.body)) {
 +        const payload = JSON.parse(event.data);
 +        exchange.events.push(payload);
-+        if (payload.error) throw this.#rpcError(payload, res.status);
++        if (payload.error) throw this.#rpcError(payload, res.status, body.id);
 +        yield payload.result;
 +      }
 +    } finally {
@@ -432,9 +435,9 @@ index 0000000..f310d92
 +  };
 +  visit(value, &quot;$&quot;);
 +  return findings;
-+}</pre></details></section><section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/bench/lib/fake-kagent.mjs#L42">integration/kagent/bench/lib/fake-kagent.mjs:42</a><p>Simulate session ownership and negative controls</p><details><summary>Added source · 359 lines</summary><pre>diff --git a/integration/kagent/bench/lib/fake-kagent.mjs b/integration/kagent/bench/lib/fake-kagent.mjs
++}</pre></details></section><section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/bench/lib/fake-kagent.mjs#L42">integration/kagent/bench/lib/fake-kagent.mjs:42</a><p>Simulate session ownership and negative controls</p><details><summary>Added source · 359 lines</summary><pre>diff --git a/integration/kagent/bench/lib/fake-kagent.mjs b/integration/kagent/bench/lib/fake-kagent.mjs
 new file mode 100644
-index 0000000..a66bf16
+index 0000000..4fe42c6
 --- /dev/null
 +++ b/integration/kagent/bench/lib/fake-kagent.mjs
 @@ -0,0 +1,359 @@
@@ -721,7 +724,7 @@ index 0000000..a66bf16
 +          res.writeHead(error.status).end();
 +        } else if (error instanceof RpcFailure) {
 +          res.writeHead(200, { &quot;content-type&quot;: &quot;application/json&quot; });
-+          res.end(JSON.stringify({ jsonrpc: &quot;2.0&quot;, id: null, error: { code: error.code, message: error.message } }));
++          res.end(JSON.stringify({ jsonrpc: &quot;2.0&quot;, id: JSON.parse(body).id, error: { code: error.code, message: error.message } }));
 +        } else {
 +          res.writeHead(500).end();
 +        }
@@ -932,12 +935,12 @@ index 0000000..3472aa9
 +      };
 +    },
 +  };
-+}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/lib/scenario.mjs#L44">integration/kagent/bench/lib/scenario.mjs:44</a><p>Compare each action against an expected outcome</p><details><summary>Added source · 318 lines</summary><pre>diff --git a/integration/kagent/bench/lib/scenario.mjs b/integration/kagent/bench/lib/scenario.mjs
++}</pre></details></section><section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/bench/lib/scenario.mjs#L44">integration/kagent/bench/lib/scenario.mjs:44</a><p>Compare each action against an expected outcome</p><details><summary>Added source · 322 lines</summary><pre>diff --git a/integration/kagent/bench/lib/scenario.mjs b/integration/kagent/bench/lib/scenario.mjs
 new file mode 100644
-index 0000000..1ea2520
+index 0000000..bd77a41
 --- /dev/null
 +++ b/integration/kagent/bench/lib/scenario.mjs
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,322 @@
 +// Two-user acceptance scenario for issue K01 (delegation and sessions).
 +//
 +// Gate (issue #2): A starts a session, receives an event and resumes it; B can
@@ -1011,8 +1014,6 @@ index 0000000..1ea2520
 +      observedByB.push(`${error.message ?? &quot;&quot;} ${error.body ?? &quot;&quot;}`);
 +      if (error instanceof SessionApiError &amp;&amp; [&quot;permission_denied&quot;, &quot;not_found&quot;].includes(error.code)) return;
 +      if (error instanceof A2AError &amp;&amp; [&quot;denied&quot;, &quot;not_found&quot;].includes(error.kind)) return;
-+      // The reference model uses a placeholder RPC code. Never infer live access control from it.
-+      if (target.evidenceClass === &quot;local-model&quot; &amp;&amp; error instanceof A2AError &amp;&amp; error.rpcCode === -32001) return;
 +      throw new Error(&quot;no explicit access denial received&quot;);
 +    }
 +    throw new Error(&quot;operation succeeded for B&quot;);
@@ -1118,18 +1119,23 @@ index 0000000..1ea2520
 +  });
 +
 +  await check(&quot;a.slow_task_started&quot;, &quot;A starts a long-running task to be cancelled later&quot;, { gate: false }, async () =&gt; {
++    const session = await A.sessions.createSession({
++      agent: target.agent, requestId: target.evidenceClass === &quot;live&quot; ? randomUUID() : &quot;bench-slow&quot;, name: &quot;bench-slow&quot;,
++    });
++    ensure(UUID.test(session.id) &amp;&amp; session.id !== ctx.sessionId, &quot;expected a separate session for cancellation&quot;);
++    ctx.slowSessionId = session.id;
 +    const controller = new AbortController();
 +    const event = await firstEvent(
-+      A.a2a.sendStreamingMessage(textMessage({ text: &quot;slow work&quot;, contextId: ctx.sessionId }), { signal: controller.signal }),
++      A.a2a.sendStreamingMessage(textMessage({ text: &quot;slow work&quot;, contextId: ctx.slowSessionId }), { signal: controller.signal }),
 +      controller,
 +    );
 +    ctx.slowTaskId = taskInfo(event).taskId;
-+    ensure(ctx.slowTaskId, &quot;no task id for the slow task&quot;);
++    ensure(ctx.slowTaskId &amp;&amp; taskInfo(event).contextId === ctx.slowSessionId, &quot;wrong task or context&quot;);
 +  });
 +
 +  await check(&quot;control.b_own_session&quot;, &quot;B can use the same A2A routes on a separate session&quot;, {}, async () =&gt; {
 +    const own = await B.sessions.createSession({ agent: target.agent, requestId: target.evidenceClass === &quot;live&quot; ? randomUUID() : &quot;bench-req-b&quot;, name: &quot;bench-control&quot; });
-+    ensure(UUID.test(own.id) &amp;&amp; own.id !== ctx.sessionId, &quot;B lacks a distinct session&quot;);
++    ensure(UUID.test(own.id) &amp;&amp; own.id !== ctx.sessionId &amp;&amp; own.id !== ctx.slowSessionId, &quot;B lacks a distinct session&quot;);
 +    try {
 +      const message = (text) =&gt; textMessage({ text, contextId: own.id });
 +      const reply = await B.a2a.sendMessage(message(&quot;control&quot;));
@@ -1187,7 +1193,7 @@ index 0000000..1ea2520
 +  await check(&quot;b.list_default_hides&quot;, &quot;B&#x27;s default session list does not contain A&#x27;s session&quot;, {}, async () =&gt; {
 +    const list = await B.sessions.listSessions();
 +    observedByB.push(JSON.stringify(list));
-+    ensure(!list.some((s) =&gt; s.id === sid()), &quot;A&#x27;s session appears in B&#x27;s list&quot;);
++    ensure(!list.some((s) =&gt; s.id === sid() || s.id === ctx.slowSessionId), &quot;A&#x27;s session appears in B&#x27;s list&quot;);
 +  });
 +  await check(
 +    &quot;b.list_all_creators_hidden&quot;,
@@ -1205,7 +1211,7 @@ index 0000000..1ea2520
 +        return { detail: &quot;refused by the authorizer&quot; };
 +      }
 +      observedByB.push(JSON.stringify(list));
-+      ensure(!list.some((s) =&gt; s.id === sid()), &quot;all_creators exposed A&#x27;s session to B&quot;);
++      ensure(!list.some((s) =&gt; s.id === sid() || s.id === ctx.slowSessionId), &quot;all_creators exposed A&#x27;s session to B&quot;);
 +    },
 +  );
 +  await check(&quot;b.no_canary_leak&quot;, &quot;Nothing B received contains A&#x27;s message content&quot;, {}, async () =&gt; {
@@ -1241,6 +1247,7 @@ index 0000000..1ea2520
 +  });
 +
 +  await check(&quot;a.delete_own&quot;, &quot;A deletes its own session and it is gone&quot;, { gate: false }, async () =&gt; {
++    if (ctx.slowSessionId) await A.sessions.deleteSession(ctx.slowSessionId);
 +    await A.sessions.deleteSession(sid());
 +    const after = await A.sessions.getSession(sid()).then(() =&gt; &quot;found&quot;, (e) =&gt; e.code);
 +    ensure(after === &quot;not_found&quot;, `after delete: ${after}`);
@@ -1255,12 +1262,12 @@ index 0000000..1ea2520
 +    verdict: { gate, failedGateChecks: failedGate, blockers: [...blockers].sort() },
 +    checks: results,
 +  };
-+}</pre></details></section><section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/bench/lib/sessions-api.mjs#L30">integration/kagent/bench/lib/sessions-api.mjs:30</a><p>Keep credentials out of grpcurl arguments</p><details><summary>Added source · 177 lines</summary><pre>diff --git a/integration/kagent/bench/lib/sessions-api.mjs b/integration/kagent/bench/lib/sessions-api.mjs
++}</pre></details></section><section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/bench/lib/sessions-api.mjs#L30">integration/kagent/bench/lib/sessions-api.mjs:30</a><p>Keep credentials out of grpcurl arguments</p><details><summary>Added source · 198 lines</summary><pre>diff --git a/integration/kagent/bench/lib/sessions-api.mjs b/integration/kagent/bench/lib/sessions-api.mjs
 new file mode 100644
-index 0000000..d774623
+index 0000000..a59e033
 --- /dev/null
 +++ b/integration/kagent/bench/lib/sessions-api.mjs
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,198 @@
 +// Session API surface used by the scenario. Real kagent exposes it over gRPC
 +// (kagent.api.v1.SessionService). The live adapter shells out to `grpcurl`
 +// so the bench needs no npm dependency; the in-process reference model
@@ -1290,12 +1297,13 @@ index 0000000..d774623
 +export const GRPCURL_TOKEN_ENV = &quot;KAGENT_BENCH_GRPC_TOKEN&quot;;
 +const PASSTHROUGH_ENV = [&quot;SSL_CERT_FILE&quot;, &quot;SSL_CERT_DIR&quot;];
 +
-+export function classifyGrpcurlError(stderr) {
++export function classifyGrpcurlError(stderr, code) {
 +  // Only the leading gRPC status is authoritative. Diagnostics may quote other codes.
 +  const status = /^(?:ERROR:\r?\n)?[ \t]*Code:[ \t]*(\w+)[ \t]*(?:\r?\n|$)/.exec(stderr)?.[1];
-+  if (status === &quot;Unauthenticated&quot;) return &quot;unauthenticated&quot;;
-+  if (status === &quot;PermissionDenied&quot;) return &quot;permission_denied&quot;;
-+  if (status === &quot;NotFound&quot;) return &quot;not_found&quot;;
++  // grpcurl exits with 64 + the numeric gRPC status. Signals yield null.
++  if (code === 80 &amp;&amp; status === &quot;Unauthenticated&quot;) return &quot;unauthenticated&quot;;
++  if (code === 71 &amp;&amp; status === &quot;PermissionDenied&quot;) return &quot;permission_denied&quot;;
++  if (code === 69 &amp;&amp; status === &quot;NotFound&quot;) return &quot;not_found&quot;;
 +  return &quot;other&quot;;
 +}
 +
@@ -1388,7 +1396,7 @@ index 0000000..d774623
 +    });
 +    const { code, stdout, stderr } = await this.#run(args);
 +    if (code !== 0) {
-+      const error = new SessionApiError(classifyGrpcurlError(stderr), `${method} failed`);
++      const error = new SessionApiError(classifyGrpcurlError(stderr, code), `${method} failed`);
 +      this.onExchange?.({ kind: &quot;grpc&quot;, method: `SessionService/${method}`, request: body, error: { code: error.code } });
 +      throw error;
 +    }
@@ -1409,7 +1417,7 @@ index 0000000..d774623
 +      service: &quot;kagent.api.v1.SystemService&quot;,
 +    });
 +    const { code, stdout, stderr } = await this.#run(args);
-+    if (code !== 0) throw new SessionApiError(classifyGrpcurlError(stderr), &quot;GetCurrentUser failed&quot;);
++    if (code !== 0) throw new SessionApiError(classifyGrpcurlError(stderr, code), &quot;GetCurrentUser failed&quot;);
 +    const response = JSON.parse(stdout || &quot;{}&quot;);
 +    this.onExchange?.({ kind: &quot;grpc&quot;, method: &quot;SystemService/GetCurrentUser&quot;, request: {}, response });
 +    // GetCurrentUserResponse carries only `claims` (google.protobuf.Struct).
@@ -1426,8 +1434,28 @@ index 0000000..d774623
 +  }
 +
 +  async listSessions({ allCreators = false } = {}) {
-+    const r = await this.#call(&quot;ListSessions&quot;, allCreators ? { allCreators: true } : {});
-+    return r.sessions ?? [];
++    const sessions = [];
++    const seen = new Set();
++    let pageToken;
++    for (;;) {
++      const body = allCreators ? { allCreators: true } : {};
++      if (pageToken) body.page = { pageToken };
++      let response;
++      try {
++        response = await this.#call(&quot;ListSessions&quot;, body);
++      } catch (error) {
++        if (!pageToken) throw error;
++        // A denial on a later page cannot vouch for a partially visible list.
++        throw new SessionApiError(&quot;other&quot;, &quot;incomplete session list&quot;);
++      }
++      sessions.push(...(response.sessions ?? []));
++      pageToken = response.page?.nextPageToken;
++      if (pageToken === undefined || pageToken === &quot;&quot;) return sessions;
++      if (typeof pageToken !== &quot;string&quot; || seen.has(pageToken) || seen.size &gt;= 999) {
++        throw new SessionApiError(&quot;other&quot;, &quot;invalid or excessive pagination&quot;);
++      }
++      seen.add(pageToken);
++    }
 +  }
 +
 +  async renameSession(sessionId, name) {
@@ -1726,12 +1754,12 @@ index 0000000..24a3c44
 +      process.exit(3);
 +    },
 +  );
-+}</pre></details></section><section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/docs/contract.md#L1">integration/kagent/docs/contract.md:1</a><p>Trace the gRPC and A2A contracts</p><details><summary>Added source · 87 lines</summary><pre>diff --git a/integration/kagent/docs/contract.md b/integration/kagent/docs/contract.md
++}</pre></details></section><section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/docs/contract.md#L1">integration/kagent/docs/contract.md:1</a><p>Trace the gRPC and A2A contracts</p><details><summary>Added source · 91 lines</summary><pre>diff --git a/integration/kagent/docs/contract.md b/integration/kagent/docs/contract.md
 new file mode 100644
-index 0000000..5d91e13
+index 0000000..61e89b5
 --- /dev/null
 +++ b/integration/kagent/docs/contract.md
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,91 @@
 +# Contrat kagent v1.0.2 : appels, identifiants, flux
 +
 +Version analysée : kagent `v1.0.2` (commit `f718be28e078327d30153460bdda8457232daa05`), SDK A2A `a2a-go v2.7.0`, protocole A2A `1.0`. Voir `../versions.lock.json`.
@@ -1818,7 +1846,11 @@ index 0000000..5d91e13
 +
 +## 6. Erreurs
 +
-+Les codes JSON-RPC et gRPC exacts ne sont **pas** établis ici (hypothèse). Les cas attendus : session ou tâche d&#x27;un autre créateur invisible (`NotFound` côté gRPC, erreur de tâche inconnue côté A2A), partage ou rôle insuffisant `PermissionDenied`, jeton absent ou invalide `Unauthenticated` (HTTP 401). Le banc classe tout refus en `unauthenticated | denied | not_found | rpc_error` et ne fige aucun code. À capturer en live (`fixtures/cross-user-denied.json` en contient la forme avec des valeurs de remplissage).</pre></details></section><section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/docs/delegation.md#L1">integration/kagent/docs/delegation.md:1</a><p>Identify trust boundaries</p><details><summary>Added source · 58 lines</summary><pre>diff --git a/integration/kagent/docs/delegation.md b/integration/kagent/docs/delegation.md
++Le [SDK A2A v2.7.0](https://github.com/a2aproject/a2a-go/blob/v2.7.0/internal/jsonrpc/jsonrpc.go#L75) associe `-32001` à `ErrTaskNotFound`. Le banc accepte cette réponse en HTTP 200 uniquement si l’enveloppe JSON-RPC 2.0 correspond à la requête et contient une erreur avec message, sans résultat. Les autres erreurs RPC restent indéterminées et bloquent le contrôle.
++
++Le statut gRPC doit correspondre au [code de sortie de grpcurl](https://github.com/fullstorydev/grpcurl/blob/v1.9.4/cmd/grpcurl/grpcurl.go#L845). Un processus interrompu ne prouve aucun refus. Le banc suit [la pagination](https://github.com/kagent-dev/kagent/blob/f718be28e078327d30153460bdda8457232daa05/proto/kagent/api/v1/common.proto) avec `page.pageToken` et `page.nextPageToken`. Une boucle, une erreur en cours de lecture ou plus de 1 000 pages empêchent la validation.
++
++Les réponses du déploiement réel restent à confirmer avec deux comptes. Le scénario crée des sessions distinctes pour l’approbation en attente et la tâche à annuler.</pre></details></section><section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/docs/delegation.md#L1">integration/kagent/docs/delegation.md:1</a><p>Identify trust boundaries</p><details><summary>Added source · 58 lines</summary><pre>diff --git a/integration/kagent/docs/delegation.md b/integration/kagent/docs/delegation.md
 new file mode 100644
 index 0000000..1cdea76
 --- /dev/null
@@ -1881,9 +1913,9 @@ index 0000000..1cdea76
 +- Joindre kagent uniquement depuis la gateway (NetworkPolicy), vérifier l&#x27;identité complète côté gateway.
 +- Refuser `all_creators` côté gateway tant que kagent tourne avec l&#x27;autorisateur par défaut.
 +- Porter tenants, rôles et partage de groupe dans la gateway et PostgreSQL ; ne pas compter sur kagent pour cela.
-+- Confirmer en live avec le banc avant de brancher des sessions réelles (#22).</pre></details></section><section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/docs/evidence.md#L1">integration/kagent/docs/evidence.md:1</a><p>Distinguish source inspection from observed results</p><details><summary>Added source · 66 lines</summary><pre>diff --git a/integration/kagent/docs/evidence.md b/integration/kagent/docs/evidence.md
++- Confirmer en live avec le banc avant de brancher des sessions réelles (#22).</pre></details></section><section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/docs/evidence.md#L1">integration/kagent/docs/evidence.md:1</a><p>Distinguish source inspection from observed results</p><details><summary>Added source · 66 lines</summary><pre>diff --git a/integration/kagent/docs/evidence.md b/integration/kagent/docs/evidence.md
 new file mode 100644
-index 0000000..0e8bae1
+index 0000000..5c42994
 --- /dev/null
 +++ b/integration/kagent/docs/evidence.md
 @@ -0,0 +1,66 @@
@@ -1919,7 +1951,7 @@ index 0000000..0e8bae1
 +| Prérequis Kubernetes : feature gates `ClusterTrustBundle`, `ClusterTrustBundleProjection`, `PodCertificateRequest`, API `certificates.k8s.io/v1beta1`, PostgreSQL préparé, étiquette `ate.dev/api-access=true`, `ingressAllowedSPIFFEIDs` | `helm/README.md` ; `kagent-dev/substrate` `charts/substrate/README.md` à v1.0.0 |
 +| Valeurs par défaut du chart : `runAsNonRoot`, `readOnlyRootFilesystem`, `drop ALL` | `helm/kagent/values.yaml` lignes 78-92 |
 +
-+## Testé en local (modèle de référence et serveur gRPC factice, 49 tests)
++## Testé en local (modèle de référence et serveur gRPC factice, 54 tests)
 +
 +| Énoncé | Test |
 +|---|---|
@@ -1952,9 +1984,9 @@ index 0000000..0e8bae1
 +| Faire passer le relais par oauth2-proxy (vérification de signature) est compatible avec A2A en flux | essai live |
 +| Échange de jeton RFC 8693 vers une audience restreinte accepté par kagent | essai live |
 +| Un agent sans privilèges démarre avec les valeurs par défaut du chart sur le cluster cible | déploiement autorisé (hors tâche) |
-+| Substrate 1.0.0 du fork se comporte comme décrit sur l&#x27;isolation (fichiers, secrets, réseau) | #24 |</pre></details></section><section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/docs/runbook-live.md#L1">integration/kagent/docs/runbook-live.md:1</a><p>Run the guarded two-identity check</p><details><summary>Added source · 103 lines</summary><pre>diff --git a/integration/kagent/docs/runbook-live.md b/integration/kagent/docs/runbook-live.md
++| Substrate 1.0.0 du fork se comporte comme décrit sur l&#x27;isolation (fichiers, secrets, réseau) | #24 |</pre></details></section><section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/docs/runbook-live.md#L1">integration/kagent/docs/runbook-live.md:1</a><p>Run the guarded two-identity check</p><details><summary>Added source · 103 lines</summary><pre>diff --git a/integration/kagent/docs/runbook-live.md b/integration/kagent/docs/runbook-live.md
 new file mode 100644
-index 0000000..f3dbccf
+index 0000000..6858384
 --- /dev/null
 +++ b/integration/kagent/docs/runbook-live.md
 @@ -0,0 +1,103 @@
@@ -2054,7 +2086,7 @@ index 0000000..f3dbccf
 +node integration/kagent/bench/anonymize-capture.mjs capture-live/raw-exchanges.json integration/kagent/fixtures/live-&lt;date&gt;.json
 +```
 +
-+L’export ne conserve que les métadonnées autorisées (acteur de test, protocole, méthode, statut, nombre d’événements et classe d’erreur). Les messages, identifiants, claims et jetons sont omis. Relire le fichier avant de le committer.
++L’export ne conserve que les métadonnées autorisées (acteur de test, protocole, méthode, statut, nombre d’événements et classe d’erreur). Les messages, identifiants, claims et jetons sont omis. Choisir un nouveau fichier de destination. L’export refuse d’écraser un fichier existant, y compris le fichier source. Relire le résultat avant de le committer.
 +
 +## 7. Points à mesurer en plus (non automatisés)
 +
@@ -2094,12 +2126,12 @@ index 0000000..80ec941
 +node integration/kagent/bench/record-fixtures.mjs --write
 +```
 +
-+Le test de dérive compare les fichiers committés à un enregistrement frais. Les jetons du modèle ont des dates fixes pour que le résultat soit reproductible.</pre></details></section><section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/fixtures/a2a-cancel.json#L1">integration/kagent/fixtures/a2a-cancel.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 102 lines</summary><pre>diff --git a/integration/kagent/fixtures/a2a-cancel.json b/integration/kagent/fixtures/a2a-cancel.json
++Le test de dérive compare les fichiers committés à un enregistrement frais. Les jetons du modèle ont des dates fixes pour que le résultat soit reproductible.</pre></details></section><section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/fixtures/a2a-cancel.json#L1">integration/kagent/fixtures/a2a-cancel.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 128 lines</summary><pre>diff --git a/integration/kagent/fixtures/a2a-cancel.json b/integration/kagent/fixtures/a2a-cancel.json
 new file mode 100644
-index 0000000..18fff4a
+index 0000000..23a4617
 --- /dev/null
 +++ b/integration/kagent/fixtures/a2a-cancel.json
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,128 @@
 +{
 +  &quot;fixtureVersion&quot;: 1,
 +  &quot;provenance&quot;: &quot;synthetic-local-model&quot;,
@@ -2112,22 +2144,48 @@ index 0000000..18fff4a
 +    {
 +      &quot;step&quot;: &quot;a.slow_task_started&quot;,
 +      &quot;actor&quot;: &quot;A&quot;,
++      &quot;kind&quot;: &quot;grpc&quot;,
++      &quot;method&quot;: &quot;SessionService/CreateSession&quot;,
++      &quot;request&quot;: {
++        &quot;agent&quot;: {
++          &quot;namespace&quot;: &quot;kagent&quot;,
++          &quot;name&quot;: &quot;bench-agent&quot;
++        },
++        &quot;requestId&quot;: &quot;bench-slow&quot;,
++        &quot;name&quot;: &quot;bench-slow&quot;
++      },
++      &quot;response&quot;: {
++        &quot;session&quot;: {
++          &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;,
++          &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;,
++          &quot;creator&quot;: &quot;trusted-proxy:https://idp.example.invalid/realm|user-a&quot;,
++          &quot;name&quot;: &quot;bench-slow&quot;,
++          &quot;agent&quot;: {
++            &quot;namespace&quot;: &quot;kagent&quot;,
++            &quot;name&quot;: &quot;bench-agent&quot;
++          }
++        }
++      }
++    },
++    {
++      &quot;step&quot;: &quot;a.slow_task_started&quot;,
++      &quot;actor&quot;: &quot;A&quot;,
 +      &quot;kind&quot;: &quot;a2a&quot;,
 +      &quot;method&quot;: &quot;SendStreamingMessage&quot;,
 +      &quot;request&quot;: {
 +        &quot;jsonrpc&quot;: &quot;2.0&quot;,
-+        &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;,
++        &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000002&quot;,
 +        &quot;method&quot;: &quot;SendStreamingMessage&quot;,
 +        &quot;params&quot;: {
 +          &quot;message&quot;: {
-+            &quot;messageId&quot;: &quot;00000000-0000-4000-8000-000000000002&quot;,
++            &quot;messageId&quot;: &quot;00000000-0000-4000-8000-000000000003&quot;,
 +            &quot;role&quot;: &quot;ROLE_USER&quot;,
 +            &quot;parts&quot;: [
 +              {
 +                &quot;text&quot;: &quot;slow work&quot;
 +              }
 +            ],
-+            &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000003&quot;
++            &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;
 +          }
 +        }
 +      },
@@ -2135,24 +2193,24 @@ index 0000000..18fff4a
 +      &quot;events&quot;: [
 +        {
 +          &quot;jsonrpc&quot;: &quot;2.0&quot;,
-+          &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;,
++          &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000002&quot;,
 +          &quot;result&quot;: {
 +            &quot;task&quot;: {
 +              &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000004&quot;,
-+              &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000003&quot;,
++              &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;,
 +              &quot;status&quot;: {
 +                &quot;state&quot;: &quot;TASK_STATE_WORKING&quot;
 +              },
 +              &quot;history&quot;: [
 +                {
-+                  &quot;messageId&quot;: &quot;00000000-0000-4000-8000-000000000002&quot;,
++                  &quot;messageId&quot;: &quot;00000000-0000-4000-8000-000000000003&quot;,
 +                  &quot;role&quot;: &quot;ROLE_USER&quot;,
 +                  &quot;parts&quot;: [
 +                    {
 +                      &quot;text&quot;: &quot;slow work&quot;
 +                    }
 +                  ],
-+                  &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000003&quot;
++                  &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;
 +                }
 +              ],
 +              &quot;artifacts&quot;: []
@@ -2180,20 +2238,20 @@ index 0000000..18fff4a
 +        &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000005&quot;,
 +        &quot;result&quot;: {
 +          &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000004&quot;,
-+          &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000003&quot;,
++          &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;,
 +          &quot;status&quot;: {
 +            &quot;state&quot;: &quot;TASK_STATE_CANCELED&quot;
 +          },
 +          &quot;history&quot;: [
 +            {
-+              &quot;messageId&quot;: &quot;00000000-0000-4000-8000-000000000002&quot;,
++              &quot;messageId&quot;: &quot;00000000-0000-4000-8000-000000000003&quot;,
 +              &quot;role&quot;: &quot;ROLE_USER&quot;,
 +              &quot;parts&quot;: [
 +                {
 +                  &quot;text&quot;: &quot;slow work&quot;
 +                }
 +              ],
-+              &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000003&quot;
++              &quot;contextId&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;
 +            }
 +          ],
 +          &quot;artifacts&quot;: []
@@ -2663,12 +2721,12 @@ index 0000000..28a2cd9
 +      ]
 +    }
 +  ]
-+}</pre></details></section><section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/fixtures/cross-user-denied.json#L1">integration/kagent/fixtures/cross-user-denied.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 265 lines</summary><pre>diff --git a/integration/kagent/fixtures/cross-user-denied.json b/integration/kagent/fixtures/cross-user-denied.json
++}</pre></details></section><section id="f24"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/fixtures/cross-user-denied.json#L1">integration/kagent/fixtures/cross-user-denied.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 275 lines</summary><pre>diff --git a/integration/kagent/fixtures/cross-user-denied.json b/integration/kagent/fixtures/cross-user-denied.json
 new file mode 100644
-index 0000000..9fc34a0
+index 0000000..182429f
 --- /dev/null
 +++ b/integration/kagent/fixtures/cross-user-denied.json
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,275 @@
 +{
 +  &quot;fixtureVersion&quot;: 1,
 +  &quot;provenance&quot;: &quot;synthetic-local-model&quot;,
@@ -2715,7 +2773,7 @@ index 0000000..9fc34a0
 +      &quot;status&quot;: 200,
 +      &quot;response&quot;: {
 +        &quot;jsonrpc&quot;: &quot;2.0&quot;,
-+        &quot;id&quot;: null,
++        &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000002&quot;,
 +        &quot;error&quot;: {
 +          &quot;code&quot;: -32001,
 +          &quot;message&quot;: &quot;context not found&quot;
@@ -2748,7 +2806,7 @@ index 0000000..9fc34a0
 +      &quot;events&quot;: [
 +        {
 +          &quot;jsonrpc&quot;: &quot;2.0&quot;,
-+          &quot;id&quot;: null,
++          &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000004&quot;,
 +          &quot;error&quot;: {
 +            &quot;code&quot;: -32001,
 +            &quot;message&quot;: &quot;context not found&quot;
@@ -2772,7 +2830,7 @@ index 0000000..9fc34a0
 +      &quot;status&quot;: 200,
 +      &quot;response&quot;: {
 +        &quot;jsonrpc&quot;: &quot;2.0&quot;,
-+        &quot;id&quot;: null,
++        &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000006&quot;,
 +        &quot;error&quot;: {
 +          &quot;code&quot;: -32001,
 +          &quot;message&quot;: &quot;task not found&quot;
@@ -2795,7 +2853,7 @@ index 0000000..9fc34a0
 +      &quot;status&quot;: 200,
 +      &quot;response&quot;: {
 +        &quot;jsonrpc&quot;: &quot;2.0&quot;,
-+        &quot;id&quot;: null,
++        &quot;id&quot;: &quot;00000000-0000-4000-8000-000000000008&quot;,
 +        &quot;error&quot;: {
 +          &quot;code&quot;: -32001,
 +          &quot;message&quot;: &quot;task not found&quot;
@@ -2819,7 +2877,7 @@ index 0000000..9fc34a0
 +      &quot;events&quot;: [
 +        {
 +          &quot;jsonrpc&quot;: &quot;2.0&quot;,
-+          &quot;id&quot;: null,
++          &quot;id&quot;: &quot;00000000-0000-4000-8000-00000000000a&quot;,
 +          &quot;error&quot;: {
 +            &quot;code&quot;: -32001,
 +            &quot;message&quot;: &quot;task not found&quot;
@@ -2867,7 +2925,7 @@ index 0000000..9fc34a0
 +      &quot;status&quot;: 200,
 +      &quot;response&quot;: {
 +        &quot;jsonrpc&quot;: &quot;2.0&quot;,
-+        &quot;id&quot;: null,
++        &quot;id&quot;: &quot;00000000-0000-4000-8000-00000000000b&quot;,
 +        &quot;error&quot;: {
 +          &quot;code&quot;: -32001,
 +          &quot;message&quot;: &quot;task not found&quot;
@@ -2928,17 +2986,27 @@ index 0000000..9fc34a0
 +              &quot;namespace&quot;: &quot;kagent&quot;,
 +              &quot;name&quot;: &quot;bench-agent&quot;
 +            }
++          },
++          {
++            &quot;id&quot;: &quot;00000000-0000-4000-8000-00000000000e&quot;,
++            &quot;contextId&quot;: &quot;00000000-0000-4000-8000-00000000000e&quot;,
++            &quot;creator&quot;: &quot;trusted-proxy:https://idp.example.invalid/realm|user-a&quot;,
++            &quot;name&quot;: &quot;bench-slow&quot;,
++            &quot;agent&quot;: {
++              &quot;namespace&quot;: &quot;kagent&quot;,
++              &quot;name&quot;: &quot;bench-agent&quot;
++            }
 +          }
 +        ]
 +      }
 +    }
 +  ]
-+}</pre></details></section><section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/4eb10511026e69fa12766f276a974dfe50e8786e/integration/kagent/fixtures/grpc-sessions.json#L1">integration/kagent/fixtures/grpc-sessions.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 124 lines</summary><pre>diff --git a/integration/kagent/fixtures/grpc-sessions.json b/integration/kagent/fixtures/grpc-sessions.json
++}</pre></details></section><section id="f25"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/fixtures/grpc-sessions.json#L1">integration/kagent/fixtures/grpc-sessions.json:1</a><p>Synthetic example from the local model</p><details><summary>Added source · 134 lines</summary><pre>diff --git a/integration/kagent/fixtures/grpc-sessions.json b/integration/kagent/fixtures/grpc-sessions.json
 new file mode 100644
-index 0000000..7877f06
+index 0000000..278e59a
 --- /dev/null
 +++ b/integration/kagent/fixtures/grpc-sessions.json
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,134 @@
 +{
 +  &quot;fixtureVersion&quot;: 1,
 +  &quot;provenance&quot;: &quot;synthetic-local-model&quot;,
@@ -3057,17 +3125,27 @@ index 0000000..7877f06
 +      &quot;kind&quot;: &quot;grpc&quot;,
 +      &quot;method&quot;: &quot;SessionService/DeleteSession&quot;,
 +      &quot;request&quot;: {
++        &quot;sessionId&quot;: &quot;00000000-0000-4000-8000-000000000002&quot;
++      },
++      &quot;response&quot;: {}
++    },
++    {
++      &quot;step&quot;: &quot;a.delete_own&quot;,
++      &quot;actor&quot;: &quot;A&quot;,
++      &quot;kind&quot;: &quot;grpc&quot;,
++      &quot;method&quot;: &quot;SessionService/DeleteSession&quot;,
++      &quot;request&quot;: {
 +        &quot;sessionId&quot;: &quot;00000000-0000-4000-8000-000000000001&quot;
 +      },
 +      &quot;response&quot;: {}
 +    }
 +  ]
-+}</pre></details></section><section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/test/adapters.test.mjs#L17">integration/kagent/test/adapters.test.mjs:17</a><p>Check transport adapters and redaction</p><details><summary>Added source · 206 lines</summary><pre>diff --git a/integration/kagent/test/adapters.test.mjs b/integration/kagent/test/adapters.test.mjs
++}</pre></details></section><section id="f26"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/test/adapters.test.mjs#L17">integration/kagent/test/adapters.test.mjs:17</a><p>Check transport adapters and redaction</p><details><summary>Added source · 230 lines</summary><pre>diff --git a/integration/kagent/test/adapters.test.mjs b/integration/kagent/test/adapters.test.mjs
 new file mode 100644
-index 0000000..89128d2
+index 0000000..06dc095
 --- /dev/null
 +++ b/integration/kagent/test/adapters.test.mjs
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,230 @@
 +import { test } from &quot;node:test&quot;;
 +import assert from &quot;node:assert/strict&quot;;
 +
@@ -3148,10 +3226,10 @@ index 0000000..89128d2
 +});
 +
 +test(&quot;grpcurl errors map onto the bench&#x27;s denial classes&quot;, () =&gt; {
-+  assert.equal(classifyGrpcurlError(&quot;ERROR:\n  Code: PermissionDenied\n  Message: x&quot;), &quot;permission_denied&quot;);
-+  assert.equal(classifyGrpcurlError(&quot;Code: NotFound&quot;), &quot;not_found&quot;);
-+  assert.equal(classifyGrpcurlError(&quot;Code: Unauthenticated&quot;), &quot;unauthenticated&quot;);
-+  assert.equal(classifyGrpcurlError(&quot;ERROR:\n  Code: Unavailable\n  Message: nested Code: PermissionDenied&quot;), &quot;other&quot;);
++  assert.equal(classifyGrpcurlError(&quot;ERROR:\n  Code: PermissionDenied\n  Message: x&quot;, 71), &quot;permission_denied&quot;);
++  assert.equal(classifyGrpcurlError(&quot;Code: NotFound&quot;, 69), &quot;not_found&quot;);
++  assert.equal(classifyGrpcurlError(&quot;Code: Unauthenticated&quot;, 80), &quot;unauthenticated&quot;);
++  assert.equal(classifyGrpcurlError(&quot;ERROR:\n  Code: Unavailable\n  Message: nested Code: PermissionDenied&quot;, 71), &quot;other&quot;);
 +  assert.equal(classifyGrpcurlError(&quot;boom&quot;), &quot;other&quot;);
 +});
 +
@@ -3164,7 +3242,7 @@ index 0000000..89128d2
 +    if (args.length === 1 &amp;&amp; args[0] === &quot;-help&quot;) return { code: 0, stdout: &quot;&quot;, stderr: help };
 +    onCall?.(args);
 +    if (args.at(-1).endsWith(&quot;/GetSession&quot;)) {
-+      return { code: 1, stdout: &quot;&quot;, stderr: &quot;Code: PermissionDenied\nMessage: nope&quot; };
++      return { code: 71, stdout: &quot;&quot;, stderr: &quot;Code: PermissionDenied\nMessage: nope&quot; };
 +    }
 +    return { code: 0, stdout: &#x27;{&quot;session&quot;:{&quot;id&quot;:&quot;s1&quot;,&quot;contextId&quot;:&quot;s1&quot;}}&#x27;, stderr: &quot;&quot; };
 +  };
@@ -3256,7 +3334,7 @@ index 0000000..89128d2
 +import { startFakeKagent } from &quot;../bench/lib/fake-kagent.mjs&quot;;
 +import { A2AError, textMessage } from &quot;../bench/lib/a2a-client.mjs&quot;;
 +
-+test(&quot;a2a client: a refusal returned as plain JSON before streaming surfaces as an rpc error, not an empty stream&quot;, async () =&gt; {
++test(&quot;a2a client: a refusal returned as plain JSON before streaming identifies a hidden task&quot;, async () =&gt; {
 +  const fake = await startFakeKagent({});
 +  try {
 +    const target = fake.target();
@@ -3268,17 +3346,41 @@ index 0000000..89128d2
 +      async () =&gt; {
 +        for await (const event of open) assert.fail(`unexpected event ${JSON.stringify(event)}`);
 +      },
-+      (e) =&gt; e instanceof A2AError &amp;&amp; e.kind === &quot;rpc_error&quot;,
++      (e) =&gt; e instanceof A2AError &amp;&amp; e.kind === &quot;not_found&quot;,
 +    );
 +  } finally {
 +    await fake.close();
 +  }
-+});</pre></details></section><section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/test/cli-live.test.mjs#L31">integration/kagent/test/cli-live.test.mjs:31</a><p>Check the guarded live entry point</p><details><summary>Added source · 94 lines</summary><pre>diff --git a/integration/kagent/test/cli-live.test.mjs b/integration/kagent/test/cli-live.test.mjs
++});
++
++test(&quot;grpcurl: killed and inconsistent exits cannot establish denial&quot;, () =&gt; {
++  for (const code of [null, 1, 69]) {
++    assert.equal(classifyGrpcurlError(&quot;Code: PermissionDenied&quot;, code), &quot;other&quot;);
++  }
++});
++
++test(&quot;session lists include later pages for both scopes and reject looping cursors&quot;, async () =&gt; {
++  for (const allCreators of [false, true]) {
++    let repeat = false;
++    const exec = async (args) =&gt; {
++      if (args[0] === &quot;-help&quot;) return { code: 0, stdout: HELP_WITH_EXPAND };
++      const body = JSON.parse(args[args.indexOf(&quot;-d&quot;) + 1]);
++      assert.equal(Boolean(body.allCreators), allCreators);
++      const next = body.page?.pageToken === &quot;next&quot;;
++      const page = next &amp;&amp; !repeat ? {} : { nextPageToken: &quot;next&quot; };
++      return { code: 0, stdout: JSON.stringify({ sessions: [{ id: next ? &quot;hidden&quot; : &quot;first&quot; }], page }) };
++    };
++    const api = new GrpcurlSessionsApi({ endpoint: &quot;https://h.test&quot;, protoset: &quot;p&quot;, exec });
++    assert.deepEqual((await api.listSessions({ allCreators })).map((s) =&gt; s.id), [&quot;first&quot;, &quot;hidden&quot;]);
++    repeat = true;
++    await assert.rejects(api.listSessions({ allCreators }), (e) =&gt; e.code === &quot;other&quot;);
++  }
++});</pre></details></section><section id="f27"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/test/cli-live.test.mjs#L31">integration/kagent/test/cli-live.test.mjs:31</a><p>Check the guarded live entry point</p><details><summary>Added source · 121 lines</summary><pre>diff --git a/integration/kagent/test/cli-live.test.mjs b/integration/kagent/test/cli-live.test.mjs
 new file mode 100644
-index 0000000..fc0e867
+index 0000000..edcee77
 --- /dev/null
 +++ b/integration/kagent/test/cli-live.test.mjs
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,121 @@
 +import { mkdtempSync, readFileSync, rmSync, writeFileSync } from &quot;node:fs&quot;;
 +import { tmpdir } from &quot;node:os&quot;;
 +import path from &quot;node:path&quot;;
@@ -3369,6 +3471,33 @@ index 0000000..fc0e867
 +    writeFileSync(file, &quot;existing&quot;);
 +    await assert.rejects(main([&quot;--target&quot;, &quot;local-model&quot;, &quot;--capture&quot;, dir], {}, io()), { code: &quot;EEXIST&quot; });
 +    assert.equal(readFileSync(file, &quot;utf8&quot;), &quot;existing&quot;);
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test(&quot;live adapter recognizes only correlated A2A task-not-found errors&quot;, async () =&gt; {
++  for (const extra of [{}, { id: null }, { result: {} }, { jsonrpc: &quot;1.0&quot; }, { error: { code: -32001 } }]) {
++    const fetchImpl = async (_, init) =&gt; Response.json({
++      jsonrpc: &quot;2.0&quot;, id: JSON.parse(init.body).id, error: { code: -32001, message: &quot;invisible&quot; }, ...extra,
++    });
++    const api = buildLiveTarget(liveEnv, { fetchImpl }).clients(&quot;B&quot;).a2a;
++    const expected = Object.keys(extra).length ? &quot;rpc_error&quot; : &quot;not_found&quot;;
++    await assert.rejects(api.getTask(&quot;task&quot;), (error) =&gt; error.kind === expected);
++    await assert.rejects(api.subscribeToTask(&quot;task&quot;).next(), (error) =&gt; error.kind === expected);
++  }
++});
++
++test(&quot;anonymized export cannot overwrite its input&quot;, async () =&gt; {
++  const { spawnSync } = await import(&quot;node:child_process&quot;);
++  const { fileURLToPath } = await import(&quot;node:url&quot;);
++  const dir = mkdtempSync(path.join(tmpdir(), &quot;kagent-export-&quot;));
++  const file = path.join(dir, &quot;raw.json&quot;);
++  try {
++    writeFileSync(file, &quot;[]&quot;);
++    const result = spawnSync(process.execPath, [fileURLToPath(new URL(&quot;../bench/anonymize-capture.mjs&quot;, import.meta.url)), file, file]);
++    assert.equal(result.status, 1);
++    assert.equal(readFileSync(file, &quot;utf8&quot;), &quot;[]&quot;);
 +  } finally {
 +    rmSync(dir, { recursive: true, force: true });
 +  }
@@ -3672,12 +3801,12 @@ index 0000000..975ecb7
 +  const parsed = [];
 +  for await (const ev of parseSse(new Response(wire).body)) parsed.push(JSON.parse(ev.data));
 +  assert.deepEqual(parsed, stream.events);
-+});</pre></details></section><section id="f31"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0004a7125dcf65c45d7734ddba681f7706d4eef0/integration/kagent/test/scenario.test.mjs#L23">integration/kagent/test/scenario.test.mjs:23</a><p>Detect incorrect access and inconclusive transport failures</p><details><summary>Added source · 130 lines</summary><pre>diff --git a/integration/kagent/test/scenario.test.mjs b/integration/kagent/test/scenario.test.mjs
++});</pre></details></section><section id="f31"><a href="https://github.com/pcolson-inherent/OpenHands/blob/679a23553ae3fc48157e925987bbbd89cf71fe21/integration/kagent/test/scenario.test.mjs#L23">integration/kagent/test/scenario.test.mjs:23</a><p>Detect incorrect access and inconclusive transport failures</p><details><summary>Added source · 146 lines</summary><pre>diff --git a/integration/kagent/test/scenario.test.mjs b/integration/kagent/test/scenario.test.mjs
 new file mode 100644
-index 0000000..11043ce
+index 0000000..f61b21c
 --- /dev/null
 +++ b/integration/kagent/test/scenario.test.mjs
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,146 @@
 +// A/B scenario run against the local reference model of kagent v1.0.2
 +// semantics. The default model must fail the gate; each negative control
 +// must make the scenario BLOCK, which proves the bench can detect the
@@ -3804,6 +3933,22 @@ index 0000000..11043ce
 +    const report = await runScenario({ target });
 +    assert.equal(report.verdict.gate, &quot;BLOCKED&quot;);
 +    assert.ok(failed(report).includes(&quot;control.b_own_session&quot;));
++  } finally {
++    await fake.close();
++  }
++});
++
++test(&quot;the pending approval and cancellable task use separate sessions&quot;, async () =&gt; {
++  const fake = await startFakeKagent({ authorizer: &quot;deny-all-creators&quot; });
++  try {
++    let step;
++    const ids = new Map();
++    const target = fake.target({ onExchange: (entry) =&gt; {
++      if (entry.method === &quot;SendStreamingMessage&quot;) ids.set(step, entry.request.params.message.contextId);
++    } });
++    await runScenario({ target, onStep: (id) =&gt; { step = id; } });
++    assert.ok(ids.get(&quot;a.approval_pending&quot;) &amp;&amp; ids.get(&quot;a.slow_task_started&quot;));
++    assert.notEqual(ids.get(&quot;a.approval_pending&quot;), ids.get(&quot;a.slow_task_started&quot;));
 +  } finally {
 +    await fake.close();
 +  }
