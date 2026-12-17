@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Ownership at commit</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Migration 0001</b><a href="#f0">README.md · +109</a><a href="#f1">0001_identity_tenancy.down.sql · +13</a><a href="#f2">0001_identity_tenancy.up.sql · +249</a><a href="#f3">run-tests.sh · +71</a><a href="#f4">test_0001_identity_tenancy.sql · +438</a><a href="#f5">test_0001_owner_concurrency.sh · +219</a><a href="#f6">test_0001_reapply.sql · +21</a><a href="#f7">test_0001_rollback.sql · +57</a></nav><main><small>OPENHANDS / GATEWAY · ISSUE 4</small>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav><b>Migration 0001</b><a href="#f0">README.md · +109</a><a href="#f1">0001_identity_tenancy.down.sql · +13</a><a href="#f2">0001_identity_tenancy.up.sql · +249</a><a href="#f3">run-tests.sh · +71</a><a href="#f4">test_0001_identity_tenancy.sql · +438</a><a href="#f5">test_0001_owner_concurrency.sh · +236</a><a href="#f6">test_0001_reapply.sql · +21</a><a href="#f7">test_0001_rollback.sql · +57</a></nav><main><small>OPENHANDS / GATEWAY · ISSUE 4</small>
 <h1>Who owns the space at commit?</h1>
 <p>Two issuers can both send subject 42. A unique pair of issuer and subject identifies each account. Membership links its UUID to a tenant. A partial unique index limits a user to one personal tenant, whose only member must be that owner.</p>
 <svg viewBox="0 0 720 205" role="img" aria-label="Two concurrent group owner removals serialize on one tenant row. The second transaction fails.">
@@ -924,12 +924,12 @@ index 0000000..71413b3
 +$$;
 +
 +SELECT &#x27;PASS: identity, tenancy and membership invariants&#x27;;</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1c8fefc3b9ad9a3cb2a0997bd6f5be2e5446d91c/gateway/migrations/tests/test_0001_owner_concurrency.sh#L2">gateway/migrations/tests/test_0001_owner_concurrency.sh:2</a><details><summary>Added source · 219 lines</summary><pre>diff --git a/gateway/migrations/tests/test_0001_owner_concurrency.sh b/gateway/migrations/tests/test_0001_owner_concurrency.sh
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/13b8a790d6c49171c9afbcb0ec3363498ec8959f/gateway/migrations/tests/test_0001_owner_concurrency.sh#L2">gateway/migrations/tests/test_0001_owner_concurrency.sh:2</a><details><summary>Added source · 236 lines</summary><pre>diff --git a/gateway/migrations/tests/test_0001_owner_concurrency.sh b/gateway/migrations/tests/test_0001_owner_concurrency.sh
 new file mode 100755
-index 0000000..b34e780
+index 0000000..2f60509
 --- /dev/null
 +++ b/gateway/migrations/tests/test_0001_owner_concurrency.sh
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,236 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +
@@ -1031,12 +1031,12 @@ index 0000000..b34e780
 +  local rc_one=0
 +  local rc_two=0
 +  timeout 20 docker exec -i &quot;${CONTAINER_ID}&quot; \
-+    psql -X -v ON_ERROR_STOP=1 -U postgres -d gateway_test \
++    psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U postgres -d gateway_test \
 +    &lt; &quot;${TMP_DIR}/${label}_1.sql&quot; \
 +    &gt; &quot;${TMP_DIR}/${label}_1.log&quot; 2&gt;&amp;1 &amp;
 +  local pid_one=$!
 +  timeout 20 docker exec -i &quot;${CONTAINER_ID}&quot; \
-+    psql -X -v ON_ERROR_STOP=1 -U postgres -d gateway_test \
++    psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U postgres -d gateway_test \
 +    &lt; &quot;${TMP_DIR}/${label}_2.sql&quot; \
 +    &gt; &quot;${TMP_DIR}/${label}_2.log&quot; 2&gt;&amp;1 &amp;
 +  local pid_two=$!
@@ -1057,6 +1057,23 @@ index 0000000..b34e780
 +    cat &quot;${TMP_DIR}/${label}_1.log&quot; &quot;${TMP_DIR}/${label}_2.log&quot; &gt;&amp;2
 +    fail &quot;${label}: both concurrent owner removals committed&quot;
 +  fi
++  # With ON_ERROR_STOP a SQL script error exits 3. A timeout or a lost
++  # connection cannot establish the ownership invariant.
++  local loser=1 rc=&quot;${rc_one}&quot; expected
++  if (( rc_one == 0 )); then
++    loser=2
++    rc=&quot;${rc_two}&quot;
++  fi
++  case &quot;${isolation}&quot; in
++    &quot;READ COMMITTED&quot;) expected=23514 ;;
++    &quot;REPEATABLE READ&quot;) expected=40001 ;;
++    *) fail &quot;unsupported isolation level: ${isolation}&quot; ;;
++  esac
++  if [[ &quot;${rc}&quot; -ne 3 ]] || ! grep -Eq &quot;^ERROR:[[:space:]]+${expected}:&quot; &quot;${TMP_DIR}/${label}_${loser}.log&quot;; then
++    cat &quot;${TMP_DIR}/${label}_${loser}.log&quot; &gt;&amp;2
++    fail &quot;${label}: expected psql exit 3 with SQLSTATE ${expected}, got exit ${rc}&quot;
++  fi
++
 +}
 +
 +assert_owner_count() {
