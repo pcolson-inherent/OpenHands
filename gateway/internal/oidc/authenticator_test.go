@@ -726,3 +726,21 @@ func TestLoginLimitIsPerPeerAndExpires(t *testing.T) {
 	e.clock.Advance(time.Minute)
 	login("192.0.2.1:5678", http.StatusFound)
 }
+
+func TestLoginBudgetAcrossPeers(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.LoginStartsPerPeer = 1; c.LoginStartsTotal = 2 })
+	for i, tc := range []struct {
+		peer string
+		want int
+	}{
+		{"192.0.2.1:123", 302}, {"192.0.2.1:123", 429}, {"192.0.2.2:123", 302}, {"192.0.2.3:123", 429},
+	} {
+		r := httptest.NewRequest(http.MethodGet, e.loginURL(""), nil)
+		r.RemoteAddr = tc.peer
+		w := httptest.NewRecorder()
+		e.auth.LoginHandler().ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("request %d got %d want %d", i, w.Code, tc.want)
+		}
+	}
+}

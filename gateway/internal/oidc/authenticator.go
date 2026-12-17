@@ -94,10 +94,11 @@ func (a *Authenticator) discover() (*provider, error) {
 type loginWindow struct {
 	mu     sync.Mutex
 	until  time.Time
+	total  int
 	counts map[netip.Addr]int
 }
 
-func (l *loginWindow) allow(remote string, now time.Time) bool {
+func (l *loginWindow) allow(remote string, now time.Time, perPeer, total int) bool {
 	peer, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return false
@@ -107,12 +108,14 @@ func (l *loginWindow) allow(remote string, now time.Time) bool {
 	defer l.mu.Unlock()
 	if !now.Before(l.until) {
 		l.until = now.Add(time.Minute)
+		l.total = 0
 		l.counts = make(map[netip.Addr]int)
 	}
 	n := l.counts[ip]
-	if n >= 60 || (n == 0 && len(l.counts) >= 10000) {
+	if n >= perPeer || l.total >= total {
 		return false
 	}
+	l.total++
 	l.counts[ip] = n + 1
 	return true
 }
@@ -125,7 +128,7 @@ func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	if !a.starts.allow(r.RemoteAddr, a.cfg.Now()) {
+	if !a.starts.allow(r.RemoteAddr, a.cfg.Now(), a.cfg.LoginStartsPerPeer, a.cfg.LoginStartsTotal) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "too many login attempts", http.StatusTooManyRequests)
 		return

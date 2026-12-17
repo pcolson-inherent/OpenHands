@@ -37,6 +37,9 @@ type Config struct {
 	DefaultReturnTo string
 	// TransactionTTL bounds the time between /login and /callback. Defaults to 10 minutes.
 	TransactionTTL time.Duration
+	// Login budgets per minute per replica. Zero selects the defaults.
+	LoginStartsPerPeer int
+	LoginStartsTotal   int
 	// Store defaults to an in-memory store (single replica only).
 	Store TransactionStore
 	// AllowInsecureCookies drops the Secure attribute and the __Secure- prefix
@@ -69,6 +72,12 @@ func (c *Config) applyDefaults() {
 	if c.TransactionTTL <= 0 {
 		c.TransactionTTL = 10 * time.Minute
 	}
+	if c.LoginStartsPerPeer == 0 {
+		c.LoginStartsPerPeer = 60
+	}
+	if c.LoginStartsTotal == 0 {
+		c.LoginStartsTotal = 800
+	}
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: 10 * time.Second}
 	}
@@ -84,6 +93,9 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) validate() error {
+	if c.LoginStartsPerPeer < 1 || c.LoginStartsTotal < c.LoginStartsPerPeer {
+		return errors.New("oidc: login limits require 0 < per-peer <= total")
+	}
 	if c.ClientID == "" {
 		return errors.New("oidc: ClientID is required")
 	}
