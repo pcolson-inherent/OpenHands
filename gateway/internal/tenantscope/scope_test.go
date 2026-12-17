@@ -740,7 +740,16 @@ func TestCacheRefilledBeforeCommit(t *testing.T) {
 			return err
 		}
 		cache.Invalidate(w)
+		cache.Invalidate(w) // repeat invalidation must release with this one scope
+		pending, err := titlesIn(ctx, w)
+		if err != nil {
+			return err
+		}
+		cache.Set(w, "notes", pending)
 		return sc.Run(ctx, read, func(ctx context.Context, r *tenantscope.Scope) error {
+			if _, ok := cache.Get(r, "notes"); ok {
+				t.Error("uncommitted value visible through cache")
+			}
 			before, err := titlesIn(ctx, r)
 			if err != nil {
 				return err
@@ -749,6 +758,9 @@ func TestCacheRefilledBeforeCommit(t *testing.T) {
 				t.Fatal("uncommitted note visible")
 			}
 			cache.Set(r, "notes", before)
+			if _, ok := cache.Get(r, "notes"); ok {
+				t.Error("refill visible while invalidation pending")
+			}
 			return nil
 		})
 	})
@@ -762,6 +774,10 @@ func TestCacheRefilledBeforeCommit(t *testing.T) {
 		after, err := titlesIn(ctx, r)
 		if !slices.Equal(after, []string{"new"}) {
 			t.Error("missing committed note")
+		}
+		cache.Set(r, "notes", after)
+		if _, ok := cache.Get(r, "notes"); !ok {
+			t.Error("cache still blocked after commit")
 		}
 		return err
 	})
@@ -784,6 +800,50 @@ func TestBoundedScopeAndEmptyCursor(t *testing.T) {
 		return nil
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCacheWaitsForLastInvalidatingScopeOnRollback(t *testing.T) {
+	e := newEnv(t, 2)
+	id := ident("alice")
+	team := e.group(t, e.user(t, "alice"))
+	sc := newScoper(t, e, provision.PolicyGroups, neverArchived)
+	cache, err := tenantscope.NewCache[int](1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := request(id, team, access.ActionSessionList)
+	abort := errors.New("abort")
+	err = sc.Run(context.Background(), req, func(ctx context.Context, w *tenantscope.Scope) error {
+		cache.Invalidate(w)
+		if err := sc.Run(ctx, req, func(_ context.Context, w2 *tenantscope.Scope) error {
+			cache.Invalidate(w2)
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := sc.Run(ctx, req, func(_ context.Context, r *tenantscope.Scope) error {
+			cache.Set(r, "count", 1)
+			if _, ok := cache.Get(r, "count"); ok {
+				t.Error("early refill after only one writer committed")
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	if err := sc.Run(context.Background(), req, func(_ context.Context, r *tenantscope.Scope) error {
+		cache.Set(r, "count", 2)
+		if n, ok := cache.Get(r, "count"); !ok || n != 2 {
+			t.Error("rollback did not restore cache fills")
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 }

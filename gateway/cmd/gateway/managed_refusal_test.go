@@ -250,6 +250,14 @@ func TestGroupScopeRequiresMembershipTrigger(t *testing.T) {
 	if err := requireSchema(context.Background(), db.DB, "both"); err == nil {
 		t.Error("disabled membership trigger accepted")
 	}
+	if _, err := db.DB.Exec(`DROP TRIGGER memberships_membership_invariant ON memberships;
+        CREATE CONSTRAINT TRIGGER memberships_membership_invariant AFTER INSERT ON memberships
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION enforce_tenant_membership_invariants()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireSchema(context.Background(), db.DB, "both"); err == nil {
+		t.Error("insert-only trigger accepted")
+	}
 }
 
 func TestGroupScopeRequiresRowLockPrivilege(t *testing.T) {
@@ -274,6 +282,12 @@ func TestGroupScopeRequiresRowLockPrivilege(t *testing.T) {
 	}
 	exec("RESET ROLE")
 	exec("GRANT UPDATE (archived_at) ON tenants TO " + role)
+	exec("SET ROLE " + role)
+	if err := requireSchema(ctx, db.DB, "both"); err == nil {
+		t.Error("missing UPDATE on lock_version accepted")
+	}
+	exec("RESET ROLE")
+	exec("GRANT UPDATE (lock_version) ON tenants TO " + role)
 	exec("SET ROLE " + role)
 	if err := requireSchema(ctx, db.DB, "both"); err != nil {
 		t.Fatal(err)

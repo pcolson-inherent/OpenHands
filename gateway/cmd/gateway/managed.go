@@ -211,16 +211,17 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
 		}
 	}
 	if policy != provision.PolicyPersonal {
-		const canLock = `SELECT has_table_privilege('tenants', 'UPDATE')
-        OR has_any_column_privilege('tenants', 'UPDATE')`
+		const canLock = `SELECT has_column_privilege('tenants', 'lock_version', 'UPDATE')`
 		var ok bool
 		if err := db.QueryRowContext(ctx, canLock).Scan(&ok); err != nil || !ok {
-			return errors.New("group locking requires UPDATE on a tenants column")
+			return errors.New("group locking requires UPDATE on tenants.lock_version")
 		}
+		// tgtype 29 = row-level AFTER INSERT (4), DELETE (8) and UPDATE (16), plus ROW (1).
 		const guard = `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
         WHERE tgrelid = 'memberships'::regclass
           AND tgname = 'memberships_membership_invariant'
-          AND tgenabled IN ('O','A')
+          AND tgenabled IN ('O','A') AND tgtype = 29
+          AND tgdeferrable AND tginitdeferred AND tgqual IS NULL AND tgattr = ''::int2vector
           AND tgfoid = 'enforce_tenant_membership_invariants()'::regprocedure)`
 		if err := db.QueryRowContext(ctx, guard).Scan(&ok); err != nil || !ok {
 			return errors.New("group locking requires the membership invariant trigger")

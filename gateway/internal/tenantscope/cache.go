@@ -41,7 +41,8 @@ type cacheKey struct {
 type Cache[V any] struct {
 	mu      sync.Mutex
 	max     int
-	barrier time.Time // reject late fills from readers started before cleanup
+	barrier time.Time         // reject late fills from readers started before cleanup
+	pending map[tenant.ID]int // invalidating scopes, released on commit or rollback
 	entries map[cacheKey]V
 	order   []cacheKey // insertion order, oldest first
 }
@@ -51,7 +52,7 @@ func NewCache[V any](max int) (*Cache[V], error) {
 	if max < 1 {
 		return nil, errors.New("tenantscope: cache capacity must be at least 1")
 	}
-	return &Cache[V]{max: max, entries: make(map[cacheKey]V)}, nil
+	return &Cache[V]{max: max, pending: make(map[tenant.ID]int), entries: make(map[cacheKey]V)}, nil
 }
 
 // Get returns the value stored by this tenant and account under key. A closed
@@ -78,7 +79,7 @@ func (c *Cache[V]) Set(s *Scope, key string, v V) {
 	k := cacheKey{s.tenant, s.actor, s.epoch, key}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if s.closed.Load() || !s.started.After(c.barrier) {
+	if s.closed.Load() || c.pending[k.tenant] != 0 || !s.started.After(c.barrier) {
 		return
 	}
 	kept := c.order[:0]
@@ -100,23 +101,32 @@ func (c *Cache[V]) Set(s *Scope, key string, v V) {
 	c.entries[k] = v
 }
 
-// Invalidate drops every entry of the scope's tenant, for every account. The
-// entries of other tenants are untouched.
+// Invalidate evicts this tenant and blocks fills until every invalidating
+// transaction finishes. Call it before building cacheable data from a write.
 func (c *Cache[V]) Invalidate(s *Scope) {
+	id := s.tenant
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	if s.closed.Load() {
 		return
 	}
-	id := s.tenant
-	s.invalidations.Store(c, func() { c.drop(id, true) })
-	c.drop(id, false)
-}
-
-func (c *Cache[V]) drop(id tenant.ID, finished bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// A single watermark bounds memory regardless of tenant count. Overlapping
-	// readers in other tenants may skip a fill but keep their existing entries.
-	if finished {
+	if s.invalidations == nil {
+		s.invalidations = make(map[any]func())
+	}
+	if _, already := s.invalidations[c]; already {
+		return
+	}
+	c.pending[id]++
+	s.invalidations[c] = func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.pending[id]--
+		if c.pending[id] == 0 {
+			delete(c.pending, id)
+		}
+		// Readers that started before the commit may still hold stale data.
 		c.barrier = time.Now()
 	}
 	kept := c.order[:0]

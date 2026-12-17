@@ -173,11 +173,14 @@ func (s *Scoper) Run(ctx context.Context, req Request, fn func(context.Context, 
 	defer func() {
 		scope.closed.Store(true)
 		_ = tx.Rollback()
-		// Clear refills after the transaction ends, including ambiguous commit failures.
-		scope.invalidations.Range(func(_, cleanup any) bool {
-			cleanup.(func())()
-			return true
-		})
+		// Release fills after commit, rollback or an ambiguous commit error.
+		scope.cleanupMu.Lock()
+		cleanups := scope.invalidations
+		scope.invalidations = nil
+		scope.cleanupMu.Unlock()
+		for _, cleanup := range cleanups {
+			cleanup()
+		}
 	}()
 
 	adm, err := s.admit(ctx, tx, req)
@@ -334,7 +337,8 @@ type Scope struct {
 	key           []byte
 	closed        atomic.Bool
 	started       time.Time
-	invalidations sync.Map // one cleanup per cache touched by this transaction
+	cleanupMu     sync.Mutex
+	invalidations map[any]func() // one cleanup per cache touched by this transaction
 }
 
 // Tenant is the tenant of the request.

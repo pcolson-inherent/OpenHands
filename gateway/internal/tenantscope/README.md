@@ -49,7 +49,10 @@ SQL ouvert par lui ne renvoie plus de ligne.
 - `Cache[V]` est une valeur de l'appelant, de capacité bornée, clé
   `(tenant, compte, droits, clé)`. Elle n'est lisible et écrivable que par un `Scope`
   ouvert : un compte refusé ou révoqué ne l'atteint jamais. `Invalidate(scope)`
-  vide les entrées du tenant immédiatement puis à la fin de la transaction.
+  vide immédiatement les entrées du tenant. Appeler cette méthode avant de
+  publier des données issues d’une écriture. Le cache refuse tout remplissage
+  du tenant tant qu’une transaction ayant invalidé ses entrées reste ouverte,
+  y compris pendant la validation ou l’annulation de cette transaction.
   Les lecteurs déjà ouverts ne peuvent plus repeupler ce cache après la purge.
   La protection est locale au processus. Pour des données modifiables entre
   réplicas, inclure une version de ressource fiable dans la clé.
@@ -203,8 +206,11 @@ curseur de 32 octets au moins. Le rôle de la gateway doit avoir `UPDATE
   l'ouverture du scope, protégée par ce verrou pour les écritures SQL ; une
   connexion kagent ou un flux déjà ouvert doit être coupé par son propriétaire.
 - Au démarrage, les politiques `groups` et `both` exigent le déclencheur
-  `memberships_membership_invariant` actif et le droit de mise à jour sur
-  au moins une colonne de `tenants` pour permettre le verrou partagé.
+  `memberships_membership_invariant` actif après chaque insertion, modification
+  et suppression de ligne. Le contrôle vérifie la fonction référencée, le report
+  par défaut et l’absence de filtre. Le contenu de la fonction relève des migrations.
+  Le rôle doit pouvoir modifier `tenants.lock_version` pour les écritures du
+  déclencheur et le verrou partagé.
 - Le rôle de test n'a que `SELECT` sur les tables d'identité et `UPDATE (archived_at)`
   sur `tenants` : les privilèges de production sont ceux du rôle de la gateway.
 - L'adhésion est vérifiée à l'ouverture du scope. Une révocation pendant une
