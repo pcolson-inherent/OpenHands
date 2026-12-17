@@ -1,9 +1,9 @@
 # audit
 
 Journal structuré des décisions d'accès et des événements d'administration du
-mode géré (issue #27). Ce paquet est le cœur : il ne contient ni route, ni
-migration, ni accès réseau. Le stockage durable et l'autorisation réelle sont
-des interfaces étroites que l'issue #12 raccordera.
+mode géré (issue #27). Le cœur valide les événements et contrôle les lectures.
+Le sous-paquet `pgstore` fournit le stockage PostgreSQL et la lecture des
+adhésions. Les routes et la tâche de purge restent à raccorder.
 
 ## Ce qu'un événement contient
 
@@ -72,19 +72,24 @@ Une période unique pour la plateforme, en jours entiers.
   une tâche de plateforme périodique, déclenchable par aucun rôle de tenant. La
   seule suppression que le magasin offre est `DeleteBefore`.
 
-## Interfaces à raccorder (issue #12)
+## Stockage PostgreSQL
 
-- `Appender`, `Querier`, `Purger` : le magasin durable. `audittest.RunStoreSuite`
-  vérifie le contrat (cloisonnement par tenant, pagination, doublons, filtres,
-  purge) et doit passer tel quel sur l'implémentation PostgreSQL.
-- `Authorizer` : remplace `MembershipAuthorizer` par la décision de la couche
-  d'accès.
-- `MembershipSource` : lecture de l'adhésion faisant autorité.
+Appliquer la migration 0027 dans le schéma `public` et la migration 0001 pour
+la lecture des adhésions. Pour modifier un rôle, créer `pgstore.NewAppender(tx)`
+dans la transaction de la modification. Ne valider la transaction que si
+l’écriture du journal réussit. La table accepte uniquement les opérations
+et motifs énumérés dans la migration. Toute extension de ces listes devra
+être appliquée en base avant son utilisation par la gateway.
+
+Accorder au rôle applicatif uniquement INSERT et SELECT sur `audit_events`.
+Réserver EXECUTE sur `audit_purge_before(timestamptz)` au rôle de maintenance.
+Le retour arrière supprime les événements stockés.
+
+Depuis `gateway`, lancer `AUDIT_PG_REQUIRED=1 go test -race -count=1 ./internal/audit/...`
+avec Docker pour vérifier le contrat du stockage et le cloisonnement des lectures.
 
 ## Limites connues
 
-- Pas de stockage durable ni de migration : seul `audittest.MemoryStore`
-  (tests) existe.
 - Pas de route de consultation ni de câblage dans les gestionnaires.
 - Un refus dont le tenant est inconnu ou invalide (par exemple
   `invalid_tenant`) n'a pas de journal de tenant où s'écrire : `Record` le

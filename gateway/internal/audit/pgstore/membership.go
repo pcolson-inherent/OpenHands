@@ -54,3 +54,11 @@ func (m *MembershipSource) Membership(ctx context.Context, t tenant.ID, actor ac
 	}
 	return &access.Membership{TenantID: t, UserID: actor, Role: access.Role(role)}, nil
 }
+
+func roleKnown(r access.Role) bool {
+	switch r {
+	case access.RoleOwner, access.RoleAdmin, access.RoleMember, access.RoleReader:
+		return true
+	}
+	return false
+}

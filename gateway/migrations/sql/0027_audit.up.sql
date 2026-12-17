@@ -43,10 +43,25 @@ CREATE TABLE audit_events (
     CONSTRAINT audit_events_tenant_id_not_nil CHECK (tenant_id <> '00000000-0000-0000-0000-000000000000'),
     CONSTRAINT audit_events_actor_id_not_nil CHECK (actor_id <> '00000000-0000-0000-0000-000000000000'),
     CONSTRAINT audit_events_correlation_id_syntax CHECK (correlation_id ~ '\A[0-9a-f-]{16,64}\Z'),
-    CONSTRAINT audit_events_operation_syntax
-        CHECK (operation ~ '\A[a-z][a-z_]{0,31}(\.[a-z][a-z_]{0,31}){1,2}\Z'),
+    CONSTRAINT audit_events_operation_check CHECK (operation IN (
+        'tenant.view', 'tenant.rename', 'tenant.archive',
+        'membership.list', 'membership.add', 'membership.change_role',
+        'membership.remove', 'membership.leave', 'ownership.transfer',
+        'agent.list', 'agent.use', 'session.create',
+        'session.list', 'session.read', 'session.send_message',
+        'session.interrupt', 'session.approve_tool', 'session.delete',
+        'session.share', 'session.unshare', 'audit.read'
+    )),
     CONSTRAINT audit_events_outcome_check CHECK (outcome IN ('allow', 'deny')),
-    CONSTRAINT audit_events_reason_syntax CHECK (reason ~ '\A[a-z][a-z0-9_]{0,47}\Z'),
+    CONSTRAINT audit_events_reason_check CHECK (reason IN (
+        'allowed', 'unknown_action', 'invalid_request',
+        'invalid_actor', 'invalid_tenant', 'tenant_mismatch',
+        'not_member', 'membership_mismatch', 'personal_tenant_private',
+        'personal_tenant_unsupported', 'tenant_archived', 'role_not_permitted',
+        'session_private', 'creator_only', 'invalid_share',
+        'role_change_denied', 'kagent_unavailable', 'kagent_denied',
+        'other', 'audit_read_forbidden', 'authorizer_unavailable'
+    )),
     CONSTRAINT audit_events_outcome_reason_check CHECK ((outcome = 'allow') = (reason = 'allowed')),
     CONSTRAINT audit_events_resource_type_check
         CHECK (resource_type IN ('tenant', 'membership', 'agent', 'session', 'audit_log')),
@@ -101,13 +116,13 @@ CREATE FUNCTION audit_purge_before(p_cutoff timestamptz)
 RETURNS bigint
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_deleted bigint;
 BEGIN
     PERFORM set_config('audit.purge', 'on', true);
-    DELETE FROM audit_events WHERE occurred_at < p_cutoff;
+    DELETE FROM public.audit_events WHERE occurred_at < p_cutoff;
     GET DIAGNOSTICS v_deleted = ROW_COUNT;
     PERFORM set_config('audit.purge', 'off', true);
     RETURN v_deleted;

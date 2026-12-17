@@ -61,8 +61,7 @@ func New(db *sql.DB) (*Store, error) {
 func (s *Store) Append(ctx context.Context, e audit.Event) error { return appendEvent(ctx, s.db, e) }
 
 var (
-	uuidSyntax   = regexp.MustCompile(`\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z`)
-	reasonSyntax = regexp.MustCompile(`\A[a-z][a-z0-9_]{0,47}\z`)
+	uuidSyntax = regexp.MustCompile(`\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z`)
 
 	// The range every time has to fall in, so that it is a date the database
 	// and the cursor can both express.
@@ -74,24 +73,6 @@ func inRange(t time.Time) bool { return !t.Before(minTime) && !t.After(maxTime) 
 
 func invalidEntry(what string) error { return fmt.Errorf("%w: %s", audit.ErrInvalidEntry, what) }
 
-func roleKnown(r access.Role) bool {
-	switch r {
-	case access.RoleOwner, access.RoleAdmin, access.RoleMember, access.RoleReader:
-		return true
-	}
-	return false
-}
-
-// carriesRoles are the operations whose event may name roles.
-func carriesRoles(op audit.Operation) bool {
-	switch access.Action(op) {
-	case access.ActionMembershipAdd, access.ActionMembershipChangeRole,
-		access.ActionMembershipRemove, access.ActionOwnershipTransfer:
-		return true
-	}
-	return false
-}
-
 // check applies every typing rule of the table, so that a refused event never
 // costs a failing statement (which would abort a caller's transaction).
 func check(e audit.Event) error {
@@ -100,36 +81,8 @@ func check(e audit.Event) error {
 		return invalidEntry("event id must be a canonical uuid")
 	case e.Time.IsZero() || !inRange(e.Time.UTC()):
 		return invalidEntry("event time out of range")
-	case e.Correlation.String() == "":
-		return invalidEntry("correlation id required")
-	case e.Actor.String() == "":
-		return invalidEntry("actor required")
-	case e.Tenant.String() == "":
-		return invalidEntry("tenant required")
-	case !e.Operation.Valid():
-		return invalidEntry("unknown operation")
-	case !e.Outcome.Valid():
-		return invalidEntry("unknown outcome")
-	case !reasonSyntax.MatchString(string(e.Reason)):
-		return invalidEntry("reason code syntax")
-	case (e.Outcome == audit.OutcomeAllow) != (e.Reason == access.ReasonAllowed):
-		return invalidEntry("outcome and reason disagree")
-	case !e.Resource.Type.Valid():
-		return invalidEntry("unknown resource type")
-	case e.Resource.ID != "" && !uuidSyntax.MatchString(e.Resource.ID):
-		return invalidEntry("resource id must be a canonical uuid")
 	}
-	if e.PreviousRole != "" || e.NewRole != "" {
-		if !carriesRoles(e.Operation) {
-			return invalidEntry("roles only on membership operations")
-		}
-		for _, r := range []access.Role{e.PreviousRole, e.NewRole} {
-			if r != "" && !roleKnown(r) {
-				return invalidEntry("unknown role")
-			}
-		}
-	}
-	return nil
+	return e.Entry.ValidateStored()
 }
 
 func nullable[T ~string](v T) sql.NullString {

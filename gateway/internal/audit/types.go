@@ -181,6 +181,19 @@ func roleKnown(r access.Role) bool {
 	return false
 }
 
+// ValidateStored rejects entries outside the closed vocabulary. Only the
+// logger may normalize a new reason to ReasonOther before persistence.
+func (e Entry) ValidateStored() error {
+	normalized, err := e.normalize()
+	if err != nil {
+		return err
+	}
+	if normalized.Reason != e.Reason {
+		return fmt.Errorf("%w: unknown reason", ErrInvalidEntry)
+	}
+	return nil
+}
+
 // normalize checks e against every typing rule and returns it with an unknown
 // refusal code mapped to ReasonOther.
 func (e Entry) normalize() (Entry, error) {
