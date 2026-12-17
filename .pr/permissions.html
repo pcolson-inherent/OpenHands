@@ -1,12 +1,12 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Tenant permissions</title>
-<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Tenant permissions</b><a href="#f0">access/README.md · +95 −0</a><a href="#f1">access/access_test.go · +721 −0</a><a href="#f2">access/decide.go · +113 −0</a><a href="#f3">access/doc.go · +29 −0</a><a href="#f4">access/matrix.go · +239 −0</a><a href="#f5">access/types.go · +227 −0</a></nav><main><h1>How a request earns permission</h1>
-<p>Group handlers already have lifecycle checks. This layer gives subsequent callers a shared <a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/decide.go#L10">decision function</a> for tenant, membership, agent and session resources.</p>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · How a request earns permission</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>How a request earns permission</b><a href="#f0">access/README.md · +95 −0</a><a href="#f1">access/access_test.go · +721 −0</a><a href="#f2">access/decide.go · +114 −0</a><a href="#f3">access/doc.go · +29 −0</a><a href="#f4">access/matrix.go · +239 −0</a><a href="#f5">access/types.go · +228 −0</a></nav><main><h1>How a request earns permission</h1>
+<p>Group handlers already have lifecycle checks. This layer gives subsequent callers a shared <a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/decide.go#L10">decision function</a> for tenant, membership, agent and session resources.</p>
 <svg viewBox="0 0 760 170" role="img" aria-label="Each request must pass tenant isolation, role checks and applicable kagent grants. A failure at any step denies access."><path d="M100 48H670M105 48V130H640V48M380 48V130" stroke="#345467" fill="none" stroke-width="2"/><g fill="#c6eee1"><rect x="3" y="12" width="205" height="70" rx="10"/><rect x="266" y="12" width="225" height="70" rx="10"/><rect x="548" y="12" width="209" height="70" rx="10"/></g><text x="105" y="52">Actor + tenant</text><text x="380" y="52">Role + resource</text><text x="653" y="52">Kagent grant if needed</text><rect x="276" y="108" width="208" height="46" rx="10" fill="#ffdec0"/><text x="380" y="136">Any failure → deny</text></svg>
-<p><a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/matrix.go#L78">Twenty actions</a> share a four-role matrix. Only owners can archive. An administrator may rename a group but cannot read another member’s private session by virtue of that role.</p>
-<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/decide.go#L97">kagent check</a> limits execution and sharing even for owners. A missing grant cannot turn a refusal into access. Local membership administration remains available during an outage.</p>
-<aside>Callers must reload authoritative data. This package has no network or SQL access. Inspect the <a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/access_test.go#L322">cross-tenant tests</a> and the <a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/README.md#L25">matrix and assumptions</a>.</aside><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/README.md#L1">gateway/internal/access/README.md:1</a><details><summary>Source changes · +95 −0</summary><pre>diff --git a/gateway/internal/access/README.md b/gateway/internal/access/README.md
+<p><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/matrix.go#L78">Twenty actions</a> share a four-role matrix. Only owners can archive or retry an archive after a lost response. Kagent grants apply to the exact actor, tenant, resource and operation. An administrator may rename a group but cannot read another member’s private session by virtue of that role.</p>
+<p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/decide.go#L97">kagent check</a> limits execution and sharing even for owners. A missing grant cannot turn a refusal into access. Local membership administration remains available during an outage.</p>
+<aside>Callers must reload authoritative data. This package has no network or SQL access. Inspect the <a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/access_test.go#L322">cross-tenant tests</a> and the <a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/README.md#L25">matrix and assumptions</a>.</aside><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/README.md#L1">gateway/internal/access/README.md:1</a><details><summary>Source changes · +95 −0</summary><pre>diff --git a/gateway/internal/access/README.md b/gateway/internal/access/README.md
 new file mode 100644
-index 0000000..db58455
+index 0000000..a72b664
 --- /dev/null
 +++ b/gateway/internal/access/README.md
 @@ -0,0 +1,95 @@
@@ -28,7 +28,7 @@ index 0000000..db58455
 +3. L&#x27;acteur doit avoir une adhésion de ce tenant, à son nom, avec un rôle connu.
 +4. Un tenant personnel est réservé à son propriétaire enregistré, avec le rôle
 +   `owner`. Aucun autre compte, aucun autre rôle.
-+5. Un groupe archivé refuse toute activité sauf `tenant.view` et `membership.leave`.
++5. Un groupe archivé refuse toute activité sauf `tenant.view`, `membership.leave` et la répétition de `tenant.archive` par son propriétaire.
 +6. La matrice ci-dessous. Les actions réservées aux groupes sont refusées dans
 +   un tenant personnel.
 +7. Règles propres à l&#x27;action (créateur, partage, hiérarchie des rôles).
@@ -85,7 +85,7 @@ index 0000000..db58455
 +- H6. `membership.list` est réservé à owner et admin.
 +- H7. `tenant.rename` pour owner et admin, `tenant.archive` pour owner seul
 +  (#8). L&#x27;état archivé n&#x27;est pas dans la migration 0001 : l&#x27;appelant le fournit.
-+- H8. Un groupe archivé permet encore de le consulter et de le quitter.
++- H8. Un groupe archivé permet encore de le consulter et de le quitter. Le propriétaire peut répéter l’archivage sans nouvelle écriture.
 +- H9. Une action qui passe par kagent exige `KagentLevel` suffisant. La valeur
 +  zéro est `KagentUnavailable` : rien ne passe, erreur `ErrUnavailable`
 +  (service indisponible), sans repli. Les actions purement SQL (adhésions,
@@ -105,9 +105,9 @@ index 0000000..db58455
 +  actifs (#18) ne sont pas décidables ici.
 +- La politique `personal`/`groups`/`both` (#7) n&#x27;est pas modélisée.
 +- Le mode local historique n&#x27;utilise pas ce package.</pre></details></section>
-<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/access_test.go#L25">gateway/internal/access/access_test.go:25</a><details><summary>Source changes · +721 −0</summary><pre>diff --git a/gateway/internal/access/access_test.go b/gateway/internal/access/access_test.go
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/access_test.go#L25">gateway/internal/access/access_test.go:25</a><details><summary>Source changes · +721 −0</summary><pre>diff --git a/gateway/internal/access/access_test.go b/gateway/internal/access/access_test.go
 new file mode 100644
-index 0000000..466467b
+index 0000000..a224620
 --- /dev/null
 +++ b/gateway/internal/access/access_test.go
 @@ -0,0 +1,721 @@
@@ -718,7 +718,7 @@ index 0000000..466467b
 +
 +func TestArchivedGroupRefusesAllActivity(t *testing.T) {
 +&#9;f := newFx(t)
-+&#9;stillAllowed := map[access.Action]bool{access.ActionTenantView: true, access.ActionMembershipLeave: true}
++&#9;stillAllowed := map[access.Action]bool{access.ActionTenantView: true, access.ActionTenantArchive: true, access.ActionMembershipLeave: true}
 +&#9;for _, role := range allRoles {
 +&#9;&#9;for _, a := range access.Actions() {
 +&#9;&#9;&#9;r := f.legit(role, a)
@@ -832,12 +832,12 @@ index 0000000..466467b
 +&#9;&#9;t.Fatalf(&quot;zero Decision must be a refusal, got %v&quot;, err)
 +&#9;}
 +}</pre></details></section>
-<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/decide.go#L5">gateway/internal/access/decide.go:5</a><details><summary>Source changes · +113 −0</summary><pre>diff --git a/gateway/internal/access/decide.go b/gateway/internal/access/decide.go
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/decide.go#L5">gateway/internal/access/decide.go:5</a><details><summary>Source changes · +114 −0</summary><pre>diff --git a/gateway/internal/access/decide.go b/gateway/internal/access/decide.go
 new file mode 100644
-index 0000000..fe09d51
+index 0000000..e29c25a
 --- /dev/null
 +++ b/gateway/internal/access/decide.go
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,114 @@
 +package access
 +
 +import &quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
@@ -873,7 +873,8 @@ index 0000000..fe09d51
 +&#9;if r.Tenant.Kind == KindPersonal &amp;&amp; (r.Tenant.PersonalOwner != r.Actor || m.Role != RoleOwner) {
 +&#9;&#9;return deny(ReasonPersonalPrivate)
 +&#9;}
-+&#9;if r.Tenant.Archived &amp;&amp; r.Action != ActionTenantView &amp;&amp; r.Action != ActionMembershipLeave {
++&#9;if r.Tenant.Archived &amp;&amp; r.Action != ActionTenantView &amp;&amp;
++&#9;&#9;r.Action != ActionTenantArchive &amp;&amp; r.Action != ActionMembershipLeave {
 +&#9;&#9;return deny(ReasonTenantArchived)
 +&#9;}
 +&#9;if rl.groupOnly &amp;&amp; r.Tenant.Kind != KindGroup {
@@ -951,7 +952,7 @@ index 0000000..fe09d51
 +&#9;}
 +&#9;return &quot;&quot;
 +}</pre></details></section>
-<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/doc.go#L1">gateway/internal/access/doc.go:1</a><details><summary>Source changes · +29 −0</summary><pre>diff --git a/gateway/internal/access/doc.go b/gateway/internal/access/doc.go
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/doc.go#L1">gateway/internal/access/doc.go:1</a><details><summary>Source changes · +29 −0</summary><pre>diff --git a/gateway/internal/access/doc.go b/gateway/internal/access/doc.go
 new file mode 100644
 index 0000000..86206c5
 --- /dev/null
@@ -986,7 +987,7 @@ index 0000000..86206c5
 +//     what kagent grants. If kagent is unavailable, nothing that needs it is
 +//     allowed and there is no fallback.
 +package access</pre></details></section>
-<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/matrix.go#L55">gateway/internal/access/matrix.go:55</a><details><summary>Source changes · +239 −0</summary><pre>diff --git a/gateway/internal/access/matrix.go b/gateway/internal/access/matrix.go
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/matrix.go#L55">gateway/internal/access/matrix.go:55</a><details><summary>Source changes · +239 −0</summary><pre>diff --git a/gateway/internal/access/matrix.go b/gateway/internal/access/matrix.go
 new file mode 100644
 index 0000000..c7e3fe7
 --- /dev/null
@@ -1231,12 +1232,12 @@ index 0000000..c7e3fe7
 +&#9;}
 +&#9;return &quot;&quot;
 +}</pre></details></section>
-<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/6c798e27b38bded81d06f542544ec544d8badf0e/gateway/internal/access/types.go#L21">gateway/internal/access/types.go:21</a><details><summary>Source changes · +227 −0</summary><pre>diff --git a/gateway/internal/access/types.go b/gateway/internal/access/types.go
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/1edc248e6df6225d0f1f7a94ec447e93829ae13b/gateway/internal/access/types.go#L21">gateway/internal/access/types.go:21</a><details><summary>Source changes · +228 −0</summary><pre>diff --git a/gateway/internal/access/types.go b/gateway/internal/access/types.go
 new file mode 100644
-index 0000000..a4642d5
+index 0000000..c06123f
 --- /dev/null
 +++ b/gateway/internal/access/types.go
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,228 @@
 +package access
 +
 +import (
@@ -1362,7 +1363,8 @@ index 0000000..a4642d5
 +&#9;Role Role
 +}
 +
-+// KagentLevel is the strongest right kagent reports for the actor. Its zero
++// KagentLevel is the strongest grant verified for this actor, tenant, resource
++// and action. Never reuse a grant across sessions or operations. Its zero
 +// value is KagentUnavailable so that a forgotten field fails closed.
 +type KagentLevel int
 +
