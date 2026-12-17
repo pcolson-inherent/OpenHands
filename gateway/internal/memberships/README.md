@@ -158,6 +158,8 @@ Avec `GroupSync` :
   refus de protection (`ErrSyncedMembership`) n'est pas un refus d'accès : comme
   `ErrLastOwner` ou un conflit, il n'est pas tracé.
 
+La lecture du rôle synchronisé et celle du rôle effectif partagent le même horodatage PostgreSQL. Une expiration entre deux allers-retours ne provoque donc pas de désaccord artificiel.
+
 ## Liste des membres
 
 `Service.List(ctx, actor, tenant)` et `GET /v1/tenants/{tenant_id}/members`.
@@ -229,6 +231,9 @@ memberships.NewService(db, guard, policy, memberships.WithJournal(journal))
   pas tracés : un tenant inexistant (pas de journal où écrire), la politique
   `personal` (fermée avant toute lecture), un compte à ajouter introuvable, un
   conflit ou une panne : ce ne sont pas des refus d'accès.
+- Le conflit HTTP 409 `synced_membership` survient après autorisation de
+  l’opération par `Decide`. Comme les autres conflits sans modification,
+  il ne produit aucune entrée. Les refus 403 de la liste sont tracés.
 - `Config.Journal` non nul : le constructeur appelle `Journal.Ready` et échoue si
   `audit_events` est absente ou si le rôle de la gateway n'a pas `INSERT`
   (`INSERT` et `SELECT` suffisent, voir `audit/README.md`). Le montage ne démarre

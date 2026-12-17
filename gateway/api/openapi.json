@@ -302,6 +302,7 @@
       "MembershipProblem": {"type": "object", "required": ["title", "status", "code"], "properties": {"title": {"type": "string"}, "status": {"type": "integer"}, "code": {"type": "string", "enum": ["invalid_tenant", "invalid_user", "invalid_role", "invalid_body", "payload_too_large", "unsupported_media_type", "forbidden", "not_found", "owner_must_transfer", "synced_membership", "conflict", "unavailable", "origin_not_allowed", "invalid_csrf_token"]}, "request_id": {"type": "string"}}},
       "GroupMembers": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["tenant_id", "members"],
         "properties": {
           "tenant_id": { "type": "string", "format": "uuid" },

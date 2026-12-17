@@ -392,3 +392,38 @@ func TestGroupSyncOptionDoesNotNeedAJournalNorChangesPersonalPolicy(t *testing.T
 		t.Fatalf("the personal policy stays closed: %v", err)
 	}
 }
+
+// Both reads must evaluate expiry at one instant, including when a grant
+// expires between two round trips. Capture the database clock used by
+// each side of the decision without timing sleeps or racing the server.
+func TestStandingUsesOneExpiryInstant(t *testing.T) {
+	svc, f := newSyncService(t)
+	owner, _ := f.user()
+	u, _ := f.user()
+	g := f.group(owner)
+	f.member(g, u, access.RoleReader)
+	f.synced(g, u, access.RoleAdmin, live)
+	tx, err := f.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`
+CREATE TEMP VIEW synced_memberships AS
+SELECT tenant_id, user_id, role, expires_at FROM public.synced_memberships
+WHERE set_config('test.synced_at',statement_timestamp()::text,true) IS NOT NULL;
+CREATE TEMP VIEW effective_memberships AS
+SELECT tenant_id, user_id, role FROM public.effective_memberships
+WHERE set_config('test.effective_at',statement_timestamp()::text,true) IS NOT NULL;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.loadStanding(context.Background(), tx, g, u, true)
+	if err != nil || st.effective != access.RoleAdmin {
+		t.Fatalf("standing %v: %v", st, err)
+	}
+	var same bool
+	if err := tx.QueryRow(`SELECT current_setting('test.synced_at') = current_setting('test.effective_at')`).Scan(&same); err != nil || !same {
+		t.Fatalf("grant and effective role used different expiry instants: %v", err)
+	}
+}

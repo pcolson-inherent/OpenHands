@@ -91,43 +91,27 @@ func (s *Service) loadStanding(ctx context.Context, tx *sql.Tx, t tenant.ID, u a
 		return st, nil
 	}
 
-	if st.synced, err = activeSyncedRole(ctx, tx, t, u); err != nil {
+	// Use a single statement_timestamp() for the grant and the view.
+	// The tenant lock (or the list snapshot) already protects the manual row.
+	var synced, effective sql.NullString
+	err = tx.QueryRowContext(ctx, `
+SELECT (SELECT role FROM synced_memberships
+         WHERE tenant_id = $1::uuid AND user_id = $2::uuid
+           AND role IN ('admin','member','reader') AND expires_at > statement_timestamp()),
+       (SELECT role FROM effective_memberships
+         WHERE tenant_id = $1::uuid AND user_id = $2::uuid)`,
+		t.String(), u.String()).Scan(&synced, &effective)
+	if err != nil {
 		return standing{}, err
 	}
-	var eff sql.NullString
-	err = tx.QueryRowContext(ctx,
-		`SELECT role FROM effective_memberships WHERE tenant_id = $1::uuid AND user_id = $2::uuid`,
-		t.String(), u.String()).Scan(&eff)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return standing{}, err
-	default:
-		st.effective = access.Role(eff.String)
-	}
+	st.synced = access.Role(synced.String)
+	st.effective = access.Role(effective.String)
 	// The view must agree with the rows it is built from. A disagreement (a
 	// changed view, a stray role) fails closed rather than deciding on it.
 	if want := stronger(st.manual, st.synced); st.effective != want {
 		return standing{}, errors.New("memberships: effective_memberships disagrees with the membership rows")
 	}
 	return st, nil
-}
-
-// activeSyncedRole returns the active synchronized role of u in t, or "".
-func activeSyncedRole(ctx context.Context, tx *sql.Tx, t tenant.ID, u access.UserID) (access.Role, error) {
-	var role string
-	err := tx.QueryRowContext(ctx,
-		`SELECT role FROM synced_memberships
-		  WHERE tenant_id = $1::uuid AND user_id = $2::uuid
-		    AND role IN ('admin', 'member', 'reader') AND expires_at > statement_timestamp()`,
-		t.String(), u.String()).Scan(&role)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "", nil
-	case err != nil:
-		return "", err
-	}
-	return access.Role(role), nil
 }
 
 // guardSynced runs after access.Decide allowed the operation and before it
