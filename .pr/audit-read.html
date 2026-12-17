@@ -1,0 +1,2426 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Reading a group journal</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Reading a group journal</b><a href="#f0">gateway/README.md · +13 −0</a><a href="#f1">api/openapi.json · +61 −0</a><a href="#f2">gateway/audit_test.go · +86 −0</a><a href="#f3">gateway/managed.go · +17 −0</a><a href="#f4">gateway/managed_refusal_test.go · +9 −8</a><a href="#f5">audit/README.md · +4 −9</a><a href="#f6">audit/authz.go · +5 −0</a><a href="#f7">httpaudit/authorizer.go · +65 −0</a><a href="#f8">httpaudit/cursor.go · +63 −0</a><a href="#f9">httpaudit/cursor_test.go · +65 −0</a><a href="#f10">httpaudit/doc.go · +97 −0</a><a href="#f11">httpaudit/handler.go · +413 −0</a><a href="#f12">httpaudit/handler_test.go · +697 −0</a><a href="#f13">httpaudit/harness_test.go · +534 −0</a><a href="#f14">httpaudit/identity.go · +48 −0</a><a href="#f15">config/auth.go · +11 −5</a><a href="#f16">httpapi/contract_test.go · +2 −2</a></nav><main><h1>Reading a group journal</h1><p>Previously the journal had a storage API only. The new <a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/handler.go#L170">HTTP handler</a> verifies the session, checks scope and records the read before releasing any events.</p><svg viewBox="0 0 760 170" role="img" aria-label="An authorized reader receives a filtered page. A revoked reader receives no events."><rect x="4" y="12" width="752" height="58" rx="8" fill="#c6eee1"/><rect x="4" y="98" width="752" height="58" rx="8" fill="#ffdec0"/><text x="380" y="46">Owner or admin → Record read → Return retained events</text><text x="380" y="132">Expired grant or archived group → Deny → No events</text></svg><p>The <a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/authorizer.go#L30">role check</a> uses effective membership when synchronization is enabled. The <a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/cmd/gateway/audit_test.go#L10">managed test</a> exercises expiry and cross-group isolation. The purge job follows separately.</p><h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/README.md#L1">gateway/README.md:1</a><details><summary>Source changes · +13 −0</summary><pre>diff --git a/gateway/README.md b/gateway/README.md
+index 51f7b08..ec22ee9 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -180,3 +180,16 @@ expires after 15 minutes without another OIDC login. Session cookie rotation
+ does not extend access. The gateway needs SELECT, INSERT and DELETE on
+ synced_memberships, SELECT on effective_memberships and row locking privileges
+ on users and tenants. Keep the same configuration on every replica.
++
++### Audit log access
++
++`GET /v1/tenants/{tenant_id}/audit` requires an owner or administrator of
++an active group. The route checks the current role on each page. With OIDC
++group synchronization enabled it reads `effective_memberships`. Archived
++groups, personal spaces and unrelated accounts receive the same 403.
++
++Set `GATEWAY_AUDIT_RETENTION_DAYS` to an integer from 30 to 3650. The default
++is 365. The API hides older events immediately. Physical deletion requires a
++separate platform job with the same retention period. No deletion job runs
++inside the gateway. Rate-limit this endpoint at the ingress because denied
++reads also generate journal entries.</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/api/openapi.json#L1">gateway/api/openapi.json:1</a><details><summary>Source changes · +61 −0</summary><pre>diff --git a/gateway/api/openapi.json b/gateway/api/openapi.json
+index 65d3884..caba7a5 100644
+--- a/gateway/api/openapi.json
++++ b/gateway/api/openapi.json
+@@ -139,6 +139,39 @@
+         }
+       }
+     },
++    &quot;/v1/tenants/{tenant_id}/audit&quot;: {
++      &quot;get&quot;: {
++        &quot;operationId&quot;: &quot;readGroupAudit&quot;,
++        &quot;summary&quot;: &quot;Read an active group&#x27;s audit log as its owner or administrator&quot;,
++        &quot;security&quot;: [{ &quot;webSession&quot;: [] }],
++        &quot;parameters&quot;: [
++          { &quot;$ref&quot;: &quot;#/components/parameters/TenantId&quot; },
++          { &quot;name&quot;: &quot;limit&quot;, &quot;in&quot;: &quot;query&quot;, &quot;schema&quot;: { &quot;type&quot;: &quot;integer&quot;, &quot;minimum&quot;: 1, &quot;maximum&quot;: 500 } },
++          { &quot;name&quot;: &quot;cursor&quot;, &quot;in&quot;: &quot;query&quot;, &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot; } },
++          { &quot;name&quot;: &quot;since&quot;, &quot;in&quot;: &quot;query&quot;, &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date-time&quot; } },
++          { &quot;name&quot;: &quot;until&quot;, &quot;in&quot;: &quot;query&quot;, &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date-time&quot; } },
++          { &quot;name&quot;: &quot;actor&quot;, &quot;in&quot;: &quot;query&quot;, &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; } },
++          { &quot;name&quot;: &quot;operation&quot;, &quot;in&quot;: &quot;query&quot;, &quot;schema&quot;: { &quot;type&quot;: &quot;string&quot; } },
++          { &quot;name&quot;: &quot;outcome&quot;, &quot;in&quot;: &quot;query&quot;, &quot;schema&quot;: { &quot;enum&quot;: [&quot;allow&quot;, &quot;deny&quot;] } }
++        ],
++        &quot;responses&quot;: {
++          &quot;200&quot;: {
++            &quot;description&quot;: &quot;Most recent events first. Reuse next_cursor with the same filters.&quot;,
++            &quot;content&quot;: { &quot;application/json&quot;: { &quot;schema&quot;: { &quot;$ref&quot;: &quot;#/components/schemas/AuditPage&quot; } } }
++          },
++          &quot;400&quot;: {
++            &quot;description&quot;: &quot;Invalid tenant, filters or cursor.&quot;,
++            &quot;content&quot;: { &quot;application/problem+json&quot;: { &quot;schema&quot;: {
++              &quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;code&quot;,&quot;title&quot;,&quot;status&quot;,&quot;request_id&quot;],
++              &quot;properties&quot;: { &quot;code&quot;: { &quot;enum&quot;: [&quot;invalid_tenant&quot;,&quot;invalid_query&quot;,&quot;invalid_cursor&quot;] }, &quot;title&quot;: { &quot;type&quot;: &quot;string&quot; }, &quot;status&quot;: { &quot;const&quot;: 400 }, &quot;request_id&quot;: { &quot;type&quot;: &quot;string&quot; } }
++            } } }
++          },
++          &quot;401&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unauthenticated&quot; },
++          &quot;403&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Forbidden&quot; },
++          &quot;503&quot;: { &quot;$ref&quot;: &quot;#/components/responses/Unavailable&quot; }
++        }
++      }
++    },
+     &quot;/v1/tenants&quot;: {
+       &quot;get&quot;: {
+         &quot;operationId&quot;: &quot;listMySpaces&quot;,
+@@ -251,6 +284,34 @@
+       &quot;Member&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;user_id&quot;, &quot;role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;role&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;admin&quot;, &quot;member&quot;, &quot;reader&quot;]}}, &quot;additionalProperties&quot;: false},
+       &quot;OwnershipChange&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;tenant_id&quot;, &quot;owner_user_id&quot;, &quot;former_owner_role&quot;], &quot;properties&quot;: {&quot;tenant_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;owner_user_id&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot;, &quot;not&quot;: {&quot;const&quot;: &quot;00000000-0000-0000-0000-000000000000&quot;}, &quot;pattern&quot;: &quot;^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$&quot;}, &quot;former_owner_role&quot;: {&quot;const&quot;: &quot;admin&quot;}}, &quot;additionalProperties&quot;: false},
+       &quot;MembershipProblem&quot;: {&quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;title&quot;, &quot;status&quot;, &quot;code&quot;], &quot;properties&quot;: {&quot;title&quot;: {&quot;type&quot;: &quot;string&quot;}, &quot;status&quot;: {&quot;type&quot;: &quot;integer&quot;}, &quot;code&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;enum&quot;: [&quot;invalid_tenant&quot;, &quot;invalid_user&quot;, &quot;invalid_role&quot;, &quot;invalid_body&quot;, &quot;payload_too_large&quot;, &quot;unsupported_media_type&quot;, &quot;forbidden&quot;, &quot;not_found&quot;, &quot;owner_must_transfer&quot;, &quot;conflict&quot;, &quot;unavailable&quot;, &quot;origin_not_allowed&quot;, &quot;invalid_csrf_token&quot;]}, &quot;request_id&quot;: {&quot;type&quot;: &quot;string&quot;}}},
++      &quot;AuditPage&quot;: {
++        &quot;type&quot;: &quot;object&quot;,
++        &quot;required&quot;: [&quot;tenant_id&quot;, &quot;retention_days&quot;, &quot;events&quot;],
++        &quot;properties&quot;: {
++          &quot;tenant_id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
++          &quot;retention_days&quot;: { &quot;type&quot;: &quot;integer&quot;, &quot;minimum&quot;: 30, &quot;maximum&quot;: 3650 },
++          &quot;next_cursor&quot;: { &quot;type&quot;: &quot;string&quot; },
++          &quot;events&quot;: {
++            &quot;type&quot;: &quot;array&quot;,
++            &quot;items&quot;: {
++              &quot;type&quot;: &quot;object&quot;,
++              &quot;required&quot;: [&quot;id&quot;, &quot;time&quot;, &quot;correlation_id&quot;, &quot;actor_id&quot;, &quot;operation&quot;, &quot;outcome&quot;, &quot;reason&quot;, &quot;resource&quot;],
++              &quot;properties&quot;: {
++                &quot;id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
++                &quot;time&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date-time&quot; },
++                &quot;correlation_id&quot;: { &quot;type&quot;: &quot;string&quot; },
++                &quot;actor_id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; },
++                &quot;operation&quot;: { &quot;type&quot;: &quot;string&quot; },
++                &quot;outcome&quot;: { &quot;enum&quot;: [&quot;allow&quot;, &quot;deny&quot;] },
++                &quot;reason&quot;: { &quot;type&quot;: &quot;string&quot; },
++                &quot;resource&quot;: { &quot;type&quot;: &quot;object&quot;, &quot;required&quot;: [&quot;type&quot;], &quot;properties&quot;: { &quot;type&quot;: { &quot;type&quot;: &quot;string&quot; }, &quot;id&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;uuid&quot; } } },
++                &quot;previous_role&quot;: { &quot;type&quot;: &quot;string&quot; },
++                &quot;new_role&quot;: { &quot;type&quot;: &quot;string&quot; }
++              }
++            }
++          }
++        }
++      },
+       &quot;SpaceList&quot;: {
+         &quot;type&quot;: &quot;object&quot;,
+         &quot;required&quot;: [&quot;tenants&quot;],</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/cmd/gateway/audit_test.go#L10">gateway/cmd/gateway/audit_test.go:10</a><details><summary>Source changes · +86 −0</summary><pre>diff --git a/gateway/cmd/gateway/audit_test.go b/gateway/cmd/gateway/audit_test.go
+new file mode 100644
+index 0000000..c8adec7
+--- /dev/null
++++ b/gateway/cmd/gateway/audit_test.go
+@@ -0,0 +1,86 @@
++package main
++
++import (
++&#9;&quot;encoding/json&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++)
++
++func TestManagedAuditIsolation(t *testing.T) {
++&#9;db, p := newDatabase(t, true), newFakeProvider(t)
++&#9;if _, err := db.DB.Exec(readMigration(t, &quot;0011_group_sync.up.sql&quot;)); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;g := startGateway(t, gatewayOptions{provider: p, db: db, configure: func(env map[string]string) {
++&#9;&#9;env[&quot;GATEWAY_GROUP_MAPPINGS&quot;] = &quot;[]&quot;
++&#9;&#9;env[&quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;] = &quot;90&quot;
++&#9;}})
++&#9;a, b := g.browser(), g.browser()
++&#9;g.login(a)
++&#9;p.loginAs(&quot;user-2&quot;)
++&#9;g.login(b)
++&#9;team := func(subject string) string {
++&#9;&#9;t.Helper()
++&#9;&#9;var id string
++&#9;&#9;if err := db.DB.QueryRow(`WITH team AS (INSERT INTO tenants(kind,name) VALUES (&#x27;group&#x27;,&#x27;Audit&#x27;) RETURNING id)
++ INSERT INTO memberships(tenant_id,user_id,role) SELECT team.id,user_id,&#x27;owner&#x27; FROM team,external_references WHERE subject=$1 RETURNING tenant_id`, subject).Scan(&amp;id); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;return id
++&#9;}
++&#9;first, second := team(&quot;user-1&quot;), team(&quot;user-2&quot;)
++&#9;read := func(c *http.Client, id string, want int) string {
++&#9;&#9;t.Helper()
++&#9;&#9;resp, body := g.do(c, &quot;GET&quot;, &quot;/v1/tenants/&quot;+id+&quot;/audit&quot;, nil)
++&#9;&#9;if resp.StatusCode != want || strings.Contains(body, &quot;user-1&quot;) || strings.Contains(body, &quot;user-2&quot;) {
++&#9;&#9;&#9;t.Fatalf(&quot;status %d, want %d or sensitive response&quot;, resp.StatusCode, want)
++&#9;&#9;}
++&#9;&#9;return body
++&#9;}
++&#9;read(g.browser(), first, 401)
++&#9;read(b, first, 403)
++&#9;body := read(a, first, 200)
++&#9;var page struct {
++&#9;&#9;Tenant string `json:&quot;tenant_id&quot;`
++&#9;&#9;Days   int    `json:&quot;retention_days&quot;`
++&#9;&#9;Events []struct{ Operation, Outcome string }
++&#9;}
++&#9;if json.Unmarshal([]byte(body), &amp;page) != nil || page.Tenant != first || page.Days != 90 {
++&#9;&#9;t.Fatal(&quot;incorrect audit tenant or retention&quot;)
++&#9;}
++&#9;denied := false
++&#9;for _, e := range page.Events {
++&#9;&#9;if e.Operation == &quot;audit.read&quot; &amp;&amp; e.Outcome == &quot;deny&quot; {
++&#9;&#9;&#9;denied = true
++&#9;&#9;}
++&#9;}
++&#9;if !denied || strings.Contains(read(b, second, 200), first) {
++&#9;&#9;t.Fatal(&quot;denial missing or leaked to other tenant&quot;)
++&#9;}
++&#9;if _, err := db.DB.Exec(`INSERT INTO synced_memberships(tenant_id,user_id,role,expires_at)
++ SELECT $1,user_id,&#x27;admin&#x27;,now()+interval &#x27;10 minutes&#x27; FROM external_references WHERE subject=&#x27;user-2&#x27;`, first); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;read(b, first, 200)
++&#9;if _, err := db.DB.Exec(&quot;UPDATE synced_memberships SET expires_at=now() WHERE tenant_id=$1&quot;, first); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;read(b, first, 403)
++&#9;if _, err := db.DB.Exec(&quot;UPDATE tenants SET archived_at=now() WHERE id=$1&quot;, first); err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;read(a, first, 403)
++&#9;resp, spec := g.do(a, &quot;GET&quot;, &quot;/v1/openapi.json&quot;, nil)
++&#9;var doc struct {
++&#9;&#9;Paths map[string]map[string]struct{ Responses map[string]json.RawMessage }
++&#9;}
++&#9;if resp.StatusCode != 200 || json.Unmarshal([]byte(spec), &amp;doc) != nil {
++&#9;&#9;t.Fatal(&quot;invalid contract&quot;)
++&#9;}
++&#9;for _, code := range []string{&quot;200&quot;, &quot;400&quot;, &quot;401&quot;, &quot;403&quot;, &quot;503&quot;} {
++&#9;&#9;if doc.Paths[&quot;/v1/tenants/{tenant_id}/audit&quot;][&quot;get&quot;].Responses[code] == nil {
++&#9;&#9;&#9;t.Fatalf(&quot;missing response %s&quot;, code)
++&#9;&#9;}
++&#9;}
++}</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/cmd/gateway/managed.go#L82">gateway/cmd/gateway/managed.go:82</a><details><summary>Source changes · +17 −0</summary><pre>diff --git a/gateway/cmd/gateway/managed.go b/gateway/cmd/gateway/managed.go
+index 9aedc11..db8247f 100644
+--- a/gateway/cmd/gateway/managed.go
++++ b/gateway/cmd/gateway/managed.go
+@@ -16,6 +16,8 @@ import (
+ &#9;&quot;github.com/jackc/pgx/v5/stdlib&quot;
+
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/httpaudit&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/config&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/memberships&quot;
+@@ -61,6 +63,7 @@ type managedStack struct {
+ &#9;pool    *pgxpool.Pool
+ &#9;db      *sql.DB
+
++&#9;auditLog     http.Handler
+ &#9;spaces       http.Handler
+ &#9;members      http.Handler
+ &#9;sessions     *session.Manager
+@@ -151,6 +154,19 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
+ &#9;if err != nil {
+ &#9;&#9;return nil, err
+ &#9;}
++&#9;retention, err := audit.NewRetention(cfg.AuditRetention.Period())
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;auditMAC := hmac.New(sha256.New, key)
++&#9;auditMAC.Write([]byte(&quot;gateway/audit-cursor/v1&quot;))
++&#9;m.auditLog, err = httpaudit.NewPostgres(httpaudit.Config{
++&#9;&#9;DB: m.db, Sessions: m.sessions, Policy: cfg.Policy, GroupSync: cfg.GroupMappings != nil,
++&#9;&#9;Retention: retention, CursorKey: auditMAC.Sum(nil), Logger: m.logger,
++&#9;})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
+ &#9;var journal memberships.Journal
+ &#9;if cfg.Policy != provision.PolicyPersonal {
+ &#9;&#9;journal = memberships.NewAuditJournal(memberships.AuditJournalOptions{Logger: m.logger})
+@@ -250,6 +266,7 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
+ func (m *managedStack) mount(gateway http.Handler) http.Handler {
+ &#9;mux := http.NewServeMux()
+ &#9;mux.Handle(spaces.Pattern, m.spaces)
++&#9;mux.Handle(httpaudit.Pattern, m.auditLog)
+ &#9;for _, pattern := range memberships.Patterns() {
+ &#9;&#9;mux.Handle(pattern, m.members)
+ &#9;}</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/cmd/gateway/managed_refusal_test.go#L20">gateway/cmd/gateway/managed_refusal_test.go:20</a><details><summary>Source changes · +9 −8</summary><pre>diff --git a/gateway/cmd/gateway/managed_refusal_test.go b/gateway/cmd/gateway/managed_refusal_test.go
+index 7753370..09c7c65 100644
+--- a/gateway/cmd/gateway/managed_refusal_test.go
++++ b/gateway/cmd/gateway/managed_refusal_test.go
+@@ -87,14 +87,15 @@ func TestManagedStartupRefusesIncompleteConfigurationBeforeAnyListenerOrDatabase
+ &#9;dsn := &quot;postgres://gateway:&quot; + dbCanary + &quot;@&quot; + addr + &quot;/gateway?sslmode=disable&quot;
+
+ &#9;cases := map[string]func(env map[string]string){
+-&#9;&#9;&quot;no issuer&quot;:         func(e map[string]string) { delete(e, &quot;GATEWAY_OIDC_ISSUER_URL&quot;) },
+-&#9;&#9;&quot;plain http issuer&quot;: func(e map[string]string) { e[&quot;GATEWAY_OIDC_ISSUER_URL&quot;] = &quot;http://sso.example/realms/x&quot; },
+-&#9;&#9;&quot;no client id&quot;:      func(e map[string]string) { delete(e, &quot;GATEWAY_OIDC_CLIENT_ID&quot;) },
+-&#9;&#9;&quot;no public origin&quot;:  func(e map[string]string) { delete(e, &quot;GATEWAY_PUBLIC_ORIGIN&quot;) },
+-&#9;&#9;&quot;plain http origin&quot;: func(e map[string]string) { e[&quot;GATEWAY_PUBLIC_ORIGIN&quot;] = &quot;http://canvas.example&quot; },
+-&#9;&#9;&quot;no policy&quot;:         func(e map[string]string) { delete(e, &quot;GATEWAY_ACCOUNT_POLICY&quot;) },
+-&#9;&#9;&quot;unknown policy&quot;:    func(e map[string]string) { e[&quot;GATEWAY_ACCOUNT_POLICY&quot;] = &quot;all&quot; },
+-&#9;&#9;&quot;no database&quot;:       func(e map[string]string) { delete(e, &quot;GATEWAY_DATABASE_URL&quot;) },
++&#9;&#9;&quot;short audit retention&quot;: func(e map[string]string) { e[&quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;] = &quot;29&quot; },
++&#9;&#9;&quot;no issuer&quot;:             func(e map[string]string) { delete(e, &quot;GATEWAY_OIDC_ISSUER_URL&quot;) },
++&#9;&#9;&quot;plain http issuer&quot;:     func(e map[string]string) { e[&quot;GATEWAY_OIDC_ISSUER_URL&quot;] = &quot;http://sso.example/realms/x&quot; },
++&#9;&#9;&quot;no client id&quot;:          func(e map[string]string) { delete(e, &quot;GATEWAY_OIDC_CLIENT_ID&quot;) },
++&#9;&#9;&quot;no public origin&quot;:      func(e map[string]string) { delete(e, &quot;GATEWAY_PUBLIC_ORIGIN&quot;) },
++&#9;&#9;&quot;plain http origin&quot;:     func(e map[string]string) { e[&quot;GATEWAY_PUBLIC_ORIGIN&quot;] = &quot;http://canvas.example&quot; },
++&#9;&#9;&quot;no policy&quot;:             func(e map[string]string) { delete(e, &quot;GATEWAY_ACCOUNT_POLICY&quot;) },
++&#9;&#9;&quot;unknown policy&quot;:        func(e map[string]string) { e[&quot;GATEWAY_ACCOUNT_POLICY&quot;] = &quot;all&quot; },
++&#9;&#9;&quot;no database&quot;:           func(e map[string]string) { delete(e, &quot;GATEWAY_DATABASE_URL&quot;) },
+ &#9;&#9;&quot;unparseable database&quot;: func(e map[string]string) {
+ &#9;&#9;&#9;e[&quot;GATEWAY_DATABASE_URL&quot;] = &quot;postgres://gateway:&quot; + dbCanary + &quot;@db.internal:notaport/gateway&quot;
+ &#9;&#9;},</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/README.md#L1">gateway/internal/audit/README.md:1</a><details><summary>Source changes · +4 −9</summary><pre>diff --git a/gateway/internal/audit/README.md b/gateway/internal/audit/README.md
+index 638e845..6cae53a 100644
+--- a/gateway/internal/audit/README.md
++++ b/gateway/internal/audit/README.md
+@@ -3,7 +3,7 @@
+ Journal structuré des décisions d&#x27;accès et des événements d&#x27;administration du
+ mode géré (issue #27). Le cœur valide les événements et contrôle les lectures.
+ Le sous-paquet `pgstore` fournit le stockage PostgreSQL et la lecture des
+-adhésions. Les routes et la tâche de purge restent à raccorder.
++adhésions. La purge physique relève de la plateforme.
+
+ ## Ce qu&#x27;un événement contient
+
+@@ -54,7 +54,7 @@ s&#x27;arrête sur erreur. Si le journal ne peut pas être écrit, l&#x27;erreur est
+ 4. Chaque événement renvoyé par le magasin doit appartenir au tenant demandé,
+    sinon `ErrIsolation` et rien n&#x27;est renvoyé.
+
+-La lecture ne dépend pas de kagent. Elle reste possible sur un tenant archivé.
++La lecture ne dépend pas de kagent. La route refuse les espaces personnels et les groupes archivés.
+ Le mode local n&#x27;est pas concerné : il n&#x27;utilise pas ce paquet.
+
+ ## Rétention
+@@ -64,8 +64,7 @@ Une période unique pour la plateforme, en jours entiers.
+ - Défaut : 365 jours (valeur nulle de `Retention`).
+ - Bornes : 30 jours minimum (une saisie fautive ne vide pas le journal), 3650
+   maximum. Hors bornes : `ErrInvalidRetention`.
+-- `ParseRetentionDays` lit la valeur depuis la configuration ; le nom de la
+-  variable d&#x27;environnement sera choisi lors du raccordement dans `config`.
++- La gateway lit `GATEWAY_AUDIT_RETENTION_DAYS` au démarrage.
+ - Un événement plus ancien que la période n&#x27;est plus renvoyé par `Reader`,
+   même s&#x27;il est encore stocké.
+ - `Purge(ctx, Purger, Retention, now)` supprime les événements expirés. C&#x27;est
+@@ -90,11 +89,7 @@ avec Docker pour vérifier le contrat du stockage et le cloisonnement des lectur
+
+ ## Limites connues
+
+-- Pas de route de consultation ni de câblage dans les gestionnaires.
+-- Un refus dont le tenant est inconnu ou invalide (par exemple
+-  `invalid_tenant`) n&#x27;a pas de journal de tenant où s&#x27;écrire : `Record` le
+-  refuse. Il reste à la journalisation technique de la plateforme.
+-- Un identifiant de ressource doit être un UUID canonique : les identifiants
++- Les identifiants de ressource doivent être des UUID. Les identifiants
+   kagent qui n&#x27;en sont pas ne peuvent pas être consignés tels quels.
+ - Pas de protection contre l&#x27;inondation du journal d&#x27;un tenant par des refus
+   répétés (limitation de débit à prévoir au raccordement).</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/authz.go#L15">gateway/internal/audit/authz.go:15</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/gateway/internal/audit/authz.go b/gateway/internal/audit/authz.go
+index 79508e0..8c60037 100644
+--- a/gateway/internal/audit/authz.go
++++ b/gateway/internal/audit/authz.go
+@@ -44,6 +44,11 @@ func (a *MembershipAuthorizer) AuthorizeRead(ctx context.Context, actor access.U
+ &#9;if err != nil {
+ &#9;&#9;return fmt.Errorf(&quot;%w: %w&quot;, ErrUnavailable, err)
+ &#9;}
++&#9;return CheckReadMembership(actor, t, m)
++}
++
++// CheckReadMembership also serves callers reading the tenant and membership in one snapshot.
++func CheckReadMembership(actor access.UserID, t tenant.ID, m *access.Membership) error {
+ &#9;switch {
+ &#9;case m == nil:
+ &#9;&#9;return &amp;DeniedError{Reason: access.ReasonNotMember}</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/authorizer.go#L30">gateway/internal/audit/httpaudit/authorizer.go:30</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/authorizer.go b/gateway/internal/audit/httpaudit/authorizer.go
+new file mode 100644
+index 0000000..fb4100d
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/authorizer.go
+@@ -0,0 +1,65 @@
++package httpaudit
++
++import (
++&#9;&quot;context&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// authorizer is the audit.Authorizer of the route. It refuses by default: only
++// an owner or an admin of an active group tenant, under a policy that exposes
++// groups, passes. Every call reads the database again.
++//
++// Order: policy, then tenant state and membership from the same SQL snapshot. Each
++// refusal carries the closed reason the journal records; the HTTP layer
++// answers the same 403 for all of them.
++type authorizer struct {
++&#9;db     *sql.DB
++&#9;groups bool
++&#9;sync   bool
++}
++
++var _ audit.Authorizer = (*authorizer)(nil)
++
++// AuthorizeRead implements audit.Authorizer.
++func (a *authorizer) AuthorizeRead(ctx context.Context, actor access.UserID, t tenant.ID) error {
++&#9;if !a.groups {
++&#9;&#9;return &amp;audit.DeniedError{Reason: access.ReasonPersonalUnsupported}
++&#9;}
++&#9;var kind string
++&#9;var archived bool
++&#9;var role sql.NullString
++&#9;const base = `SELECT t.kind,t.archived_at IS NOT NULL,m.role FROM tenants t LEFT JOIN `
++&#9;const join = ` m ON m.tenant_id=t.id AND m.user_id=$2::uuid WHERE t.id=$1::uuid`
++&#9;query := base + &quot;memberships&quot; + join
++&#9;if a.sync {
++&#9;&#9;query = base + &quot;effective_memberships&quot; + join
++&#9;}
++&#9;err := a.db.QueryRowContext(ctx, query, t.String(), actor.String()).Scan(&amp;kind, &amp;archived, &amp;role)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return &amp;audit.DeniedError{Reason: access.ReasonInvalidTenant}
++&#9;case err != nil:
++&#9;&#9;return fmt.Errorf(&quot;%w: tenant state: %w&quot;, audit.ErrUnavailable, err)
++&#9;}
++&#9;switch access.TenantKind(kind) {
++&#9;case access.KindGroup:
++&#9;case access.KindPersonal:
++&#9;&#9;return &amp;audit.DeniedError{Reason: access.ReasonPersonalPrivate}
++&#9;default:
++&#9;&#9;return fmt.Errorf(&quot;%w: unknown tenant kind&quot;, audit.ErrUnavailable)
++&#9;}
++&#9;if archived {
++&#9;&#9;return &amp;audit.DeniedError{Reason: access.ReasonTenantArchived}
++&#9;}
++&#9;var m *access.Membership
++&#9;if role.Valid {
++&#9;&#9;m = &amp;access.Membership{TenantID: t, UserID: actor, Role: access.Role(role.String)}
++&#9;}
++&#9;return audit.CheckReadMembership(actor, t, m)
++}</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/cursor.go#L31">gateway/internal/audit/httpaudit/cursor.go:31</a><details><summary>Source changes · +63 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/cursor.go b/gateway/internal/audit/httpaudit/cursor.go
+new file mode 100644
+index 0000000..4f784c8
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/cursor.go
+@@ -0,0 +1,63 @@
++package httpaudit
++
++import (
++&#9;&quot;crypto/hmac&quot;
++&#9;&quot;crypto/sha256&quot;
++&#9;&quot;encoding/base64&quot;
++&#9;&quot;strings&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// minKeyLen is the shortest accepted signing key, in bytes.
++const minKeyLen = 32
++
++// maxCursorLen bounds what the handler reads of a client supplied cursor.
++const maxCursorLen = 256
++
++const cursorVersion = &quot;v1.&quot;
++
++// cursorCodec signs the pagination cursor of the store so that a cursor is only
++// good for the tenant, the account and the filters it was issued for.
++//
++// Wire form: &quot;v1.&quot; + store cursor + &quot;.&quot; + base64url(HMAC-SHA256). The store
++// cursor is &quot;&lt;microseconds&gt;.&lt;uuid&gt;&quot;, which the store would already accept from
++// anyone; the signature is what ties it to its owner. The MAC covers a domain
++// label, the tenant, the account, a digest of the filters and the store cursor,
++// each separated by a NUL byte that none of them can contain.
++type cursorCodec struct{ key []byte }
++
++func (c cursorCodec) mac(t tenant.ID, actor access.UserID, filters, inner string) []byte {
++&#9;h := hmac.New(sha256.New, c.key)
++&#9;for _, part := range []string{&quot;audit-cursor-v1&quot;, t.String(), actor.String(), filters, inner} {
++&#9;&#9;h.Write([]byte(part))
++&#9;&#9;h.Write([]byte{0})
++&#9;}
++&#9;return h.Sum(nil)
++}
++
++// seal returns the client cursor for the store cursor inner.
++func (c cursorCodec) seal(t tenant.ID, actor access.UserID, filters, inner string) string {
++&#9;return cursorVersion + inner + &quot;.&quot; + base64.RawURLEncoding.EncodeToString(c.mac(t, actor, filters, inner))
++}
++
++// open returns the store cursor inside outer, or false when outer was not
++// issued by seal for this very tenant, account and filters. The comparison is
++// constant time. A false answer never says which part failed.
++func (c cursorCodec) open(t tenant.ID, actor access.UserID, filters, outer string) (string, bool) {
++&#9;if len(outer) &gt; maxCursorLen || !strings.HasPrefix(outer, cursorVersion) {
++&#9;&#9;return &quot;&quot;, false
++&#9;}
++&#9;body := strings.TrimPrefix(outer, cursorVersion)
++&#9;i := strings.LastIndexByte(body, &#x27;.&#x27;)
++&#9;if i &lt;= 0 {
++&#9;&#9;return &quot;&quot;, false
++&#9;}
++&#9;inner, tag := body[:i], body[i+1:]
++&#9;got, err := base64.RawURLEncoding.DecodeString(tag)
++&#9;if err != nil || !hmac.Equal(got, c.mac(t, actor, filters, inner)) {
++&#9;&#9;return &quot;&quot;, false
++&#9;}
++&#9;return inner, true
++}</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/cursor_test.go#L11">gateway/internal/audit/httpaudit/cursor_test.go:11</a><details><summary>Source changes · +65 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/cursor_test.go b/gateway/internal/audit/httpaudit/cursor_test.go
+new file mode 100644
+index 0000000..dc497c8
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/cursor_test.go
+@@ -0,0 +1,65 @@
++package httpaudit
++
++import (
++&#9;&quot;strings&quot;
++&#9;&quot;testing&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++func mustIDs(t *testing.T) (tenant.ID, tenant.ID, access.UserID, access.UserID) {
++&#9;t.Helper()
++&#9;a, err := tenant.Parse(&quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;b, _ := tenant.Parse(&quot;9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d&quot;)
++&#9;u, _ := access.ParseUserID(&quot;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&quot;)
++&#9;v, _ := access.ParseUserID(&quot;bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb&quot;)
++&#9;return a, b, u, v
++}
++
++func TestCursorOpensOnlyForTheTenantAccountAndFiltersItWasSealedFor(t *testing.T) {
++&#9;ta, tb, u, v := mustIDs(t)
++&#9;c := cursorCodec{key: []byte(&quot;0123456789abcdef0123456789abcdef&quot;)}
++&#9;other := cursorCodec{key: []byte(&quot;fedcba9876543210fedcba9876543210&quot;)}
++&#9;const inner = &quot;1780000000000000.00000000-0000-4000-8000-000000000001&quot;
++&#9;sealed := c.seal(ta, u, &quot;f1&quot;, inner)
++
++&#9;if got, ok := c.open(ta, u, &quot;f1&quot;, sealed); !ok || got != inner {
++&#9;&#9;t.Fatalf(&quot;open = %q, %v&quot;, got, ok)
++&#9;}
++&#9;for name, try := range map[string]func() (string, bool){
++&#9;&#9;&quot;another tenant&quot;:   func() (string, bool) { return c.open(tb, u, &quot;f1&quot;, sealed) },
++&#9;&#9;&quot;another account&quot;:  func() (string, bool) { return c.open(ta, v, &quot;f1&quot;, sealed) },
++&#9;&#9;&quot;other filters&quot;:    func() (string, bool) { return c.open(ta, u, &quot;f2&quot;, sealed) },
++&#9;&#9;&quot;another key&quot;:      func() (string, bool) { return other.open(ta, u, &quot;f1&quot;, sealed) },
++&#9;&#9;&quot;no signature&quot;:     func() (string, bool) { return c.open(ta, u, &quot;f1&quot;, &quot;v1.&quot;+inner) },
++&#9;&#9;&quot;empty signature&quot;:  func() (string, bool) { return c.open(ta, u, &quot;f1&quot;, &quot;v1.&quot;+inner+&quot;.&quot;) },
++&#9;&#9;&quot;bare store value&quot;: func() (string, bool) { return c.open(ta, u, &quot;f1&quot;, inner) },
++&#9;&#9;&quot;other version&quot;:    func() (string, bool) { return c.open(ta, u, &quot;f1&quot;, &quot;v2.&quot;+strings.TrimPrefix(sealed, &quot;v1.&quot;)) },
++&#9;&#9;&quot;swapped position&quot;: func() (string, bool) {
++&#9;&#9;&#9;return c.open(ta, u, &quot;f1&quot;, strings.Replace(sealed, &quot;1780000000000000&quot;, &quot;1780000000000001&quot;, 1))
++&#9;&#9;},
++&#9;&#9;&quot;too long&quot;: func() (string, bool) { return c.open(ta, u, &quot;f1&quot;, sealed+strings.Repeat(&quot;a&quot;, maxCursorLen)) },
++&#9;&#9;&quot;empty&quot;:    func() (string, bool) { return c.open(ta, u, &quot;f1&quot;, &quot;&quot;) },
++&#9;} {
++&#9;&#9;if got, ok := try(); ok || got != &quot;&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;%s: opened as %q&quot;, name, got)
++&#9;&#9;}
++&#9;}
++}
++
++func TestCursorFieldsCannotBeShiftedAcrossTheirSeparators(t *testing.T) {
++&#9;ta, _, u, _ := mustIDs(t)
++&#9;c := cursorCodec{key: []byte(&quot;0123456789abcdef0123456789abcdef&quot;)}
++&#9;const inner = &quot;1780000000000000.00000000-0000-4000-8000-000000000001&quot;
++&#9;sealed := c.seal(ta, u, &quot;a|b&quot;, inner)
++&#9;if _, ok := c.open(ta, u, &quot;a&quot;, sealed); ok {
++&#9;&#9;t.Fatal(&quot;a different filter digest opened the cursor&quot;)
++&#9;}
++&#9;if _, ok := c.open(ta, u, &quot;a|b\x00&quot;, sealed); ok {
++&#9;&#9;t.Fatal(&quot;a digest with a separator opened the cursor&quot;)
++&#9;}
++}</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/doc.go#L1">gateway/internal/audit/httpaudit/doc.go:1</a><details><summary>Source changes · +97 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/doc.go b/gateway/internal/audit/httpaudit/doc.go
+new file mode 100644
+index 0000000..ec0a6a3
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/doc.go
+@@ -0,0 +1,97 @@
++// Package httpaudit serves the consultation of the audit journal (issue #27):
++//
++//&#9;GET /v1/tenants/{tenant_id}/audit
++//&#9;    ?limit=1..500 &amp;cursor=... &amp;since=RFC3339 &amp;until=RFC3339
++//&#9;    &amp;actor=&lt;uuid&gt; &amp;operation=&lt;closed set&gt; &amp;outcome=allow|deny
++//
++// The managed gateway registers Pattern behind session middleware.
++//
++// # Answer
++//
++// 200 {&quot;tenant_id&quot;, &quot;retention_days&quot;, &quot;events&quot;: [...], &quot;next_cursor&quot;}. An event
++// has exactly the typed fields of audit.Event: id, time (UTC), correlation_id,
++// actor_id, operation, outcome, reason, resource {type, id}, and the two roles
++// of a membership change. Newest first. next_cursor is absent on the last page.
++// Errors are application/problem+json with a closed code: unauthenticated 401,
++// invalid_tenant, invalid_query, invalid_cursor 400, forbidden 403,
++// method_not_allowed 405, not_found 404, unavailable 503.
++//
++// # Who may read
++//
++// The route refuses by default. It answers only when all of these hold, each
++// read again from PostgreSQL at every request, with no cache:
++//
++//   - the server-side session (httpapi.Authenticator) resolves to an account of
++//     external_references, by (issuer, subject) byte for byte;
++//   - the account policy exposes groups (provision.Policy &quot;groups&quot; or &quot;both&quot;;
++//     &quot;personal&quot; closes the route);
++//   - the tenant exists, is a group (a personal tenant is never readable, not
++//     even by its owner) and is not archived (an archived group is not
++//     readable either: this differs from the audit package, whose default
++//     authorizer keeps archived tenants readable);
++//   - the account is an owner or an admin of that very tenant
++//     (audit.CheckReadMembership).
++//
++// Every refusal is the same 403, whatever the cause: an outsider cannot tell a
++// missing tenant from a personal space, an archived group, a tenant they are
++// not in or a role that may not read. The closed reason is written in the
++// journal of the targeted tenant (never in the requester&#x27;s), where its owners
++// and admins see it. Nothing the client sends is read as identity, tenant,
++// correlation id or destination: the request id the gateway generates is the
++// correlation id of every event of the request.
++//
++// # Tracing
++//
++// audit.Reader does the work: a refusal is traced (audit.read, deny), a read is
++// traced (audit.read, allow) before any event is returned, and if that trace
++// cannot be written the read fails with 503. A malformed query by a refused
++// account is a traced 403, not a 400, so that parameters cannot be probed
++// without authorization. A malformed query by an authorized account is a 400
++// and is not traced. A refusal stays a refusal when its trace cannot be
++// written.
++//
++// # Pagination
++//
++// next_cursor is &quot;v1.&quot; + the store cursor + &quot;.&quot; + an HMAC-SHA256 over a domain
++// label, the tenant, the account, the filters (since, until, actor, operation,
++// outcome; not the page size) and the store cursor, keyed with Config.CursorKey.
++// A cursor replayed by another account, on another tenant, with other filters,
++// altered, truncated or unsigned is a 400 invalid_cursor. The page size may
++// change between pages. A cursor carries no expiry: it can only move through
++// the journal of the tenant it was sealed for, to an account that is
++// authorized again at every request, and retention is applied at every page.
++//
++// # Retention
++//
++// Config.Retention is mandatory and its zero value is refused, so the period is
++// always a deliberate choice (audit.NewRetention or audit.ParseRetentionDays
++// with a non-empty value). It must equal the period of the platform purge job.
++// Events older than the period are not returned even if still stored, whatever
++// since says, and the period is announced as retention_days.
++//
++// # Database role
++//
++// The handler needs SELECT on external_references, tenants and memberships and
++// SELECT and INSERT on audit_events. Sync also requires migration 0011 and
++// SELECT on effective_memberships. Tests verify the restricted role cannot
++// modify existing events or purge them. Apply 0001, 0002 and 0027 first.
++//
++// # Tests
++//
++// The tests start an ephemeral PostgreSQL container (postgres:18-alpine, or
++// POSTGRES_IMAGE) on 127.0.0.1, with a random name, port and password, a tmpfs
++// data directory and no volume, one database per test, removed at the end.
++// Without Docker they skip; AUDIT_PG_REQUIRED=1 fails instead.
++//
++//&#9;AUDIT_PG_REQUIRED=1 go test -race -count=1 ./internal/audit/httpaudit
++//
++// # Limits
++//
++//   - Tenant and role share one SQL snapshot. Changes after authorization apply on the next request.
++//   - A refusal on an unknown tenant id is written in a journal nobody can read;
++//     there is no rate limit, so an authenticated account can fill the journal
++//     with refusals (see the audit package). A limit belongs in front of the route.
++//   - The route does not depend on kagent, like Reader.
++//   - A single signing key, no rotation: changing it invalidates cursors in flight.
++//   - Only GET is served (no HEAD).
++package httpaudit</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/handler.go#L67">gateway/internal/audit/httpaudit/handler.go:67</a><details><summary>Source changes · +413 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/handler.go b/gateway/internal/audit/httpaudit/handler.go
+new file mode 100644
+index 0000000..c0b9dd4
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/handler.go
+@@ -0,0 +1,413 @@
++package httpaudit
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;io&quot;
++&#9;&quot;log/slog&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/url&quot;
++&#9;&quot;strconv&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// Config is what the orchestrator provides to mount the audit route on the
++// real PostgreSQL schema. Every field except Clock and Logger is required.
++type Config struct {
++&#9;// DB is the gateway pool, with migrations 0001 (identity and tenancy), 0002
++&#9;// (groups, archived_at) and 0027 (audit) applied. Its role needs SELECT on
++&#9;// external_references, tenants and memberships, and SELECT and INSERT on
++&#9;// audit_events: nothing else, and in particular no UPDATE, DELETE or
++&#9;// EXECUTE on audit_purge_before.
++&#9;DB *sql.DB
++&#9;// Sessions is the server-side session layer (the session Manager, as an
++&#9;// httpapi.Authenticator). Its Middleware must wrap the returned handler.
++&#9;Sessions httpapi.Authenticator
++&#9;// Policy is the account policy the provisioner runs with
++&#9;// (GATEWAY_ACCOUNT_POLICY). &quot;personal&quot; closes the route: every request is a
++&#9;// traced 403 after authentication. &quot;groups&quot; and &quot;both&quot; open it.
++&#9;Policy    provision.Policy
++&#9;GroupSync bool
++&#9;// Retention is the retention period, set explicitly: the zero value is
++&#9;// refused, so that no deployment inherits a period it never chose. Use
++&#9;// audit.NewRetention or audit.ParseRetentionDays. It must be the period
++&#9;// the platform purge job runs with.
++&#9;Retention audit.Retention
++&#9;// CursorKey signs pagination cursors. At least 32 random bytes, secret and
++&#9;// shared by every replica that serves the route. Changing it invalidates
++&#9;// the cursors in flight (clients get a 400 and restart the listing).
++&#9;CursorKey []byte
++&#9;// Clock is the server clock for event times and the retention horizon.
++&#9;// Default time.Now.
++&#9;Clock func() time.Time
++&#9;// Logger receives one line per request and the causes of failures. It never
++&#9;// receives a cursor, an identity or an event. Optional.
++&#9;Logger *slog.Logger
++}
++
++// Pattern is the net/http ServeMux pattern (method-less, Go 1.22 wildcard
++// syntax) the handler serves.
++const Pattern = &quot;/v1/tenants/{tenant_id}/audit&quot;
++
++// Patterns returns the patterns to register the handler on, like the other
++// handlers of the gateway.
++func Patterns() []string { return []string{Pattern} }
++
++// requestTimeout bounds one request: authorization, trace and query.
++const requestTimeout = 10 * time.Second
++
++// NewPostgres builds the audit handler mounted by the managed gateway.
++// Invalid configuration prevents construction.
++func NewPostgres(cfg Config) (http.Handler, error) {
++&#9;switch {
++&#9;case cfg.DB == nil:
++&#9;&#9;return nil, errors.New(&quot;httpaudit: nil database&quot;)
++&#9;case cfg.Sessions == nil:
++&#9;&#9;return nil, errors.New(&quot;httpaudit: nil session authenticator&quot;)
++&#9;case cfg.Retention == (audit.Retention{}):
++&#9;&#9;return nil, errors.New(&quot;httpaudit: the retention period must be set explicitly&quot;)
++&#9;case len(cfg.CursorKey) &lt; minKeyLen:
++&#9;&#9;return nil, errors.New(&quot;httpaudit: the cursor key needs at least 32 bytes&quot;)
++&#9;}
++&#9;policy, err := provision.ParsePolicy(string(cfg.Policy))
++&#9;if err != nil {
++&#9;&#9;return nil, errors.New(&quot;httpaudit: an account policy is required (personal, groups or both)&quot;)
++&#9;}
++&#9;log := cfg.Logger
++&#9;if log == nil {
++&#9;&#9;log = slog.New(slog.NewTextHandler(io.Discard, nil))
++&#9;}
++&#9;clock := cfg.Clock
++&#9;if clock == nil {
++&#9;&#9;clock = time.Now
++&#9;}
++&#9;report := func(_ error) {
++&#9;&#9;log.LogAttrs(context.Background(), slog.LevelError, &quot;audit consultation dependency failed&quot;)
++&#9;}
++
++&#9;store, err := pgstore.New(cfg.DB)
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;logger, err := audit.NewLogger(store, audit.LoggerOptions{Clock: clock, OnError: report})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;reader, err := audit.NewReader(audit.ReaderOptions{
++&#9;&#9;Store: store,
++&#9;&#9;Authorizer: &amp;authorizer{
++&#9;&#9;&#9;db:     cfg.DB,
++&#9;&#9;&#9;groups: policy != provision.PolicyPersonal,
++&#9;&#9;&#9;sync:   cfg.GroupSync,
++&#9;&#9;},
++&#9;&#9;Logger:    logger,
++&#9;&#9;Retention: cfg.Retention,
++&#9;&#9;Clock:     clock,
++&#9;&#9;OnError:   report,
++&#9;})
++&#9;if err != nil {
++&#9;&#9;return nil, err
++&#9;}
++&#9;h := &amp;handler{
++&#9;&#9;reader: reader, db: cfg.DB, sessions: cfg.Sessions, log: log,
++&#9;&#9;cursors: cursorCodec{key: append([]byte(nil), cfg.CursorKey...)}, retention: cfg.Retention,
++&#9;&#9;mux: http.NewServeMux(),
++&#9;}
++&#9;h.mux.HandleFunc(Pattern, h.audit)
++&#9;h.mux.HandleFunc(&quot;/&quot;, func(w http.ResponseWriter, _ *http.Request) { h.problem(w, http.StatusNotFound, &quot;not_found&quot;) })
++&#9;return h, nil
++}
++
++type lister interface {
++&#9;List(ctx context.Context, actor access.UserID, q audit.Query) (audit.Page, error)
++}
++
++type handler struct {
++&#9;reader    lister
++&#9;db        *sql.DB
++&#9;sessions  httpapi.Authenticator
++&#9;cursors   cursorCodec
++&#9;retention audit.Retention
++&#9;log       *slog.Logger
++&#9;mux       *http.ServeMux
++}
++
++func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
++&#9;id := make([]byte, 16)
++&#9;_, _ = rand.Read(id)
++&#9;w.Header().Set(&quot;X-Request-Id&quot;, hex.EncodeToString(id))
++&#9;w.Header().Set(&quot;Cache-Control&quot;, &quot;no-store&quot;)
++&#9;w.Header().Set(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)
++&#9;h.mux.ServeHTTP(w, r)
++}
++
++// audit serves GET /v1/tenants/{tenant_id}/audit.
++//
++// Evaluation order: method (405), authentication (401, 503), tenant syntax
++// (400), then the Reader: authorization (403, 503), trace of the read, query
++// (400, 503). The account and the tenant come from the session and the path
++// only. A malformed query is reported after the authorization, so that a
++// refused caller gets a traced 403 and learns nothing about the parameters.
++//
++// Every refusal of authorization is the same 403 &quot;forbidden&quot;: an outsider
++// cannot tell a missing tenant from a personal space, an archived group, a
++// tenant they are not in or a role that may not read. The reason goes to the
++// journal of the tenant only.
++func (h *handler) audit(w http.ResponseWriter, r *http.Request) {
++&#9;if r.Method != http.MethodGet {
++&#9;&#9;w.Header().Set(&quot;Allow&quot;, http.MethodGet)
++&#9;&#9;h.problem(w, http.StatusMethodNotAllowed, &quot;method_not_allowed&quot;)
++&#9;&#9;return
++&#9;}
++&#9;actor, err := account(r, h.sessions, h.db)
++&#9;switch {
++&#9;case errors.Is(err, errUnauthenticated):
++&#9;&#9;w.Header().Set(&quot;WWW-Authenticate&quot;, `Session realm=&quot;canvas&quot;`)
++&#9;&#9;h.problem(w, http.StatusUnauthorized, &quot;unauthenticated&quot;)
++&#9;&#9;return
++&#9;case err != nil:
++&#9;&#9;h.problem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;return
++&#9;}
++&#9;tid, err := tenant.Parse(r.PathValue(&quot;tenant_id&quot;))
++&#9;if err != nil {
++&#9;&#9;h.problem(w, http.StatusBadRequest, &quot;invalid_tenant&quot;)
++&#9;&#9;return
++&#9;}
++
++&#9;ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
++&#9;defer cancel()
++&#9;// The request id is the correlation id of every event of this request. It
++&#9;// is generated here, never taken from the client.
++&#9;corr, err := audit.ParseCorrelationID(w.Header().Get(&quot;X-Request-Id&quot;))
++&#9;if err != nil {
++&#9;&#9;h.problem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;return
++&#9;}
++&#9;ctx = audit.WithCorrelation(ctx, corr)
++
++&#9;q, filters, bad := h.parse(r.URL.RawQuery, tid, actor)
++&#9;if bad != &quot;&quot; {
++&#9;&#9;// Limit -1 is refused by the Reader with ErrInvalidQuery, but only after
++&#9;&#9;// it authorized (and traced a refusal of) the actor.
++&#9;&#9;q = audit.Query{Tenant: tid, Limit: -1}
++&#9;}
++&#9;page, err := h.reader.List(ctx, actor, q)
++&#9;if err != nil {
++&#9;&#9;h.fail(w, err, bad)
++&#9;&#9;return
++&#9;}
++&#9;if bad != &quot;&quot; { // the Reader must have refused the placeholder query
++&#9;&#9;h.problem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;return
++&#9;}
++
++&#9;out := listResponse{
++&#9;&#9;TenantID:      tid.String(),
++&#9;&#9;RetentionDays: int(h.retention.Period() / (24 * time.Hour)),
++&#9;&#9;Events:        make([]eventBody, 0, len(page.Events)),
++&#9;}
++&#9;for _, e := range page.Events {
++&#9;&#9;out.Events = append(out.Events, bodyOf(e))
++&#9;}
++&#9;if page.Next != &quot;&quot; {
++&#9;&#9;out.NextCursor = h.cursors.seal(tid, actor, filters, page.Next)
++&#9;}
++&#9;h.log.LogAttrs(r.Context(), slog.LevelInfo, &quot;audit read&quot;,
++&#9;&#9;slog.Int(&quot;status&quot;, http.StatusOK), slog.Int(&quot;events&quot;, len(out.Events)),
++&#9;&#9;slog.String(&quot;request_id&quot;, w.Header().Get(&quot;X-Request-Id&quot;)))
++&#9;h.json(w, http.StatusOK, out)
++}
++
++var allowedParams = map[string]struct{}{
++&#9;&quot;limit&quot;: {}, &quot;cursor&quot;: {}, &quot;since&quot;: {}, &quot;until&quot;: {}, &quot;actor&quot;: {}, &quot;operation&quot;: {}, &quot;outcome&quot;: {},
++}
++
++// parse reads the query string strictly: no unknown or repeated parameter, no
++// value outside its type. It returns the Reader query and the filter digest
++// the cursor is bound to, or the problem code of the first fault.
++func (h *handler) parse(raw string, tid tenant.ID, actor access.UserID) (audit.Query, string, string) {
++&#9;const (
++&#9;&#9;badQuery  = &quot;invalid_query&quot;
++&#9;&#9;badCursor = &quot;invalid_cursor&quot;
++&#9;)
++&#9;vals, err := url.ParseQuery(raw)
++&#9;if err != nil {
++&#9;&#9;return audit.Query{}, &quot;&quot;, badQuery
++&#9;}
++&#9;for k, v := range vals {
++&#9;&#9;if _, ok := allowedParams[k]; !ok || len(v) != 1 {
++&#9;&#9;&#9;return audit.Query{}, &quot;&quot;, badQuery
++&#9;&#9;}
++&#9;}
++&#9;q := audit.Query{Tenant: tid}
++
++&#9;if s := vals.Get(&quot;limit&quot;); vals.Has(&quot;limit&quot;) {
++&#9;&#9;n, err := strconv.Atoi(s)
++&#9;&#9;if err != nil || strconv.Itoa(n) != s || n &lt; 1 || n &gt; audit.MaxPageSize {
++&#9;&#9;&#9;return audit.Query{}, &quot;&quot;, badQuery
++&#9;&#9;}
++&#9;&#9;q.Limit = n
++&#9;}
++&#9;for _, f := range []struct {
++&#9;&#9;name string
++&#9;&#9;dst  *time.Time
++&#9;}{{&quot;since&quot;, &amp;q.Since}, {&quot;until&quot;, &amp;q.Until}} {
++&#9;&#9;if !vals.Has(f.name) {
++&#9;&#9;&#9;continue
++&#9;&#9;}
++&#9;&#9;t, err := time.Parse(time.RFC3339Nano, vals.Get(f.name))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return audit.Query{}, &quot;&quot;, badQuery
++&#9;&#9;}
++&#9;&#9;*f.dst = t.UTC()
++&#9;}
++&#9;if !q.Since.IsZero() &amp;&amp; !q.Until.IsZero() &amp;&amp; !q.Since.Before(q.Until) {
++&#9;&#9;return audit.Query{}, &quot;&quot;, badQuery
++&#9;}
++&#9;if vals.Has(&quot;actor&quot;) {
++&#9;&#9;a, err := access.ParseUserID(vals.Get(&quot;actor&quot;))
++&#9;&#9;if err != nil {
++&#9;&#9;&#9;return audit.Query{}, &quot;&quot;, badQuery
++&#9;&#9;}
++&#9;&#9;q.Actor = a
++&#9;}
++&#9;if vals.Has(&quot;operation&quot;) {
++&#9;&#9;q.Operation = audit.Operation(vals.Get(&quot;operation&quot;))
++&#9;&#9;if !q.Operation.Valid() {
++&#9;&#9;&#9;return audit.Query{}, &quot;&quot;, badQuery
++&#9;&#9;}
++&#9;}
++&#9;if vals.Has(&quot;outcome&quot;) {
++&#9;&#9;q.Outcome = audit.Outcome(vals.Get(&quot;outcome&quot;))
++&#9;&#9;if !q.Outcome.Valid() {
++&#9;&#9;&#9;return audit.Query{}, &quot;&quot;, badQuery
++&#9;&#9;}
++&#9;}
++
++&#9;filters := digest(q)
++&#9;if vals.Has(&quot;cursor&quot;) {
++&#9;&#9;inner, ok := h.cursors.open(tid, actor, filters, vals.Get(&quot;cursor&quot;))
++&#9;&#9;if !ok {
++&#9;&#9;&#9;return audit.Query{}, &quot;&quot;, badCursor
++&#9;&#9;}
++&#9;&#9;q.Cursor = inner
++&#9;}
++&#9;return q, filters, &quot;&quot;
++}
++
++// digest is the canonical text of the filters a cursor is bound to. The page
++// size is left out: a client may change it between pages.
++func digest(q audit.Query) string {
++&#9;t := func(v time.Time) string {
++&#9;&#9;if v.IsZero() {
++&#9;&#9;&#9;return &quot;&quot;
++&#9;&#9;}
++&#9;&#9;return v.UTC().Format(time.RFC3339Nano)
++&#9;}
++&#9;return strings.Join([]string{t(q.Since), t(q.Until), q.Actor.String(), string(q.Operation), string(q.Outcome)}, &quot;|&quot;)
++}
++
++// fail maps a Reader error. A refusal and an unclassified failure are never a
++// 200: the default is the 503 of a dependency that failed.
++func (h *handler) fail(w http.ResponseWriter, err error, bad string) {
++&#9;switch {
++&#9;case errors.Is(err, audit.ErrForbidden):
++&#9;&#9;h.log.LogAttrs(context.Background(), slog.LevelInfo, &quot;audit read refused&quot;,
++&#9;&#9;&#9;slog.Int(&quot;status&quot;, http.StatusForbidden), slog.String(&quot;request_id&quot;, w.Header().Get(&quot;X-Request-Id&quot;)))
++&#9;&#9;h.problem(w, http.StatusForbidden, &quot;forbidden&quot;)
++&#9;case errors.Is(err, audit.ErrInvalidQuery) &amp;&amp; bad != &quot;&quot;:
++&#9;&#9;h.problem(w, http.StatusBadRequest, bad)
++&#9;case errors.Is(err, audit.ErrInvalidQuery):
++&#9;&#9;h.problem(w, http.StatusBadRequest, &quot;invalid_query&quot;)
++&#9;default:
++&#9;&#9;h.log.LogAttrs(context.Background(), slog.LevelError, &quot;audit read unavailable&quot;,
++&#9;&#9;&#9;slog.Int(&quot;status&quot;, http.StatusServiceUnavailable), slog.String(&quot;request_id&quot;, w.Header().Get(&quot;X-Request-Id&quot;)))
++&#9;&#9;h.problem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;}
++}
++
++type listResponse struct {
++&#9;TenantID      string      `json:&quot;tenant_id&quot;`
++&#9;RetentionDays int         `json:&quot;retention_days&quot;`
++&#9;Events        []eventBody `json:&quot;events&quot;`
++&#9;NextCursor    string      `json:&quot;next_cursor,omitempty&quot;`
++}
++
++type resourceBody struct {
++&#9;Type string `json:&quot;type&quot;`
++&#9;ID   string `json:&quot;id,omitempty&quot;`
++}
++
++// eventBody is the whole public form of an event: typed identifiers and closed
++// codes only, like the entry it comes from.
++type eventBody struct {
++&#9;ID            string       `json:&quot;id&quot;`
++&#9;Time          string       `json:&quot;time&quot;`
++&#9;CorrelationID string       `json:&quot;correlation_id&quot;`
++&#9;ActorID       string       `json:&quot;actor_id&quot;`
++&#9;Operation     string       `json:&quot;operation&quot;`
++&#9;Outcome       string       `json:&quot;outcome&quot;`
++&#9;Reason        string       `json:&quot;reason&quot;`
++&#9;Resource      resourceBody `json:&quot;resource&quot;`
++&#9;PreviousRole  string       `json:&quot;previous_role,omitempty&quot;`
++&#9;NewRole       string       `json:&quot;new_role,omitempty&quot;`
++}
++
++func bodyOf(e audit.Event) eventBody {
++&#9;return eventBody{
++&#9;&#9;ID: e.ID, Time: e.Time.UTC().Format(time.RFC3339Nano), CorrelationID: e.Correlation.String(),
++&#9;&#9;ActorID: e.Actor.String(), Operation: string(e.Operation), Outcome: string(e.Outcome), Reason: string(e.Reason),
++&#9;&#9;Resource:     resourceBody{Type: string(e.Resource.Type), ID: e.Resource.ID},
++&#9;&#9;PreviousRole: string(e.PreviousRole), NewRole: string(e.NewRole),
++&#9;}
++}
++
++var problemTitles = map[string]string{
++&#9;&quot;unauthenticated&quot;:    &quot;Authentication required&quot;,
++&#9;&quot;invalid_tenant&quot;:     &quot;Invalid tenant identifier&quot;,
++&#9;&quot;invalid_query&quot;:      &quot;Invalid query parameter&quot;,
++&#9;&quot;invalid_cursor&quot;:     &quot;Invalid or expired cursor&quot;,
++&#9;&quot;forbidden&quot;:          &quot;Access to this journal is not allowed&quot;,
++&#9;&quot;not_found&quot;:          &quot;Not found&quot;,
++&#9;&quot;method_not_allowed&quot;: &quot;Method not allowed&quot;,
++&#9;&quot;unavailable&quot;:        &quot;Service unavailable&quot;,
++}
++
++type problem struct {
++&#9;Code      string `json:&quot;code&quot;`
++&#9;Title     string `json:&quot;title&quot;`
++&#9;Status    int    `json:&quot;status&quot;`
++&#9;RequestID string `json:&quot;request_id&quot;`
++}
++
++func (h *handler) problem(w http.ResponseWriter, status int, code string) {
++&#9;body, _ := json.Marshal(problem{Code: code, Title: problemTitles[code], Status: status, RequestID: w.Header().Get(&quot;X-Request-Id&quot;)})
++&#9;w.Header().Set(&quot;Content-Type&quot;, &quot;application/problem+json&quot;)
++&#9;w.WriteHeader(status)
++&#9;_, _ = w.Write(append(body, &#x27;\n&#x27;))
++}
++
++func (h *handler) json(w http.ResponseWriter, status int, v any) {
++&#9;var buf bytes.Buffer
++&#9;if err := json.NewEncoder(&amp;buf).Encode(v); err != nil {
++&#9;&#9;h.problem(w, http.StatusServiceUnavailable, &quot;unavailable&quot;)
++&#9;&#9;return
++&#9;}
++&#9;w.Header().Set(&quot;Content-Type&quot;, &quot;application/json&quot;)
++&#9;w.WriteHeader(status)
++&#9;_, _ = w.Write(buf.Bytes())
++}</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/handler_test.go#L20">gateway/internal/audit/httpaudit/handler_test.go:20</a><details><summary>Source changes · +697 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/handler_test.go b/gateway/internal/audit/httpaudit/handler_test.go
+new file mode 100644
+index 0000000..024a839
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/handler_test.go
+@@ -0,0 +1,697 @@
++package httpaudit_test
++
++import (
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/httpaudit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++)
++
++func ids(l listJSON) []string {
++&#9;out := make([]string, len(l.Events))
++&#9;for i, e := range l.Events {
++&#9;&#9;out[i] = e.ID
++&#9;}
++&#9;return out
++}
++
++func equal(a, b []string) bool {
++&#9;if len(a) != len(b) {
++&#9;&#9;return false
++&#9;}
++&#9;for i := range a {
++&#9;&#9;if a[i] != b[i] {
++&#9;&#9;&#9;return false
++&#9;&#9;}
++&#9;}
++&#9;return true
++}
++
++func TestConstructorRefusesAnIncompleteConfiguration(t *testing.T) {
++&#9;db, err := sql.Open(&quot;pgx&quot;, &quot;postgres://nobody@127.0.0.1:1/none&quot;) // never dialed
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer db.Close()
++&#9;ret, _ := audit.NewRetention(90 * 24 * time.Hour)
++&#9;zeroFromEmpty, err := audit.ParseRetentionDays(&quot;&quot;)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;good := httpaudit.Config{DB: db, Sessions: &amp;sessions{}, Policy: provision.PolicyGroups, Retention: ret, CursorKey: cursorKey}
++&#9;if _, err := httpaudit.NewPostgres(good); err != nil {
++&#9;&#9;t.Fatalf(&quot;a complete configuration is refused: %v&quot;, err)
++&#9;}
++&#9;for name, mod := range map[string]func(*httpaudit.Config){
++&#9;&#9;&quot;no database&quot;:              func(c *httpaudit.Config) { c.DB = nil },
++&#9;&#9;&quot;no sessions&quot;:              func(c *httpaudit.Config) { c.Sessions = nil },
++&#9;&#9;&quot;no policy&quot;:                func(c *httpaudit.Config) { c.Policy = &quot;&quot; },
++&#9;&#9;&quot;policy with another case&quot;: func(c *httpaudit.Config) { c.Policy = &quot;Groups&quot; },
++&#9;&#9;&quot;zero retention&quot;:           func(c *httpaudit.Config) { c.Retention = audit.Retention{} },
++&#9;&#9;&quot;retention of an empty setting&quot;: func(c *httpaudit.Config) {
++&#9;&#9;&#9;c.Retention = zeroFromEmpty
++&#9;&#9;},
++&#9;&#9;&quot;no key&quot;:    func(c *httpaudit.Config) { c.CursorKey = nil },
++&#9;&#9;&quot;short key&quot;: func(c *httpaudit.Config) { c.CursorKey = []byte(&quot;too short&quot;) },
++&#9;} {
++&#9;&#9;t.Run(name, func(t *testing.T) {
++&#9;&#9;&#9;c := good
++&#9;&#9;&#9;mod(&amp;c)
++&#9;&#9;&#9;if h, err := httpaudit.NewPostgres(c); err == nil || h != nil {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;NewPostgres = (%v, %v), want a refusal and no handler&quot;, h, err)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestAdministratorsReadTheJournalOfTheirTenantOnly(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;a1 := e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-3*time.Hour))
++&#9;a2 := e.seed(tenantA, bob, audit.Operation(access.ActionTenantRename), t0.Add(-2*time.Hour))
++&#9;b1 := e.seed(tenantB, erin, audit.Operation(access.ActionMembershipAdd), t0.Add(-1*time.Hour))
++
++&#9;for _, who := range []string{alice, bob, frank} { // owner and admins
++&#9;&#9;r := e.get(path(tenantA, &quot;&quot;), who)
++&#9;&#9;l := e.list(r)
++&#9;&#9;if l.TenantID != tenantA {
++&#9;&#9;&#9;t.Errorf(&quot;%s: tenant_id = %s&quot;, who[:4], l.TenantID)
++&#9;&#9;}
++&#9;&#9;got := map[string]bool{}
++&#9;&#9;for _, id := range ids(l) {
++&#9;&#9;&#9;got[id] = true
++&#9;&#9;}
++&#9;&#9;if !got[a1] || !got[a2] {
++&#9;&#9;&#9;t.Errorf(&quot;%s does not see the events of its tenant: %v&quot;, who[:4], ids(l))
++&#9;&#9;}
++&#9;&#9;if got[b1] {
++&#9;&#9;&#9;t.Errorf(&quot;%s sees an event of another tenant&quot;, who[:4])
++&#9;&#9;}
++&#9;&#9;// Whatever is returned belongs to tenant A in the database.
++&#9;&#9;inA := map[string]bool{}
++&#9;&#9;for _, s := range e.journal(tenantA) {
++&#9;&#9;&#9;inA[s.ID] = true
++&#9;&#9;}
++&#9;&#9;for id := range got {
++&#9;&#9;&#9;if !inA[id] {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;%s was served event %s which is not stored in tenant A&quot;, who[:4], id)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;for _, body := range []string{string(r.body)} {
++&#9;&#9;&#9;if strings.Contains(body, &quot;idp.test&quot;) || strings.Contains(body, &quot;sub-&quot;) {
++&#9;&#9;&#9;&#9;t.Errorf(&quot;the answer carries an OIDC identity: %s&quot;, body)
++&#9;&#9;&#9;}
++&#9;&#9;}
++&#9;&#9;if r.header.Get(&quot;Cache-Control&quot;) != &quot;no-store&quot; || r.header.Get(&quot;X-Content-Type-Options&quot;) != &quot;nosniff&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;headers = %v&quot;, r.header)
++&#9;&#9;}
++&#9;}
++
++&#9;// An administrator of A and B reads B as the journal of B, never mixed.
++&#9;l := e.list(e.get(path(tenantB, &quot;&quot;), bob))
++&#9;if l.TenantID != tenantB {
++&#9;&#9;t.Fatalf(&quot;tenant_id = %s&quot;, l.TenantID)
++&#9;}
++&#9;for _, id := range ids(l) {
++&#9;&#9;if id == a1 || id == a2 {
++&#9;&#9;&#9;t.Fatalf(&quot;the journal of B carries an event of A: %s&quot;, id)
++&#9;&#9;}
++&#9;}
++}
++
++func TestEveryRefusalIsTheSame403AndIsTraced(t *testing.T) {
++&#9;cases := []struct {
++&#9;&#9;name   string
++&#9;&#9;prep   func(e *env)
++&#9;&#9;tenant string
++&#9;&#9;as     string
++&#9;&#9;reason access.Reason
++&#9;}{
++&#9;&#9;{&quot;member&quot;, nil, tenantA, carol, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;reader&quot;, nil, tenantA, dave, access.ReasonRoleNotPermitted},
++&#9;&#9;{&quot;admin of another tenant&quot;, nil, tenantB, frank, access.ReasonNotMember},
++&#9;&#9;{&quot;owner of another tenant&quot;, nil, tenantA, erin, access.ReasonNotMember},
++&#9;&#9;{&quot;unknown tenant&quot;, nil, ghostT, bob, access.ReasonInvalidTenant},
++&#9;&#9;{&quot;personal tenant, by its owner&quot;, nil, tenantP, alice, access.ReasonPersonalPrivate},
++&#9;&#9;{&quot;personal tenant, by someone else&quot;, nil, tenantP, bob, access.ReasonPersonalPrivate},
++&#9;&#9;{&quot;archived group, by its owner&quot;, func(e *env) { e.archive(tenantA) }, tenantA, alice, access.ReasonTenantArchived},
++&#9;&#9;{&quot;archived group, by an admin&quot;, func(e *env) { e.archive(tenantB) }, tenantB, bob, access.ReasonTenantArchived},
++&#9;}
++&#9;var first *problemJSON
++&#9;var firstName string
++&#9;for _, c := range cases {
++&#9;&#9;t.Run(c.name, func(t *testing.T) {
++&#9;&#9;&#9;e := newEnv(t)
++&#9;&#9;&#9;e.world()
++&#9;&#9;&#9;e.seed(c.tenant, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-time.Hour)) // something to leak
++&#9;&#9;&#9;if c.prep != nil {
++&#9;&#9;&#9;&#9;c.prep(e)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;before := len(e.journal(c.tenant))
++&#9;&#9;&#9;r := e.get(path(c.tenant, &quot;&quot;), c.as)
++&#9;&#9;&#9;if r.status != http.StatusForbidden {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;status = %d, want 403: %s&quot;, r.status, r.body)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;p := e.problem(r)
++&#9;&#9;&#9;if p.Code != &quot;forbidden&quot; {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;problem = %+v&quot;, p)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if strings.Contains(string(r.body), `&quot;events&quot;`) || strings.Contains(string(r.body), c.tenant) {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;the refusal says more than it should: %s&quot;, r.body)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;norm := p
++&#9;&#9;&#9;norm.RequestID = &quot;&quot;
++&#9;&#9;&#9;if first == nil {
++&#9;&#9;&#9;&#9;first, firstName = &amp;norm, c.name
++&#9;&#9;&#9;} else if norm != *first {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;refusal differs from %q: %+v vs %+v&quot;, firstName, norm, *first)
++&#9;&#9;&#9;}
++
++&#9;&#9;&#9;j := e.journal(c.tenant)
++&#9;&#9;&#9;if len(j) != before+1 {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;the refusal wrote %d events, want 1&quot;, len(j)-before)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;got := j[len(j)-1]
++&#9;&#9;&#9;want := stored{Actor: c.as, Corr: p.RequestID, Op: &quot;audit.read&quot;, Outcome: &quot;deny&quot;, Reason: string(c.reason), ResType: &quot;audit_log&quot;, ResID: c.tenant}
++&#9;&#9;&#9;got.ID = &quot;&quot;
++&#9;&#9;&#9;if got != want {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;traced event = %+v, want %+v&quot;, got, want)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestARefusalIsNotWrittenInTheJournalOfTheRequestersTenant(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;nA := len(e.journal(tenantA))
++&#9;if r := e.get(path(tenantB, &quot;&quot;), frank); r.status != http.StatusForbidden { // frank administers A, not B
++&#9;&#9;t.Fatalf(&quot;status = %d&quot;, r.status)
++&#9;}
++&#9;if len(e.journal(tenantA)) != nA {
++&#9;&#9;t.Fatal(&quot;a cross tenant attempt was written in the journal of the requester&#x27;s own tenant&quot;)
++&#9;}
++&#9;// The owners of the targeted tenant see the attempt.
++&#9;l := e.list(e.get(path(tenantB, &quot;outcome=deny&quot;), erin))
++&#9;var seen bool
++&#9;for _, ev := range l.Events {
++&#9;&#9;seen = seen || (ev.ActorID == frank &amp;&amp; ev.Operation == &quot;audit.read&quot; &amp;&amp; ev.Reason == &quot;not_member&quot;)
++&#9;}
++&#9;if !seen {
++&#9;&#9;t.Fatalf(&quot;the owner of B does not see the attempt: %+v&quot;, l.Events)
++&#9;}
++}
++
++func TestAReadIsTracedBeforeItsDataIsReturned(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;r := e.get(path(tenantA, &quot;&quot;), bob)
++&#9;l := e.list(r)
++&#9;rid := r.header.Get(&quot;X-Request-Id&quot;)
++&#9;j := e.journal(tenantA)
++&#9;last := j[len(j)-1]
++&#9;if last.Actor != bob || last.Op != &quot;audit.read&quot; || last.Outcome != &quot;allow&quot; || last.Reason != &quot;allowed&quot; ||
++&#9;&#9;last.ResType != &quot;audit_log&quot; || last.ResID != tenantA || last.Corr != rid {
++&#9;&#9;t.Fatalf(&quot;trace = %+v (request id %s)&quot;, last, rid)
++&#9;}
++&#9;if len(l.Events) == 0 || l.Events[0].ID != last.ID {
++&#9;&#9;t.Fatalf(&quot;the read does not see its own trace first: %+v&quot;, l.Events)
++&#9;}
++&#9;// The correlation id is the server&#x27;s, not the client&#x27;s.
++&#9;r = e.do(http.MethodGet, path(tenantA, &quot;&quot;), bob, map[string]string{&quot;X-Request-Id&quot;: &quot;deadbeefdeadbeefdeadbeef&quot;, &quot;X-Correlation-Id&quot;: &quot;deadbeefdeadbeefdeadbeef&quot;})
++&#9;if rid2 := r.header.Get(&quot;X-Request-Id&quot;); rid2 == &quot;deadbeefdeadbeefdeadbeef&quot; || rid2 == rid {
++&#9;&#9;t.Fatalf(&quot;request id = %q&quot;, rid2)
++&#9;}
++&#9;for _, s := range e.journal(tenantA) {
++&#9;&#9;if strings.HasPrefix(s.Corr, &quot;deadbeef&quot;) {
++&#9;&#9;&#9;t.Fatal(&quot;a client supplied correlation id reached the journal&quot;)
++&#9;&#9;}
++&#9;}
++}
++
++func TestMembershipsAreReadAgainAtEveryRequest(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;want := func(step string, status int) {
++&#9;&#9;t.Helper()
++&#9;&#9;if r := e.get(path(tenantA, &quot;&quot;), bob); r.status != status {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: status = %d, want %d: %s&quot;, step, r.status, status, r.body)
++&#9;&#9;}
++&#9;}
++&#9;want(&quot;admin&quot;, 200)
++&#9;e.role(tenantA, bob, access.RoleMember)
++&#9;want(&quot;demoted to member&quot;, 403)
++&#9;e.role(tenantA, bob, access.RoleAdmin)
++&#9;want(&quot;admin again&quot;, 200)
++&#9;e.unmember(tenantA, bob)
++&#9;want(&quot;removed&quot;, 403)
++&#9;e.role(tenantA, bob, access.RoleOwner)
++&#9;want(&quot;owner&quot;, 200)
++&#9;e.archive(tenantA)
++&#9;want(&quot;group archived&quot;, 403)
++}
++
++func TestTheAccountPolicyGatesTheRoute(t *testing.T) {
++&#9;for _, c := range []struct {
++&#9;&#9;policy             provision.Policy
++&#9;&#9;group, personal    int
++&#9;&#9;groupReason        string
++&#9;&#9;wantPersonalReason string
++&#9;}{
++&#9;&#9;{provision.PolicyPersonal, 403, 403, &quot;personal_tenant_unsupported&quot;, &quot;personal_tenant_unsupported&quot;},
++&#9;&#9;{provision.PolicyGroups, 200, 403, &quot;&quot;, &quot;personal_tenant_private&quot;},
++&#9;&#9;{provision.PolicyBoth, 200, 403, &quot;&quot;, &quot;personal_tenant_private&quot;},
++&#9;} {
++&#9;&#9;t.Run(string(c.policy), func(t *testing.T) {
++&#9;&#9;&#9;e := newEnv(t, func(o *options) { o.policy = c.policy })
++&#9;&#9;&#9;e.world()
++&#9;&#9;&#9;if r := e.get(path(tenantA, &quot;&quot;), alice); r.status != c.group {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;group: status = %d, want %d&quot;, r.status, c.group)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if c.groupReason != &quot;&quot; {
++&#9;&#9;&#9;&#9;j := e.journal(tenantA)
++&#9;&#9;&#9;&#9;if j[len(j)-1].Reason != c.groupReason || j[len(j)-1].Outcome != &quot;deny&quot; {
++&#9;&#9;&#9;&#9;&#9;t.Fatalf(&quot;trace = %+v&quot;, j[len(j)-1])
++&#9;&#9;&#9;&#9;}
++&#9;&#9;&#9;}
++&#9;&#9;&#9;if r := e.get(path(tenantP, &quot;&quot;), alice); r.status != c.personal {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;personal: status = %d, want %d&quot;, r.status, c.personal)
++&#9;&#9;&#9;}
++&#9;&#9;&#9;j := e.journal(tenantP)
++&#9;&#9;&#9;if got := j[len(j)-1].Reason; got != c.wantPersonalReason {
++&#9;&#9;&#9;&#9;t.Fatalf(&quot;personal reason = %s, want %s&quot;, got, c.wantPersonalReason)
++&#9;&#9;&#9;}
++&#9;&#9;})
++&#9;}
++}
++
++func TestIdentityComesFromTheServerSideSessionOnly(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;total := e.total()
++
++&#9;r := e.get(path(tenantA, &quot;&quot;), &quot;&quot;)
++&#9;if r.status != 401 || e.problem(r).Code != &quot;unauthenticated&quot; || r.header.Get(&quot;WWW-Authenticate&quot;) == &quot;&quot; {
++&#9;&#9;t.Fatalf(&quot;no session: %d %s %v&quot;, r.status, r.body, r.header)
++&#9;}
++&#9;r = e.get(path(tenantA, &quot;&quot;), ghost)
++&#9;if r.status != 401 {
++&#9;&#9;t.Fatalf(&quot;session without account: %d %s&quot;, r.status, r.body)
++&#9;}
++&#9;e.sessions.fail(httpapi.ErrUnavailable)
++&#9;if r = e.get(path(tenantA, &quot;&quot;), bob); r.status != 503 || e.problem(r).Code != &quot;unavailable&quot; {
++&#9;&#9;t.Fatalf(&quot;session layer down: %d %s&quot;, r.status, r.body)
++&#9;}
++&#9;e.sessions.fail(errors.New(&quot;boom&quot;))
++&#9;if r = e.get(path(tenantA, &quot;&quot;), bob); r.status != 503 {
++&#9;&#9;t.Fatalf(&quot;session layer error: %d %s&quot;, r.status, r.body)
++&#9;}
++&#9;e.sessions.fail(nil)
++&#9;if e.total() != total {
++&#9;&#9;t.Fatal(&quot;an unauthenticated request wrote in the journal&quot;)
++&#9;}
++
++&#9;// A member cannot become an administrator by naming one.
++&#9;forged := map[string]string{
++&#9;&#9;&quot;X-User-Id&quot;: bob, &quot;X-Actor&quot;: bob, &quot;X-Forwarded-User&quot;: bob, &quot;X-Tenant-Id&quot;: tenantA,
++&#9;&#9;&quot;Authorization&quot;: &quot;Bearer &quot; + bob, &quot;Cookie&quot;: &quot;user=&quot; + bob,
++&#9;}
++&#9;r = e.do(http.MethodGet, path(tenantA, &quot;&quot;), carol, forged)
++&#9;if r.status != 403 {
++&#9;&#9;t.Fatalf(&quot;forged headers: status = %d: %s&quot;, r.status, r.body)
++&#9;}
++&#9;j := e.journal(tenantA)
++&#9;if last := j[len(j)-1]; last.Actor != carol || last.Outcome != &quot;deny&quot; {
++&#9;&#9;t.Fatalf(&quot;the refusal was attributed to %+v&quot;, last)
++&#9;}
++}
++
++func TestPathAndMethod(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;for _, bad := range []string{&quot;not-a-uuid&quot;, strings.ToUpper(tenantA), &quot;00000000-0000-0000-0000-000000000000&quot;, tenantA + &quot;x&quot;} {
++&#9;&#9;if r := e.get(path(bad, &quot;&quot;), bob); r.status != 400 || e.problem(r).Code != &quot;invalid_tenant&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;tenant %q: %d %s&quot;, bad, r.status, r.body)
++&#9;&#9;}
++&#9;&#9;if r := e.get(path(bad, &quot;&quot;), &quot;&quot;); r.status != 401 {
++&#9;&#9;&#9;t.Errorf(&quot;tenant %q without session: %d&quot;, bad, r.status)
++&#9;&#9;}
++&#9;}
++&#9;for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
++&#9;&#9;r := e.do(m, path(tenantA, &quot;&quot;), alice, nil)
++&#9;&#9;if r.status != 405 || r.header.Get(&quot;Allow&quot;) != &quot;GET&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;%s: %d Allow=%q&quot;, m, r.status, r.header.Get(&quot;Allow&quot;))
++&#9;&#9;}
++&#9;}
++&#9;for _, p := range []string{&quot;/v1/tenants/&quot; + tenantA + &quot;/audit/extra&quot;, &quot;/v1/tenants/&quot; + tenantA + &quot;/auditing&quot;, &quot;/audit&quot;, &quot;/&quot;} {
++&#9;&#9;if r := e.get(p, alice); r.status != 404 {
++&#9;&#9;&#9;t.Errorf(&quot;%s: %d&quot;, p, r.status)
++&#9;&#9;}
++&#9;}
++}
++
++func TestPaginationWalksEveryEventOnceAndStops(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;var want []string // newest first
++&#9;for i := 0; i &lt; 5; i++ {
++&#9;&#9;want = append(want, e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-time.Duration(i+1)*time.Hour)))
++&#9;}
++&#9;// Same timestamp: the id breaks the tie, a boundary inside it loses nothing.
++&#9;tie := t0.Add(-9 * time.Hour)
++&#9;x, y := e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), tie), e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), tie)
++&#9;want = append(want, y, x)
++
++&#9;var got []string
++&#9;query, pages, size := &quot;limit=2&amp;operation=membership.add&quot;, 0, 2
++&#9;for {
++&#9;&#9;l := e.list(e.get(path(tenantA, query), bob))
++&#9;&#9;got = append(got, ids(l)...)
++&#9;&#9;pages++
++&#9;&#9;if l.RetentionDays != defaultRetDy {
++&#9;&#9;&#9;t.Fatalf(&quot;retention_days = %d&quot;, l.RetentionDays)
++&#9;&#9;}
++&#9;&#9;if l.NextCursor == &quot;&quot; {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;&#9;if len(l.Events) != size {
++&#9;&#9;&#9;t.Fatalf(&quot;a page with a successor holds %d events, want %d&quot;, len(l.Events), size)
++&#9;&#9;}
++&#9;&#9;size = 3
++&#9;&#9;query = &quot;limit=3&amp;operation=membership.add&amp;cursor=&quot; + l.NextCursor // the page size may change
++&#9;&#9;if pages &gt; 10 {
++&#9;&#9;&#9;t.Fatal(&quot;pagination does not end&quot;)
++&#9;&#9;}
++&#9;}
++&#9;// 7 events: 2, then 3, 3? limit changes after page 1: 2 + 3 + 2.
++&#9;if !equal(got, want) {
++&#9;&#9;t.Fatalf(&quot;walk = %v\nwant %v&quot;, got, want)
++&#9;}
++&#9;if pages != 3 {
++&#9;&#9;t.Fatalf(&quot;pages = %d, want 3&quot;, pages)
++&#9;}
++}
++
++func TestACursorIsBoundToItsTenantAccountAndFilters(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;for i := 0; i &lt; 4; i++ {
++&#9;&#9;e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-time.Duration(i+1)*time.Hour))
++&#9;&#9;e.seed(tenantB, erin, audit.Operation(access.ActionMembershipAdd), t0.Add(-time.Duration(i+1)*time.Hour))
++&#9;}
++&#9;cur := e.list(e.get(path(tenantA, &quot;limit=1&amp;operation=membership.add&quot;), bob)).NextCursor
++&#9;if cur == &quot;&quot; {
++&#9;&#9;t.Fatal(&quot;no cursor&quot;)
++&#9;}
++&#9;ok := func(step, p, as string) {
++&#9;&#9;t.Helper()
++&#9;&#9;e.list(e.get(p, as))
++&#9;}
++&#9;refused := func(step, p, as string, status int, code string) {
++&#9;&#9;t.Helper()
++&#9;&#9;r := e.get(p, as)
++&#9;&#9;if r.status != status || e.problem(r).Code != code {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: %d %s, want %d %s&quot;, step, r.status, r.body, status, code)
++&#9;&#9;}
++&#9;&#9;if strings.Contains(string(r.body), `&quot;events&quot;`) {
++&#9;&#9;&#9;t.Fatalf(&quot;%s: data in a refusal&quot;, step)
++&#9;&#9;}
++&#9;}
++&#9;ok(&quot;same tenant, account and filters&quot;, path(tenantA, &quot;limit=5&amp;operation=membership.add&amp;cursor=&quot;+cur), bob)
++&#9;refused(&quot;another tenant&quot;, path(tenantB, &quot;operation=membership.add&amp;cursor=&quot;+cur), bob, 400, &quot;invalid_cursor&quot;)
++&#9;refused(&quot;another account&quot;, path(tenantA, &quot;operation=membership.add&amp;cursor=&quot;+cur), frank, 400, &quot;invalid_cursor&quot;)
++&#9;refused(&quot;other filters&quot;, path(tenantA, &quot;operation=membership.remove&amp;cursor=&quot;+cur), bob, 400, &quot;invalid_cursor&quot;)
++&#9;refused(&quot;no filter&quot;, path(tenantA, &quot;cursor=&quot;+cur), bob, 400, &quot;invalid_cursor&quot;)
++&#9;refused(&quot;added filter&quot;, path(tenantA, &quot;operation=membership.add&amp;outcome=allow&amp;cursor=&quot;+cur), bob, 400, &quot;invalid_cursor&quot;)
++&#9;replacement := &quot;A&quot;
++&#9;if cur[len(cur)-2] == &#x27;A&#x27; {
++&#9;&#9;replacement = &quot;B&quot;
++&#9;}
++&#9;refused(&quot;tampered&quot;, path(tenantA, &quot;operation=membership.add&amp;cursor=&quot;+cur[:len(cur)-2]+replacement+cur[len(cur)-1:]), bob, 400, &quot;invalid_cursor&quot;)
++&#9;refused(&quot;truncated&quot;, path(tenantA, &quot;operation=membership.add&amp;cursor=&quot;+cur[:len(cur)-5]), bob, 400, &quot;invalid_cursor&quot;)
++&#9;refused(&quot;empty&quot;, path(tenantA, &quot;cursor=&quot;), bob, 400, &quot;invalid_cursor&quot;)
++&#9;refused(&quot;too long&quot;, path(tenantA, &quot;cursor=&quot;+strings.Repeat(&quot;a&quot;, 300)), bob, 400, &quot;invalid_cursor&quot;)
++&#9;refused(&quot;unsigned store cursor&quot;, path(tenantA, &quot;cursor=1780000000000000.00000000-0000-4000-8000-000000000001&quot;), bob, 400, &quot;invalid_cursor&quot;)
++&#9;inner := strings.TrimPrefix(cur, &quot;v1.&quot;)
++&#9;refused(&quot;signature removed&quot;, path(tenantA, &quot;operation=membership.add&amp;cursor=v1.&quot;+inner[:strings.LastIndex(inner, &quot;.&quot;)]), bob, 400, &quot;invalid_cursor&quot;)
++
++&#9;// A refused account learns nothing from a cursor: it gets the traced 403.
++&#9;n := len(e.journal(tenantA))
++&#9;refused(&quot;member replaying a cursor&quot;, path(tenantA, &quot;operation=membership.add&amp;cursor=&quot;+cur), carol, 403, &quot;forbidden&quot;)
++&#9;if len(e.journal(tenantA)) != n+1 {
++&#9;&#9;t.Fatal(&quot;the refusal was not traced&quot;)
++&#9;}
++}
++
++func TestRetentionIsExplicitAndHidesExpiredEvents(t *testing.T) {
++&#9;e := newEnv(t) // 90 days
++&#9;e.world()
++&#9;old := e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-100*24*time.Hour))
++&#9;edge := e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-89*24*time.Hour))
++&#9;recent := e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-time.Hour))
++
++&#9;l := e.list(e.get(path(tenantA, &quot;operation=membership.add&quot;), bob))
++&#9;if l.RetentionDays != 90 || !equal(ids(l), []string{recent, edge}) {
++&#9;&#9;t.Fatalf(&quot;retention %d, events %v (old=%s)&quot;, l.RetentionDays, ids(l), old)
++&#9;}
++&#9;// Asking for the expired period does not reach it.
++&#9;l = e.list(e.get(path(tenantA, &quot;operation=membership.add&amp;since=&quot;+t0.Add(-200*24*time.Hour).Format(time.RFC3339)), bob))
++&#9;for _, id := range ids(l) {
++&#9;&#9;if id == old {
++&#9;&#9;&#9;t.Fatal(&quot;an event past the retention was returned&quot;)
++&#9;&#9;}
++&#9;}
++&#9;// It is still stored: the purge, not the route, removes it.
++&#9;var n int
++&#9;if err := e.admin.QueryRow(`SELECT count(*) FROM audit_events WHERE id = $1`, old).Scan(&amp;n); err != nil || n != 1 {
++&#9;&#9;t.Fatalf(&quot;stored = %d, %v&quot;, n, err)
++&#9;}
++
++&#9;e2 := newEnv(t, func(o *options) { o.retention = 365 })
++&#9;e2.world()
++&#9;if l := e2.list(e2.get(path(tenantA, &quot;&quot;), bob)); l.RetentionDays != 365 {
++&#9;&#9;t.Fatalf(&quot;retention_days = %d&quot;, l.RetentionDays)
++&#9;}
++}
++
++func TestQueryParametersAreStrict(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;bad := []string{
++&#9;&#9;&quot;foo=1&quot;, &quot;tenant_id=&quot; + tenantB, &quot;limit=0&quot;, &quot;limit=501&quot;, &quot;limit=-1&quot;, &quot;limit=abc&quot;, &quot;limit=01&quot;, &quot;limit=1&amp;limit=2&quot;, &quot;limit=&quot;,
++&#9;&#9;&quot;since=yesterday&quot;, &quot;since=2026-06-01&quot;, &quot;until=x&quot;, &quot;since=2026-06-02T00:00:00Z&amp;until=2026-06-01T00:00:00Z&quot;,
++&#9;&#9;&quot;since=2026-06-01T00:00:00Z&amp;until=2026-06-01T00:00:00Z&quot;,
++&#9;&#9;&quot;actor=&quot; + strings.ToUpper(bob), &quot;actor=not-a-uuid&quot;, &quot;operation=drop&quot;, &quot;operation=&quot;, &quot;outcome=maybe&quot;, &quot;outcome=ALLOW&quot;,
++&#9;&#9;&quot;%zz=1&quot;, &quot;a=1;b=2&quot;, &quot;operation=audit.read&amp;operation=audit.read&quot;,
++&#9;}
++&#9;total := e.total()
++&#9;for _, q := range bad {
++&#9;&#9;r := e.get(path(tenantA, q), bob)
++&#9;&#9;if r.status != 400 || e.problem(r).Code != &quot;invalid_query&quot; {
++&#9;&#9;&#9;t.Errorf(&quot;%q: %d %s&quot;, q, r.status, r.body)
++&#9;&#9;}
++&#9;&#9;// The same query by a refused account is a traced 403: no oracle.
++&#9;&#9;if r := e.get(path(tenantA, q), carol); r.status != 403 {
++&#9;&#9;&#9;t.Errorf(&quot;%q as a member: %d&quot;, q, r.status)
++&#9;&#9;}
++&#9;}
++&#9;if got, want := e.total(), total+len(bad); got != want { // only the refusals are traced
++&#9;&#9;t.Errorf(&quot;events = %d, want %d: a refused read must be traced and an invalid query must not be&quot;, got, want)
++&#9;}
++&#9;for _, q := range []string{&quot;limit=1&quot;, &quot;limit=500&quot;, &quot;since=2026-05-30T12:00:00%2B02:00&quot;, &quot;until=2026-07-01T00:00:00.123456Z&quot;, &quot;operation=audit.read&quot;, &quot;outcome=deny&quot;, &quot;actor=&quot; + alice} {
++&#9;&#9;if r := e.get(path(tenantA, q), bob); r.status != 200 {
++&#9;&#9;&#9;t.Errorf(&quot;%q: %d %s&quot;, q, r.status, r.body)
++&#9;&#9;}
++&#9;}
++}
++
++func TestFilters(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;add := audit.Operation(access.ActionMembershipAdd)
++&#9;rm := audit.Operation(access.ActionMembershipRemove)
++&#9;h3 := e.seed(tenantA, alice, add, t0.Add(-3*time.Hour))
++&#9;h2 := e.seed(tenantA, bob, add, t0.Add(-2*time.Hour))
++&#9;h1 := e.seed(tenantA, alice, rm, t0.Add(-1*time.Hour))
++&#9;e.get(path(tenantA, &quot;&quot;), carol) // one traced refusal by carol
++
++&#9;for _, c := range []struct {
++&#9;&#9;q    string
++&#9;&#9;want []string
++&#9;}{
++&#9;&#9;{&quot;operation=membership.add&quot;, []string{h2, h3}},
++&#9;&#9;{&quot;operation=membership.remove&quot;, []string{h1}},
++&#9;&#9;{&quot;operation=membership.add&amp;actor=&quot; + alice, []string{h3}},
++&#9;&#9;{&quot;operation=membership.add&amp;since=&quot; + t0.Add(-2*time.Hour).Format(time.RFC3339), []string{h2}},
++&#9;&#9;{&quot;operation=membership.add&amp;until=&quot; + t0.Add(-2*time.Hour).Format(time.RFC3339), []string{h3}},
++&#9;&#9;{&quot;operation=membership.add&amp;since=&quot; + t0.Add(-3*time.Hour).Format(time.RFC3339) + &quot;&amp;until=&quot; + t0.Add(-1*time.Hour).Format(time.RFC3339), []string{h2, h3}},
++&#9;&#9;{&quot;outcome=deny&amp;operation=membership.add&quot;, nil},
++&#9;} {
++&#9;&#9;if got := ids(e.list(e.get(path(tenantA, c.q), bob))); !equal(got, c.want) {
++&#9;&#9;&#9;t.Errorf(&quot;%s: %v, want %v&quot;, c.q, got, c.want)
++&#9;&#9;}
++&#9;}
++&#9;l := e.list(e.get(path(tenantA, &quot;outcome=deny&quot;), bob))
++&#9;if len(l.Events) != 1 || l.Events[0].ActorID != carol || l.Events[0].Reason != &quot;role_not_permitted&quot; ||
++&#9;&#9;l.Events[0].Operation != &quot;audit.read&quot; || l.Events[0].Resource.Type != &quot;audit_log&quot; || l.Events[0].Resource.ID != tenantA {
++&#9;&#9;t.Fatalf(&quot;deny events = %+v&quot;, l.Events)
++&#9;}
++}
++
++func TestARoleChangeIsReadableWithItsRolesAndNoSensitiveContent(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;e.seedRoleChange(tenantA, alice, carol, access.RoleMember, access.RoleAdmin, t0.Add(-time.Hour))
++&#9;l := e.list(e.get(path(tenantA, &quot;operation=membership.change_role&quot;), bob))
++&#9;if len(l.Events) != 1 {
++&#9;&#9;t.Fatalf(&quot;events = %+v&quot;, l.Events)
++&#9;}
++&#9;ev := l.Events[0]
++&#9;if ev.PreviousRole != &quot;member&quot; || ev.NewRole != &quot;admin&quot; || ev.Resource.Type != &quot;membership&quot; || ev.Resource.ID != carol || ev.ActorID != alice {
++&#9;&#9;t.Fatalf(&quot;event = %+v&quot;, ev)
++&#9;}
++}
++
++func TestDependencyFailuresAreRefusalsNeverData(t *testing.T) {
++&#9;deny := func(t *testing.T, e *env, status int) response {
++&#9;&#9;t.Helper()
++&#9;&#9;r := e.get(path(tenantA, &quot;&quot;), bob)
++&#9;&#9;if r.status != status {
++&#9;&#9;&#9;t.Fatalf(&quot;status = %d, want %d: %s&quot;, r.status, status, r.body)
++&#9;&#9;}
++&#9;&#9;if strings.Contains(string(r.body), `&quot;events&quot;`) {
++&#9;&#9;&#9;t.Fatal(&quot;data returned although a dependency failed&quot;)
++&#9;&#9;}
++&#9;&#9;return r
++&#9;}
++&#9;t.Run(&quot;the trace cannot be written&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.world()
++&#9;&#9;e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-time.Hour))
++&#9;&#9;mustExec(t, e.admin, `REVOKE INSERT ON audit_events FROM `+e.dbRole)
++&#9;&#9;if p := e.problem(deny(t, e, 503)); p.Code != &quot;unavailable&quot; {
++&#9;&#9;&#9;t.Fatalf(&quot;problem = %+v&quot;, p)
++&#9;&#9;}
++&#9;&#9;// A refusal stays a refusal when it cannot be traced.
++&#9;&#9;if r := e.get(path(tenantA, &quot;&quot;), carol); r.status != 403 {
++&#9;&#9;&#9;t.Fatalf(&quot;status = %d&quot;, r.status)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;memberships cannot be read&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.world()
++&#9;&#9;mustExec(t, e.admin, `REVOKE SELECT ON memberships FROM `+e.dbRole)
++&#9;&#9;deny(t, e, 503)
++&#9;&#9;j := e.journal(tenantA)
++&#9;&#9;if last := j[len(j)-1]; last.Outcome != &quot;deny&quot; || last.Reason != &quot;authorizer_unavailable&quot; || last.Actor != bob {
++&#9;&#9;&#9;t.Fatalf(&quot;trace = %+v&quot;, last)
++&#9;&#9;}
++&#9;})
++&#9;t.Run(&quot;the tenant cannot be read&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.world()
++&#9;&#9;mustExec(t, e.admin, `REVOKE SELECT ON tenants FROM `+e.dbRole)
++&#9;&#9;deny(t, e, 503)
++&#9;})
++&#9;t.Run(&quot;accounts cannot be read&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.world()
++&#9;&#9;mustExec(t, e.admin, `REVOKE SELECT ON external_references FROM `+e.dbRole)
++&#9;&#9;deny(t, e, 503)
++&#9;})
++&#9;t.Run(&quot;the journal cannot be read&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.world()
++&#9;&#9;mustExec(t, e.admin, `REVOKE SELECT ON audit_events FROM `+e.dbRole)
++&#9;&#9;deny(t, e, 503)
++&#9;})
++&#9;t.Run(&quot;the tenant kind is unknown&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.world()
++&#9;&#9;mustExec(t, e.admin, `ALTER TABLE tenants DROP CONSTRAINT tenants_kind_check, DROP CONSTRAINT tenants_personal_owner_check, DROP CONSTRAINT tenants_name_kind_check`)
++&#9;&#9;mustExec(t, e.admin, `ALTER TABLE tenants DISABLE TRIGGER tenants_immutable_fields`)
++&#9;&#9;mustExec(t, e.admin, `UPDATE tenants SET kind = &#x27;shared&#x27; WHERE id = $1`, tenantA)
++&#9;&#9;deny(t, e, 503) // not a group: never treated as one by default
++&#9;})
++&#9;t.Run(&quot;the database is gone&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.world()
++&#9;&#9;e.app.Close()
++&#9;&#9;deny(t, e, 503)
++&#9;})
++&#9;t.Run(&quot;the schema lacks the group lifecycle&quot;, func(t *testing.T) {
++&#9;&#9;e := newEnv(t)
++&#9;&#9;e.world()
++&#9;&#9;mustExec(t, e.admin, `ALTER TABLE tenants DROP COLUMN archived_at CASCADE`)
++&#9;&#9;deny(t, e, 503) // an unreadable archive state is never &quot;active&quot;
++&#9;})
++}
++
++func TestTheRestrictedRoleCannotAlterOrPurgeTheJournal(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;id := e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-time.Hour))
++&#9;for _, q := range []string{
++&#9;&#9;`UPDATE audit_events SET outcome = &#x27;deny&#x27;`,
++&#9;&#9;`DELETE FROM audit_events`,
++&#9;&#9;`TRUNCATE audit_events`,
++&#9;&#9;`SELECT audit_purge_before(now())`,
++&#9;&#9;`UPDATE memberships SET role = &#x27;owner&#x27;`,
++&#9;&#9;`INSERT INTO users DEFAULT VALUES`,
++&#9;} {
++&#9;&#9;if _, err := e.app.Exec(q); err == nil {
++&#9;&#9;&#9;t.Errorf(&quot;the handler&#x27;s role may run %q&quot;, q)
++&#9;&#9;}
++&#9;}
++&#9;// What it does need still works, and the event is untouched.
++&#9;if l := e.list(e.get(path(tenantA, &quot;operation=membership.add&quot;), bob)); !equal(ids(l), []string{id}) {
++&#9;&#9;t.Fatalf(&quot;events = %v&quot;, ids(l))
++&#9;}
++}
++
++func TestConcurrentReadsAndRefusals(t *testing.T) {
++&#9;e := newEnv(t)
++&#9;e.world()
++&#9;e.seed(tenantA, alice, audit.Operation(access.ActionMembershipAdd), t0.Add(-time.Hour))
++&#9;const n = 24
++&#9;var wg sync.WaitGroup
++&#9;statuses := make([]int, 2*n)
++&#9;for i := 0; i &lt; n; i++ {
++&#9;&#9;wg.Add(2)
++&#9;&#9;go func() { defer wg.Done(); statuses[2*i] = e.get(path(tenantA, &quot;limit=5&quot;), bob).status }()
++&#9;&#9;go func() { defer wg.Done(); statuses[2*i+1] = e.get(path(tenantA, &quot;limit=5&quot;), carol).status }()
++&#9;}
++&#9;wg.Wait()
++&#9;for i, s := range statuses {
++&#9;&#9;if want := []int{200, 403}[i%2]; s != want {
++&#9;&#9;&#9;t.Fatalf(&quot;request %d: %d, want %d&quot;, i, s, want)
++&#9;&#9;}
++&#9;}
++&#9;allow, deny := 0, 0
++&#9;for _, s := range e.journal(tenantA) {
++&#9;&#9;if s.Op == &quot;audit.read&quot; &amp;&amp; s.Outcome == &quot;allow&quot; {
++&#9;&#9;&#9;allow++
++&#9;&#9;}
++&#9;&#9;if s.Op == &quot;audit.read&quot; &amp;&amp; s.Outcome == &quot;deny&quot; {
++&#9;&#9;&#9;deny++
++&#9;&#9;}
++&#9;}
++&#9;if allow != n || deny != n {
++&#9;&#9;t.Fatalf(&quot;traces: %d allowed, %d refused, want %d each&quot;, allow, deny, n)
++&#9;}
++}
++
++func ExampleConfig() {
++&#9;fmt.Println(httpaudit.Patterns())
++&#9;// Output: [/v1/tenants/{tenant_id}/audit]
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/harness_test.go#L52">gateway/internal/audit/httpaudit/harness_test.go:52</a><details><summary>Source changes · +534 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/harness_test.go b/gateway/internal/audit/httpaudit/harness_test.go
+new file mode 100644
+index 0000000..8bcbbd5
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/harness_test.go
+@@ -0,0 +1,534 @@
++package httpaudit_test
++
++import (
++&#9;&quot;bytes&quot;
++&#9;&quot;context&quot;
++&#9;&quot;crypto/rand&quot;
++&#9;&quot;database/sql&quot;
++&#9;&quot;encoding/hex&quot;
++&#9;&quot;encoding/json&quot;
++&#9;&quot;fmt&quot;
++&#9;&quot;io&quot;
++&#9;&quot;net/http&quot;
++&#9;&quot;net/http/httptest&quot;
++&#9;&quot;os&quot;
++&#9;&quot;os/exec&quot;
++&#9;&quot;path/filepath&quot;
++&#9;&quot;strings&quot;
++&#9;&quot;sync&quot;
++&#9;&quot;sync/atomic&quot;
++&#9;&quot;testing&quot;
++&#9;&quot;time&quot;
++
++&#9;_ &quot;github.com/jackc/pgx/v5/stdlib&quot; // database/sql driver &quot;pgx&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/httpaudit&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit/pgstore&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/provision&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/tenant&quot;
++)
++
++// The tests run against a throwaway PostgreSQL container started by TestMain:
++// random name, random password, port bound to 127.0.0.1 only, tmpfs data
++// directory, no volume. Nothing existing is reused and the container is removed
++// when the tests end. Every test gets its own database, and the handler runs
++// with a restricted role, not with the superuser that seeds the data.
++//
++//&#9;POSTGRES_IMAGE         image to run (default postgres:18-alpine)
++//&#9;AUDIT_PG_REQUIRED=1    fail instead of skipping when Docker is missing
++
++const migrationsDir = &quot;../../../migrations/sql&quot;
++
++var (
++&#9;pgAddr     string
++&#9;pgPassword string
++&#9;skipWhy    string
++&#9;dbCount    atomic.Int64
++)
++
++func TestMain(m *testing.M) {
++&#9;cleanup, err := startPostgres()
++&#9;if err != nil {
++&#9;&#9;if os.Getenv(&quot;AUDIT_PG_REQUIRED&quot;) == &quot;1&quot; {
++&#9;&#9;&#9;fmt.Fprintln(os.Stderr, &quot;httpaudit tests: PostgreSQL is required:&quot;, err)
++&#9;&#9;&#9;os.Exit(1)
++&#9;&#9;}
++&#9;&#9;skipWhy = err.Error()
++&#9;}
++&#9;code := m.Run()
++&#9;if cleanup != nil {
++&#9;&#9;cleanup()
++&#9;}
++&#9;os.Exit(code)
++}
++
++func randomHex(n int) string {
++&#9;b := make([]byte, n)
++&#9;if _, err := rand.Read(b); err != nil {
++&#9;&#9;panic(err)
++&#9;}
++&#9;return hex.EncodeToString(b)
++}
++
++func docker(args ...string) (string, error) {
++&#9;out, err := exec.Command(&quot;docker&quot;, args...).CombinedOutput()
++&#9;return strings.TrimSpace(string(out)), err
++}
++
++func dsn(user, password, database string) string {
++&#9;return fmt.Sprintf(&quot;postgres://%s:%s@%s/%s?sslmode=disable&quot;, user, password, pgAddr, database)
++}
++
++func startPostgres() (cleanup func(), err error) {
++&#9;if _, err := exec.LookPath(&quot;docker&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker not found: %w&quot;, err)
++&#9;}
++&#9;image := os.Getenv(&quot;POSTGRES_IMAGE&quot;)
++&#9;if image == &quot;&quot; {
++&#9;&#9;image = &quot;postgres:18-alpine&quot;
++&#9;}
++&#9;name := &quot;httpaudit-pgtest-&quot; + randomHex(6)
++&#9;pgPassword = randomHex(16)
++&#9;if out, err := docker(&quot;run&quot;, &quot;-d&quot;, &quot;--rm&quot;, &quot;--name&quot;, name,
++&#9;&#9;&quot;-e&quot;, &quot;POSTGRES_PASSWORD=&quot;+pgPassword,
++&#9;&#9;&quot;-p&quot;, &quot;127.0.0.1::5432&quot;,
++&#9;&#9;&quot;--tmpfs&quot;, &quot;/var/lib/postgresql&quot;,
++&#9;&#9;image, &quot;-c&quot;, &quot;fsync=off&quot;, &quot;-c&quot;, &quot;max_connections=300&quot;); err != nil {
++&#9;&#9;return nil, fmt.Errorf(&quot;docker run %s: %v: %s&quot;, image, err, out)
++&#9;}
++&#9;cleanup = func() { _, _ = docker(&quot;rm&quot;, &quot;-f&quot;, name) }
++
++&#9;out, err := docker(&quot;port&quot;, name, &quot;5432/tcp&quot;)
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, fmt.Errorf(&quot;docker port: %v: %s&quot;, err, out)
++&#9;}
++&#9;pgAddr = strings.Fields(strings.Split(out, &quot;\n&quot;)[0])[0]
++&#9;if !strings.HasPrefix(pgAddr, &quot;127.0.0.1:&quot;) {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, fmt.Errorf(&quot;container port is not bound to loopback: %s&quot;, pgAddr)
++&#9;}
++
++&#9;db, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, pgPassword, &quot;postgres&quot;))
++&#9;if err != nil {
++&#9;&#9;cleanup()
++&#9;&#9;return nil, err
++&#9;}
++&#9;defer db.Close()
++&#9;deadline := time.Now().Add(90 * time.Second)
++&#9;for {
++&#9;&#9;ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++&#9;&#9;err = db.PingContext(ctx)
++&#9;&#9;cancel()
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;break
++&#9;&#9;}
++&#9;&#9;if time.Now().After(deadline) {
++&#9;&#9;&#9;cleanup()
++&#9;&#9;&#9;return nil, fmt.Errorf(&quot;postgres did not become ready: %w&quot;, err)
++&#9;&#9;}
++&#9;&#9;time.Sleep(300 * time.Millisecond)
++&#9;}
++&#9;return cleanup, nil
++}
++
++func readMigration(t testing.TB, name string) string {
++&#9;t.Helper()
++&#9;b, err := os.ReadFile(filepath.Join(filepath.FromSlash(migrationsDir), name))
++&#9;if err != nil {
++&#9;&#9;t.Fatalf(&quot;migration %s: %v&quot;, name, err)
++&#9;}
++&#9;return string(b)
++}
++
++func mustExec(t testing.TB, db *sql.DB, query string, args ...any) {
++&#9;t.Helper()
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++&#9;if _, err := db.ExecContext(ctx, query, args...); err != nil {
++&#9;&#9;t.Fatalf(&quot;%v\n--\n%.300s&quot;, err, query)
++&#9;}
++}
++
++// Identifiers shared by the tests.
++const (
++&#9;tenantA = &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;
++&#9;tenantB = &quot;9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d&quot;
++&#9;tenantP = &quot;7a7a7a7a-1111-4222-8333-444444444444&quot; // personal tenant of alice
++&#9;ghostT  = &quot;12121212-3434-4565-8787-989898989898&quot; // does not exist
++
++&#9;alice = &quot;aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&quot; // owner of A and owner of her personal tenant
++&#9;bob   = &quot;bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb&quot; // admin of A and of B
++&#9;carol = &quot;cccccccc-cccc-4ccc-8ccc-cccccccccccc&quot; // member of A
++&#9;dave  = &quot;dddddddd-dddd-4ddd-8ddd-dddddddddddd&quot; // reader of A
++&#9;erin  = &quot;eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee&quot; // owner of B
++&#9;frank = &quot;ffffffff-ffff-4fff-8fff-ffffffffffff&quot; // admin of A only
++&#9;ghost = &quot;ghost&quot;                                // authenticated at the IdP, no account
++)
++
++var (
++&#9;t0           = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
++&#9;cursorKey    = []byte(&quot;0123456789abcdef0123456789abcdef-test&quot;)
++&#9;otherKey     = []byte(&quot;fedcba9876543210fedcba9876543210-test&quot;)
++&#9;defaultRetDy = 90
++)
++
++// fakeClock moves one millisecond at every reading, so events recorded by the
++// handler are strictly ordered.
++type fakeClock struct {
++&#9;mu sync.Mutex
++&#9;t  time.Time
++}
++
++func (c *fakeClock) Now() time.Time {
++&#9;c.mu.Lock()
++&#9;defer c.mu.Unlock()
++&#9;c.t = c.t.Add(time.Millisecond)
++&#9;return c.t
++}
++
++// sessions is the stand-in for the session layer. The session is named by a
++// header the test sets; the handler under test never reads it.
++type sessions struct {
++&#9;mu  sync.Mutex
++&#9;err error
++}
++
++func (s *sessions) fail(err error) { s.mu.Lock(); s.err = err; s.mu.Unlock() }
++
++func (s *sessions) Authenticate(r *http.Request) (httpapi.Identity, error) {
++&#9;s.mu.Lock()
++&#9;err := s.err
++&#9;s.mu.Unlock()
++&#9;if err != nil {
++&#9;&#9;return httpapi.Identity{}, err
++&#9;}
++&#9;name := r.Header.Get(&quot;X-Test-Session&quot;)
++&#9;if name == &quot;&quot; {
++&#9;&#9;return httpapi.Identity{}, httpapi.ErrUnauthenticated
++&#9;}
++&#9;return httpapi.Identity{Issuer: &quot;https://idp.test&quot;, Subject: &quot;sub-&quot; + name}, nil
++}
++
++type options struct {
++&#9;policy    provision.Policy
++&#9;retention int // days
++&#9;key       []byte
++}
++
++type env struct {
++&#9;t        *testing.T
++&#9;admin    *sql.DB // superuser: seeds and inspects
++&#9;app      *sql.DB // restricted role used by the handler
++&#9;dbRole   string
++&#9;h        http.Handler
++&#9;clock    *fakeClock
++&#9;sessions *sessions
++&#9;seq      atomic.Int64
++}
++
++func newEnv(t *testing.T, mods ...func(*options)) *env {
++&#9;t.Helper()
++&#9;if skipWhy != &quot;&quot; {
++&#9;&#9;t.Skip(&quot;no PostgreSQL available: &quot; + skipWhy)
++&#9;}
++&#9;o := options{policy: provision.PolicyGroups, retention: defaultRetDy, key: cursorKey}
++&#9;for _, m := range mods {
++&#9;&#9;m(&amp;o)
++&#9;}
++&#9;ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++&#9;defer cancel()
++&#9;super, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, pgPassword, &quot;postgres&quot;))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;defer super.Close()
++&#9;name := fmt.Sprintf(&quot;httpaudit_%d&quot;, dbCount.Add(1))
++&#9;role := &quot;gw_app_&quot; + randomHex(4)
++&#9;rolePass := randomHex(16)
++&#9;for _, q := range []string{
++&#9;&#9;&quot;CREATE DATABASE &quot; + name,
++&#9;&#9;&quot;CREATE ROLE &quot; + role + &quot; LOGIN PASSWORD &#x27;&quot; + rolePass + &quot;&#x27;&quot;,
++&#9;&#9;&quot;REVOKE ALL ON DATABASE &quot; + name + &quot; FROM PUBLIC&quot;,
++&#9;&#9;&quot;GRANT CONNECT ON DATABASE &quot; + name + &quot; TO &quot; + role,
++&#9;} {
++&#9;&#9;if _, err := super.ExecContext(ctx, q); err != nil {
++&#9;&#9;&#9;t.Fatal(err)
++&#9;&#9;}
++&#9;}
++&#9;admin, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, pgPassword, name))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;admin.SetMaxOpenConns(4)
++&#9;for _, m := range []string{&quot;0001_identity_tenancy.up.sql&quot;, &quot;0002_groups.up.sql&quot;, &quot;0027_audit.up.sql&quot;} {
++&#9;&#9;mustExec(t, admin, readMigration(t, m))
++&#9;}
++&#9;// The least privilege the route needs, and nothing else.
++&#9;mustExec(t, admin, `GRANT USAGE ON SCHEMA public TO `+role+`;
++&#9;&#9;GRANT SELECT ON external_references, tenants, memberships TO `+role+`;
++&#9;&#9;GRANT SELECT, INSERT ON audit_events TO `+role)
++&#9;app, err := sql.Open(&quot;pgx&quot;, dsn(role, rolePass, name))
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;app.SetMaxOpenConns(8)
++
++&#9;e := &amp;env{t: t, admin: admin, app: app, dbRole: role, clock: &amp;fakeClock{t: t0}, sessions: &amp;sessions{}}
++&#9;t.Cleanup(func() {
++&#9;&#9;app.Close()
++&#9;&#9;admin.Close()
++&#9;&#9;s, err := sql.Open(&quot;pgx&quot;, dsn(&quot;postgres&quot;, pgPassword, &quot;postgres&quot;))
++&#9;&#9;if err == nil {
++&#9;&#9;&#9;_, _ = s.Exec(&quot;DROP DATABASE IF EXISTS &quot; + name + &quot; WITH (FORCE)&quot;)
++&#9;&#9;&#9;_, _ = s.Exec(&quot;DROP ROLE IF EXISTS &quot; + role)
++&#9;&#9;&#9;s.Close()
++&#9;&#9;}
++&#9;})
++
++&#9;ret, err := audit.NewRetention(time.Duration(o.retention) * 24 * time.Hour)
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;e.h, err = httpaudit.NewPostgres(httpaudit.Config{
++&#9;&#9;DB: app, Sessions: e.sessions, Policy: o.policy, Retention: ret, CursorKey: o.key, Clock: e.clock.Now,
++&#9;})
++&#9;if err != nil {
++&#9;&#9;t.Fatal(err)
++&#9;}
++&#9;return e
++}
++
++// world seeds two group tenants (A and B), a personal tenant and their members.
++func (e *env) world() {
++&#9;for _, u := range []string{alice, bob, carol, dave, erin, frank} {
++&#9;&#9;e.account(u)
++&#9;}
++&#9;e.group(tenantA, alice)
++&#9;e.group(tenantB, erin)
++&#9;e.role(tenantA, bob, access.RoleAdmin)
++&#9;e.role(tenantA, carol, access.RoleMember)
++&#9;e.role(tenantA, dave, access.RoleReader)
++&#9;e.role(tenantA, frank, access.RoleAdmin)
++&#9;e.role(tenantB, bob, access.RoleAdmin)
++&#9;mustExec(e.t, e.admin, `BEGIN;
++&#9;&#9;INSERT INTO tenants (id, kind, personal_owner_user_id) VALUES (&#x27;`+tenantP+`&#x27;, &#x27;personal&#x27;, &#x27;`+alice+`&#x27;);
++&#9;&#9;INSERT INTO memberships (tenant_id, user_id, role) VALUES (&#x27;`+tenantP+`&#x27;, &#x27;`+alice+`&#x27;, &#x27;owner&#x27;);
++&#9;&#9;COMMIT;`)
++}
++
++func (e *env) account(id string) {
++&#9;mustExec(e.t, e.admin, `BEGIN;
++&#9;&#9;INSERT INTO users (id) VALUES (&#x27;`+id+`&#x27;);
++&#9;&#9;INSERT INTO external_references (user_id, issuer, subject) VALUES (&#x27;`+id+`&#x27;, &#x27;https://idp.test&#x27;, &#x27;sub-`+id+`&#x27;);
++&#9;&#9;COMMIT;`)
++}
++
++func (e *env) group(tenantID, owner string) {
++&#9;mustExec(e.t, e.admin, `BEGIN;
++&#9;&#9;INSERT INTO tenants (id, kind, name) VALUES (&#x27;`+tenantID+`&#x27;, &#x27;group&#x27;, &#x27;Group `+tenantID[:4]+`&#x27;);
++&#9;&#9;INSERT INTO memberships (tenant_id, user_id, role) VALUES (&#x27;`+tenantID+`&#x27;, &#x27;`+owner+`&#x27;, &#x27;owner&#x27;);
++&#9;&#9;COMMIT;`)
++}
++
++func (e *env) role(tenantID, user string, r access.Role) {
++&#9;mustExec(e.t, e.admin, `INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1, $2, $3)
++&#9;&#9;ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = EXCLUDED.role`, tenantID, user, string(r))
++}
++
++func (e *env) unmember(tenantID, user string) {
++&#9;mustExec(e.t, e.admin, `DELETE FROM memberships WHERE tenant_id = $1 AND user_id = $2`, tenantID, user)
++}
++
++func (e *env) archive(tenantID string) {
++&#9;mustExec(e.t, e.admin, `UPDATE tenants SET archived_at = now() WHERE id = $1`, tenantID)
++}
++
++// seed appends an event of the journal of tenantID directly, at time at.
++func (e *env) seed(tenantID, actor string, op audit.Operation, at time.Time) string {
++&#9;e.t.Helper()
++&#9;n := e.seq.Add(1)
++&#9;id := fmt.Sprintf(&quot;00000000-0000-4000-8000-%012d&quot;, n)
++&#9;tid, err := tenant.Parse(tenantID)
++&#9;if err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;a, err := access.ParseUserID(actor)
++&#9;if err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;corr, err := audit.ParseCorrelationID(fmt.Sprintf(&quot;%032x&quot;, n))
++&#9;if err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;st, err := pgstore.New(e.admin)
++&#9;if err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;ev := audit.Event{ID: id, Time: at, Entry: audit.Entry{
++&#9;&#9;Correlation: corr, Actor: a, Tenant: tid, Operation: op, Outcome: audit.OutcomeAllow, Reason: access.ReasonAllowed,
++&#9;&#9;Resource: audit.Resource{Type: audit.ResourceTenant, ID: tenantID},
++&#9;}}
++&#9;if err := st.Append(context.Background(), ev); err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++// seedRoleChange appends a role change event, as the membership service records it.
++func (e *env) seedRoleChange(tenantID, actor, target string, prev, next access.Role, at time.Time) string {
++&#9;e.t.Helper()
++&#9;n := e.seq.Add(1)
++&#9;id := fmt.Sprintf(&quot;00000000-0000-4000-8000-%012d&quot;, n)
++&#9;tid, _ := tenant.Parse(tenantID)
++&#9;a, _ := access.ParseUserID(actor)
++&#9;corr, _ := audit.ParseCorrelationID(fmt.Sprintf(&quot;%032x&quot;, n))
++&#9;st, err := pgstore.New(e.admin)
++&#9;if err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;ev := audit.Event{ID: id, Time: at, Entry: audit.Entry{
++&#9;&#9;Correlation: corr, Actor: a, Tenant: tid, Operation: audit.Operation(access.ActionMembershipChangeRole),
++&#9;&#9;Outcome: audit.OutcomeAllow, Reason: access.ReasonAllowed,
++&#9;&#9;Resource:     audit.Resource{Type: audit.ResourceMembership, ID: target},
++&#9;&#9;PreviousRole: prev, NewRole: next,
++&#9;}}
++&#9;if err := st.Append(context.Background(), ev); err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;return id
++}
++
++type response struct {
++&#9;status int
++&#9;header http.Header
++&#9;body   []byte
++}
++
++// get sends GET path as the session named as (&quot;&quot; for none).
++func (e *env) get(path, as string) response { return e.do(http.MethodGet, path, as, nil) }
++
++func (e *env) do(method, path, as string, hdr map[string]string) response {
++&#9;e.t.Helper()
++&#9;req := httptest.NewRequest(method, path, nil)
++&#9;if as != &quot;&quot; {
++&#9;&#9;req.Header.Set(&quot;X-Test-Session&quot;, as)
++&#9;}
++&#9;for k, v := range hdr {
++&#9;&#9;req.Header.Set(k, v)
++&#9;}
++&#9;rec := httptest.NewRecorder()
++&#9;e.h.ServeHTTP(rec, req)
++&#9;res := rec.Result()
++&#9;b, _ := io.ReadAll(res.Body)
++&#9;return response{status: res.StatusCode, header: res.Header, body: b}
++}
++
++type eventJSON struct {
++&#9;ID            string `json:&quot;id&quot;`
++&#9;Time          string `json:&quot;time&quot;`
++&#9;CorrelationID string `json:&quot;correlation_id&quot;`
++&#9;ActorID       string `json:&quot;actor_id&quot;`
++&#9;Operation     string `json:&quot;operation&quot;`
++&#9;Outcome       string `json:&quot;outcome&quot;`
++&#9;Reason        string `json:&quot;reason&quot;`
++&#9;Resource      struct {
++&#9;&#9;Type string `json:&quot;type&quot;`
++&#9;&#9;ID   string `json:&quot;id&quot;`
++&#9;} `json:&quot;resource&quot;`
++&#9;PreviousRole string `json:&quot;previous_role&quot;`
++&#9;NewRole      string `json:&quot;new_role&quot;`
++}
++
++type listJSON struct {
++&#9;TenantID      string      `json:&quot;tenant_id&quot;`
++&#9;RetentionDays int         `json:&quot;retention_days&quot;`
++&#9;Events        []eventJSON `json:&quot;events&quot;`
++&#9;NextCursor    string      `json:&quot;next_cursor&quot;`
++}
++
++// list decodes a 200 answer strictly: a field the contract does not name fails.
++func (e *env) list(r response) listJSON {
++&#9;e.t.Helper()
++&#9;if r.status != http.StatusOK {
++&#9;&#9;e.t.Fatalf(&quot;status = %d, want 200: %s&quot;, r.status, r.body)
++&#9;}
++&#9;dec := json.NewDecoder(bytes.NewReader(r.body))
++&#9;dec.DisallowUnknownFields()
++&#9;var l listJSON
++&#9;if err := dec.Decode(&amp;l); err != nil {
++&#9;&#9;e.t.Fatalf(&quot;decode: %v: %s&quot;, err, r.body)
++&#9;}
++&#9;return l
++}
++
++type problemJSON struct {
++&#9;Code      string `json:&quot;code&quot;`
++&#9;Title     string `json:&quot;title&quot;`
++&#9;Status    int    `json:&quot;status&quot;`
++&#9;RequestID string `json:&quot;request_id&quot;`
++}
++
++func (e *env) problem(r response) problemJSON {
++&#9;e.t.Helper()
++&#9;if ct := r.header.Get(&quot;Content-Type&quot;); ct != &quot;application/problem+json&quot; {
++&#9;&#9;e.t.Fatalf(&quot;content type = %q, want a problem: %s&quot;, ct, r.body)
++&#9;}
++&#9;dec := json.NewDecoder(bytes.NewReader(r.body))
++&#9;dec.DisallowUnknownFields()
++&#9;var p problemJSON
++&#9;if err := dec.Decode(&amp;p); err != nil {
++&#9;&#9;e.t.Fatalf(&quot;decode problem: %v: %s&quot;, err, r.body)
++&#9;}
++&#9;if p.Status != r.status || p.RequestID != r.header.Get(&quot;X-Request-Id&quot;) {
++&#9;&#9;e.t.Fatalf(&quot;problem %+v does not match status %d / request id %q&quot;, p, r.status, r.header.Get(&quot;X-Request-Id&quot;))
++&#9;}
++&#9;return p
++}
++
++// stored is a row of audit_events as the database holds it.
++type stored struct {
++&#9;ID, Actor, Corr, Op, Outcome, Reason, ResType, ResID string
++}
++
++// journal returns every stored event of tenantID, oldest first.
++func (e *env) journal(tenantID string) []stored {
++&#9;e.t.Helper()
++&#9;rows, err := e.admin.Query(`SELECT id::text, actor_id::text, correlation_id, operation, outcome, reason,
++&#9;&#9;resource_type, coalesce(resource_id::text, &#x27;&#x27;) FROM audit_events WHERE tenant_id = $1 ORDER BY occurred_at, id`, tenantID)
++&#9;if err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;defer rows.Close()
++&#9;var out []stored
++&#9;for rows.Next() {
++&#9;&#9;var s stored
++&#9;&#9;if err := rows.Scan(&amp;s.ID, &amp;s.Actor, &amp;s.Corr, &amp;s.Op, &amp;s.Outcome, &amp;s.Reason, &amp;s.ResType, &amp;s.ResID); err != nil {
++&#9;&#9;&#9;e.t.Fatal(err)
++&#9;&#9;}
++&#9;&#9;out = append(out, s)
++&#9;}
++&#9;if err := rows.Err(); err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;return out
++}
++
++func (e *env) total() int {
++&#9;var n int
++&#9;if err := e.admin.QueryRow(`SELECT count(*) FROM audit_events`).Scan(&amp;n); err != nil {
++&#9;&#9;e.t.Fatal(err)
++&#9;}
++&#9;return n
++}
++
++func path(tenantID, query string) string {
++&#9;p := &quot;/v1/tenants/&quot; + tenantID + &quot;/audit&quot;
++&#9;if query != &quot;&quot; {
++&#9;&#9;p += &quot;?&quot; + query
++&#9;}
++&#9;return p
++}</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/audit/httpaudit/identity.go#L25">gateway/internal/audit/httpaudit/identity.go:25</a><details><summary>Source changes · +48 −0</summary><pre>diff --git a/gateway/internal/audit/httpaudit/identity.go b/gateway/internal/audit/httpaudit/identity.go
+new file mode 100644
+index 0000000..ddcb729
+--- /dev/null
++++ b/gateway/internal/audit/httpaudit/identity.go
+@@ -0,0 +1,48 @@
++package httpaudit
++
++import (
++&#9;&quot;database/sql&quot;
++&#9;&quot;errors&quot;
++&#9;&quot;net/http&quot;
++
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/httpapi&quot;
++)
++
++var (
++&#9;errUnauthenticated = errors.New(&quot;httpaudit: unauthenticated&quot;)
++&#9;errIdentity        = errors.New(&quot;httpaudit: identity unavailable&quot;)
++)
++
++// account resolves the server-side session to the gateway account: the users
++// row whose external_references row carries exactly the session&#x27;s (issuer,
++// subject), compared byte for byte. Nothing the client sends is read as an
++// identity.
++//
++// No session, or a session whose identity has no account, is
++// errUnauthenticated. Any other failure (session layer, empty identity,
++// database) is errIdentity: the handler answers 503 and attempts nothing.
++func account(r *http.Request, sessions httpapi.Authenticator, db *sql.DB) (access.UserID, error) {
++&#9;id, err := sessions.Authenticate(r)
++&#9;switch {
++&#9;case errors.Is(err, httpapi.ErrUnauthenticated):
++&#9;&#9;return access.UserID{}, errUnauthenticated
++&#9;case err != nil, id.Issuer == &quot;&quot;, id.Subject == &quot;&quot;:
++&#9;&#9;return access.UserID{}, errIdentity
++&#9;}
++&#9;var raw string
++&#9;err = db.QueryRowContext(r.Context(),
++&#9;&#9;`SELECT user_id::text FROM external_references WHERE issuer = $1 AND subject = $2`,
++&#9;&#9;id.Issuer, id.Subject).Scan(&amp;raw)
++&#9;switch {
++&#9;case errors.Is(err, sql.ErrNoRows):
++&#9;&#9;return access.UserID{}, errUnauthenticated
++&#9;case err != nil:
++&#9;&#9;return access.UserID{}, errIdentity
++&#9;}
++&#9;u, err := access.ParseUserID(raw)
++&#9;if err != nil {
++&#9;&#9;return access.UserID{}, errIdentity
++&#9;}
++&#9;return u, nil
++}</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/config/auth.go#L57">gateway/internal/config/auth.go:57</a><details><summary>Source changes · +11 −5</summary><pre>diff --git a/gateway/internal/config/auth.go b/gateway/internal/config/auth.go
+index b1980f8..fb749d3 100644
+--- a/gateway/internal/config/auth.go
++++ b/gateway/internal/config/auth.go
+@@ -12,6 +12,7 @@ import (
+ &#9;&quot;strings&quot;
+
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/access&quot;
++&#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/audit&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groups&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/groupsync&quot;
+ &#9;&quot;github.com/pcolson-inherent/openhands/gateway/internal/oidc&quot;
+@@ -29,6 +30,7 @@ const (
+ &#9;EnvAccountPolicy        = &quot;GATEWAY_ACCOUNT_POLICY&quot;
+ &#9;EnvDatabaseURL          = &quot;GATEWAY_DATABASE_URL&quot;
+ &#9;EnvSessionKey           = &quot;GATEWAY_SESSION_KEY&quot;
++&#9;EnvAuditRetentionDays   = &quot;GATEWAY_AUDIT_RETENTION_DAYS&quot;
+ &#9;EnvGroupMappings        = &quot;GATEWAY_GROUP_MAPPINGS&quot;
+ &#9;EnvGroupCreators        = &quot;GATEWAY_GROUP_CREATORS&quot;
+ &#9;EnvMaxSessions          = &quot;GATEWAY_MAX_SESSIONS&quot;
+@@ -70,11 +72,12 @@ type Auth struct {
+ &#9;ClientSecret Secret
+ &#9;// PublicOrigin is the normalized https origin browsers reach the gateway
+ &#9;// at. It is the only origin allowed to send session-bound mutations.
+-&#9;PublicOrigin  string
+-&#9;RedirectURL   string
+-&#9;Policy        provision.Policy
+-&#9;GroupMappings *groupsync.MappingTable   `json:&quot;-&quot;`
+-&#9;GroupCreators groups.CreationAuthorizer `json:&quot;-&quot;`
++&#9;PublicOrigin   string
++&#9;RedirectURL    string
++&#9;Policy         provision.Policy
++&#9;AuditRetention audit.Retention
++&#9;GroupMappings  *groupsync.MappingTable   `json:&quot;-&quot;`
++&#9;GroupCreators  groups.CreationAuthorizer `json:&quot;-&quot;`
+
+ &#9;DatabaseURL Secret
+ &#9;// SessionKey holds the decoded key bytes shared by every replica.
+@@ -125,6 +128,9 @@ func loadAuth(getenv func(string) string) (Auth, []error) {
+ &#9;&#9;}
+ &#9;}
+
++&#9;if a.AuditRetention, err = audit.ParseRetentionDays(getenv(EnvAuditRetentionDays)); err != nil {
++&#9;&#9;fail(EnvAuditRetentionDays, errors.New(&quot;expected 30 to 3650 whole days&quot;))
++&#9;}
+ &#9;if raw := getenv(EnvGroupMappings); raw != &quot;&quot; {
+ &#9;&#9;if a.GroupMappings, err = groupMappings(raw, a.IssuerURL); err != nil || a.Policy == provision.PolicyPersonal {
+ &#9;&#9;&#9;fail(EnvGroupMappings, errors.New(&quot;expected unique [issuer, group, tenant UUID, role] entries for a group-enabled policy&quot;))</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/0584260a432bdc06552e1d6bbc14bc4ecd32f414/gateway/internal/httpapi/contract_test.go#L55">gateway/internal/httpapi/contract_test.go:55</a><details><summary>Source changes · +2 −2</summary><pre>diff --git a/gateway/internal/httpapi/contract_test.go b/gateway/internal/httpapi/contract_test.go
+index b24bde3..d61e2b6 100644
+--- a/gateway/internal/httpapi/contract_test.go
++++ b/gateway/internal/httpapi/contract_test.go
+@@ -131,9 +131,9 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
+
+ &#9;documented := map[string]bool{}
+ &#9;for path, ops := range s.Paths {
+-&#9;&#9;// Discovery and membership routes have managed HTTP tests in cmd/gateway.
++&#9;&#9;// Audit, discovery and membership routes have managed HTTP tests in cmd/gateway.
+ &#9;&#9;switch path {
+-&#9;&#9;case &quot;/v1/tenants&quot;, &quot;/v1/tenants/{tenant_id}/members&quot;, &quot;/v1/tenants/{tenant_id}/members/{user_id}&quot;, &quot;/v1/tenants/{tenant_id}/leave&quot;, &quot;/v1/tenants/{tenant_id}/ownership-transfer&quot;:
++&#9;&#9;case &quot;/v1/tenants/{tenant_id}/audit&quot;, &quot;/v1/tenants&quot;, &quot;/v1/tenants/{tenant_id}/members&quot;, &quot;/v1/tenants/{tenant_id}/members/{user_id}&quot;, &quot;/v1/tenants/{tenant_id}/leave&quot;, &quot;/v1/tenants/{tenant_id}/ownership-transfer&quot;:
+ &#9;&#9;&#9;continue
+ &#9;&#9;}
+ &#9;&#9;for method, op := range ops {</pre></details></section>
+</main>

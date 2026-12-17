@@ -131,9 +131,9 @@ func TestImplementationHonoursEveryDocumentedResponseAndNothingElse(t *testing.T
 
 	documented := map[string]bool{}
 	for path, ops := range s.Paths {
-		// Discovery and membership routes have managed HTTP tests in cmd/gateway.
+		// Audit, discovery and membership routes have managed HTTP tests in cmd/gateway.
 		switch path {
-		case "/v1/tenants", "/v1/tenants/{tenant_id}/members", "/v1/tenants/{tenant_id}/members/{user_id}", "/v1/tenants/{tenant_id}/leave", "/v1/tenants/{tenant_id}/ownership-transfer":
+		case "/v1/tenants/{tenant_id}/audit", "/v1/tenants", "/v1/tenants/{tenant_id}/members", "/v1/tenants/{tenant_id}/members/{user_id}", "/v1/tenants/{tenant_id}/leave", "/v1/tenants/{tenant_id}/ownership-transfer":
 			continue
 		}
 		for method, op := range ops {

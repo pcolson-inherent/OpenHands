@@ -3,7 +3,7 @@
 Journal structuré des décisions d'accès et des événements d'administration du
 mode géré (issue #27). Le cœur valide les événements et contrôle les lectures.
 Le sous-paquet `pgstore` fournit le stockage PostgreSQL et la lecture des
-adhésions. Les routes et la tâche de purge restent à raccorder.
+adhésions. La purge physique relève de la plateforme.
 
 ## Ce qu'un événement contient
 
@@ -54,7 +54,7 @@ s'arrête sur erreur. Si le journal ne peut pas être écrit, l'erreur est
 4. Chaque événement renvoyé par le magasin doit appartenir au tenant demandé,
    sinon `ErrIsolation` et rien n'est renvoyé.
 
-La lecture ne dépend pas de kagent. Elle reste possible sur un tenant archivé.
+La lecture ne dépend pas de kagent. La route refuse les espaces personnels et les groupes archivés.
 Le mode local n'est pas concerné : il n'utilise pas ce paquet.
 
 ## Rétention
@@ -64,8 +64,7 @@ Une période unique pour la plateforme, en jours entiers.
 - Défaut : 365 jours (valeur nulle de `Retention`).
 - Bornes : 30 jours minimum (une saisie fautive ne vide pas le journal), 3650
   maximum. Hors bornes : `ErrInvalidRetention`.
-- `ParseRetentionDays` lit la valeur depuis la configuration ; le nom de la
-  variable d'environnement sera choisi lors du raccordement dans `config`.
+- La gateway lit `GATEWAY_AUDIT_RETENTION_DAYS` au démarrage.
 - Un événement plus ancien que la période n'est plus renvoyé par `Reader`,
   même s'il est encore stocké.
 - `Purge(ctx, Purger, Retention, now)` supprime les événements expirés. C'est
@@ -90,11 +89,7 @@ avec Docker pour vérifier le contrat du stockage et le cloisonnement des lectur
 
 ## Limites connues
 
-- Pas de route de consultation ni de câblage dans les gestionnaires.
-- Un refus dont le tenant est inconnu ou invalide (par exemple
-  `invalid_tenant`) n'a pas de journal de tenant où s'écrire : `Record` le
-  refuse. Il reste à la journalisation technique de la plateforme.
-- Un identifiant de ressource doit être un UUID canonique : les identifiants
+- Les identifiants de ressource doivent être des UUID. Les identifiants
   kagent qui n'en sont pas ne peuvent pas être consignés tels quels.
 - Pas de protection contre l'inondation du journal d'un tenant par des refus
   répétés (limitation de débit à prévoir au raccordement).

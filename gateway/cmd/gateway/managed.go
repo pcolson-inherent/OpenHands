@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/access"
+	"github.com/pcolson-inherent/openhands/gateway/internal/audit"
+	"github.com/pcolson-inherent/openhands/gateway/internal/audit/httpaudit"
 	"github.com/pcolson-inherent/openhands/gateway/internal/config"
 	"github.com/pcolson-inherent/openhands/gateway/internal/httpapi"
 	"github.com/pcolson-inherent/openhands/gateway/internal/memberships"
@@ -61,6 +63,7 @@ type managedStack struct {
 	pool    *pgxpool.Pool
 	db      *sql.DB
 
+	auditLog     http.Handler
 	spaces       http.Handler
 	members      http.Handler
 	sessions     *session.Manager
@@ -148,6 +151,19 @@ func wireManaged(ctx context.Context, cfg config.Auth, logger *slog.Logger, ov o
 	}
 
 	m.spaces, err = spaces.New(spaces.Config{Authenticator: m.sessions, DB: m.db, Policy: cfg.Policy, GroupCreators: cfg.GroupCreators})
+	if err != nil {
+		return nil, err
+	}
+	retention, err := audit.NewRetention(cfg.AuditRetention.Period())
+	if err != nil {
+		return nil, err
+	}
+	auditMAC := hmac.New(sha256.New, key)
+	auditMAC.Write([]byte("gateway/audit-cursor/v1"))
+	m.auditLog, err = httpaudit.NewPostgres(httpaudit.Config{
+		DB: m.db, Sessions: m.sessions, Policy: cfg.Policy, GroupSync: cfg.GroupMappings != nil,
+		Retention: retention, CursorKey: auditMAC.Sum(nil), Logger: m.logger,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -250,6 +266,7 @@ func requireSchema(ctx context.Context, db *sql.DB, policy provision.Policy) err
 func (m *managedStack) mount(gateway http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(spaces.Pattern, m.spaces)
+	mux.Handle(httpaudit.Pattern, m.auditLog)
 	for _, pattern := range memberships.Patterns() {
 		mux.Handle(pattern, m.members)
 	}

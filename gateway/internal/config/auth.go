@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/pcolson-inherent/openhands/gateway/internal/access"
+	"github.com/pcolson-inherent/openhands/gateway/internal/audit"
 	"github.com/pcolson-inherent/openhands/gateway/internal/groups"
 	"github.com/pcolson-inherent/openhands/gateway/internal/groupsync"
 	"github.com/pcolson-inherent/openhands/gateway/internal/oidc"
@@ -29,6 +30,7 @@ const (
 	EnvAccountPolicy        = "GATEWAY_ACCOUNT_POLICY"
 	EnvDatabaseURL          = "GATEWAY_DATABASE_URL"
 	EnvSessionKey           = "GATEWAY_SESSION_KEY"
+	EnvAuditRetentionDays   = "GATEWAY_AUDIT_RETENTION_DAYS"
 	EnvGroupMappings        = "GATEWAY_GROUP_MAPPINGS"
 	EnvGroupCreators        = "GATEWAY_GROUP_CREATORS"
 	EnvMaxSessions          = "GATEWAY_MAX_SESSIONS"
@@ -70,11 +72,12 @@ type Auth struct {
 	ClientSecret Secret
 	// PublicOrigin is the normalized https origin browsers reach the gateway
 	// at. It is the only origin allowed to send session-bound mutations.
-	PublicOrigin  string
-	RedirectURL   string
-	Policy        provision.Policy
-	GroupMappings *groupsync.MappingTable   `json:"-"`
-	GroupCreators groups.CreationAuthorizer `json:"-"`
+	PublicOrigin   string
+	RedirectURL    string
+	Policy         provision.Policy
+	AuditRetention audit.Retention
+	GroupMappings  *groupsync.MappingTable   `json:"-"`
+	GroupCreators  groups.CreationAuthorizer `json:"-"`
 
 	DatabaseURL Secret
 	// SessionKey holds the decoded key bytes shared by every replica.
@@ -125,6 +128,9 @@ func loadAuth(getenv func(string) string) (Auth, []error) {
 		}
 	}
 
+	if a.AuditRetention, err = audit.ParseRetentionDays(getenv(EnvAuditRetentionDays)); err != nil {
+		fail(EnvAuditRetentionDays, errors.New("expected 30 to 3650 whole days"))
+	}
 	if raw := getenv(EnvGroupMappings); raw != "" {
 		if a.GroupMappings, err = groupMappings(raw, a.IssuerURL); err != nil || a.Policy == provision.PolicyPersonal {
 			fail(EnvGroupMappings, errors.New("expected unique [issuer, group, tenant UUID, role] entries for a group-enabled policy"))
