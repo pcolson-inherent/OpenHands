@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -619,11 +620,15 @@ func TestPolicyDenialCreatesNoSession(t *testing.T) {
 }
 
 func TestSessionCreatorFailureDoesNotRedirectAsLoggedIn(t *testing.T) {
-	e := newEnv(t)
-	e.sessions.err = errors.New("db down")
+	var logs strings.Builder
+	e := newEnv(t, func(c *Config) { c.Logger = slog.New(slog.NewTextHandler(&logs, nil)) })
+	e.sessions.err = errors.New("sensitive-session-detail")
 	b := newBrowser(t)
 
 	assertRejected(t, e, b.get(b.startLogin(e, "")), http.StatusInternalServerError)
+	if strings.Contains(logs.String(), e.sessions.err.Error()) {
+		t.Error("session error leaked to logs")
+	}
 }
 
 func TestProviderUnavailableAtLoginIsServiceUnavailable(t *testing.T) {
@@ -663,15 +668,16 @@ func TestNewValidatesConfiguration(t *testing.T) {
 		t.Fatalf("good config rejected: %v", err)
 	}
 	cases := map[string]func(*Config){
-		"no issuer":            func(c *Config) { c.Issuer = "" },
-		"no client id":         func(c *Config) { c.ClientID = "" },
-		"no redirect":          func(c *Config) { c.RedirectURL = "" },
-		"no session creator":   func(c *Config) { c.Sessions = nil },
-		"http issuer":          func(c *Config) { c.Issuer = "http://keycloak.example/realms/x" },
-		"http redirect":        func(c *Config) { c.RedirectURL = "http://gateway.example/auth/callback" },
-		"redirect with query":  func(c *Config) { c.RedirectURL = "https://gateway.example/cb?x=1" },
-		"symmetric algorithms": func(c *Config) { c.SigningAlgs = []string{"HS256"} },
-		"alg none":             func(c *Config) { c.SigningAlgs = []string{"none"} },
+		"insecure production cookie": func(c *Config) { c.AllowInsecureCookies = true },
+		"no issuer":                  func(c *Config) { c.Issuer = "" },
+		"no client id":               func(c *Config) { c.ClientID = "" },
+		"no redirect":                func(c *Config) { c.RedirectURL = "" },
+		"no session creator":         func(c *Config) { c.Sessions = nil },
+		"http issuer":                func(c *Config) { c.Issuer = "http://keycloak.example/realms/x" },
+		"http redirect":              func(c *Config) { c.RedirectURL = "http://gateway.example/auth/callback" },
+		"redirect with query":        func(c *Config) { c.RedirectURL = "https://gateway.example/cb?x=1" },
+		"symmetric algorithms":       func(c *Config) { c.SigningAlgs = []string{"HS256"} },
+		"alg none":                   func(c *Config) { c.SigningAlgs = []string{"none"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -97,6 +97,9 @@ func (c *Config) validate() error {
 	if err != nil {
 		return err
 	}
+	if c.AllowInsecureCookies && (ru.Scheme != "http" || !isLoopback(ru.Hostname())) {
+		return errors.New("oidc: insecure cookies require a loopback HTTP callback")
+	}
 	if ru.Path == "" || ru.Path == "/" {
 		return errors.New("oidc: RedirectURL must have a dedicated path")
 	}

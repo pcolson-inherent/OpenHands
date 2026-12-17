@@ -96,7 +96,7 @@ func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := a.discover()
 	if err != nil {
-		a.cfg.Logger.Error("oidc: provider discovery failed", "error", err)
+		a.cfg.Logger.Error("oidc: provider discovery failed")
 		http.Error(w, "identity provider unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -111,7 +111,7 @@ func (a *Authenticator) login(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:    a.cfg.Now().Add(a.cfg.TransactionTTL),
 	}
 	if err := a.cfg.Store.Save(r.Context(), storeKey(state), tx); err != nil {
-		a.cfg.Logger.Error("oidc: cannot save login transaction", "error", err)
+		a.cfg.Logger.Error("oidc: cannot save login transaction")
 		http.Error(w, "too many pending logins", http.StatusServiceUnavailable)
 		return
 	}
@@ -137,18 +137,18 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
 	//    cookie. Junk is refused without touching any pending login.
 	state := q.Get("state")
 	if !validState(state) {
-		a.reject(w, http.StatusBadRequest, "invalid state", "")
+		a.reject(w, http.StatusBadRequest, "invalid state")
 		return
 	}
 	binding, err := r.Cookie(a.cookieName(state))
 	if err != nil || binding.Value == "" {
-		a.reject(w, http.StatusBadRequest, "login not started in this browser", "")
+		a.reject(w, http.StatusBadRequest, "login not started in this browser")
 		return
 	}
 	providerError := q.Get("error")
 	code := q.Get("code")
 	if providerError == "" && code == "" {
-		a.reject(w, http.StatusBadRequest, "missing code", "")
+		a.reject(w, http.StatusBadRequest, "missing code")
 		return
 	}
 
@@ -158,36 +158,35 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, a.cookie(state, "", -1))
 	if err != nil {
 		if !errors.Is(err, ErrTransactionNotFound) {
-			a.cfg.Logger.Error("oidc: transaction store failure", "error", err)
+			a.cfg.Logger.Error("oidc: transaction store failure")
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		a.reject(w, http.StatusBadRequest, "unknown or already used state", "")
+		a.reject(w, http.StatusBadRequest, "unknown or already used state")
 		return
 	}
 	got := sha256.Sum256([]byte(binding.Value))
 	if subtle.ConstantTimeCompare(got[:], tx.BindingHash[:]) != 1 {
-		a.reject(w, http.StatusBadRequest, "state not bound to this browser", "")
+		a.reject(w, http.StatusBadRequest, "state not bound to this browser")
 		return
 	}
 	if !tx.ExpiresAt.After(a.cfg.Now()) {
-		a.reject(w, http.StatusBadRequest, "login expired", "")
+		a.reject(w, http.StatusBadRequest, "login expired")
 		return
 	}
 	if providerError != "" {
-		// Only the error code is logged: the description is attacker controlled.
-		a.reject(w, http.StatusUnauthorized, "authentication refused", providerError)
+		a.reject(w, http.StatusUnauthorized, "authentication refused")
 		return
 	}
 	// RFC 9207: when the provider identifies itself, it must be ours.
 	if iss := q.Get("iss"); iss != "" && iss != a.cfg.Issuer {
-		a.reject(w, http.StatusUnauthorized, "authentication failed", "issuer mismatch in callback")
+		a.reject(w, http.StatusUnauthorized, "authentication failed")
 		return
 	}
 
 	p, err := a.discover()
 	if err != nil {
-		a.cfg.Logger.Error("oidc: provider discovery failed", "error", err)
+		a.cfg.Logger.Error("oidc: provider discovery failed")
 		http.Error(w, "identity provider unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -198,10 +197,10 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var re *oauth2.RetrieveError
 		if errors.As(err, &re) {
-			a.reject(w, http.StatusUnauthorized, "authentication failed", "token endpoint refused the code: "+re.ErrorCode)
+			a.reject(w, http.StatusUnauthorized, "authentication failed")
 			return
 		}
-		a.cfg.Logger.Error("oidc: token exchange failed", "error", err)
+		a.cfg.Logger.Error("oidc: token exchange failed")
 		http.Error(w, "identity provider unavailable", http.StatusBadGateway)
 		return
 	}
@@ -209,14 +208,14 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
 	// 4. Verify the ID token.
 	id, rawID, err := a.verifyIDToken(ctx, p, token, tx.Nonce)
 	if err != nil {
-		a.reject(w, http.StatusUnauthorized, "authentication failed", err.Error())
+		a.reject(w, http.StatusUnauthorized, "authentication failed")
 		return
 	}
 
 	// 5. Optional authorisation, then the session layer.
 	if a.cfg.Policy != nil {
 		if err := a.cfg.Policy(r.Context(), id); err != nil {
-			a.reject(w, http.StatusForbidden, "access denied", "policy: "+err.Error())
+			a.reject(w, http.StatusForbidden, "access denied")
 			return
 		}
 	}
@@ -234,7 +233,7 @@ func (a *Authenticator) callback(w http.ResponseWriter, r *http.Request) {
 		login.Tokens.Scope = scope
 	}
 	if err := a.cfg.Sessions.CreateSession(r.Context(), w, r, login); err != nil {
-		a.cfg.Logger.Error("oidc: session creation failed", "error", err, "sub", id.Subject)
+		a.cfg.Logger.Error("oidc: session creation failed")
 		// Drop anything the session layer may have put on the response.
 		w.Header().Del("Set-Cookie")
 		http.SetCookie(w, a.cookie(state, "", -1))
@@ -317,10 +316,12 @@ func (a *Authenticator) verifyIDToken(ctx context.Context, p *provider, token *o
 
 // ---- helpers ---------------------------------------------------------------
 
-// reject answers a failed callback with a generic message; the detail only
-// goes to the logs. No secret (code, token) is ever logged.
-func (a *Authenticator) reject(w http.ResponseWriter, status int, public, detail string) {
-	a.cfg.Logger.Warn("oidc: callback rejected", "status", status, "reason", public, "detail", detail)
+// Only log static reasons. Provider and session errors may contain secrets.
+func (a *Authenticator) reject(w http.ResponseWriter, status int, public string) {
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", `Session realm="canvas"`)
+	}
+	a.cfg.Logger.Warn("oidc: callback rejected", "status", status, "reason", public)
 	http.Error(w, public, status)
 }
 

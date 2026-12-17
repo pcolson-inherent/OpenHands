@@ -5,7 +5,7 @@ It is separate from the local mode, which is untouched.
 
 Scope of this lot (issue #3): versioned HTTP contract, probes, explicit tenant
 selection and fail-closed behaviour. Out of scope and not implemented yet:
-OIDC login and sessions, tenant membership storage and migrations
+mounting the OIDC handlers and creating web sessions, tenant membership storage and migrations
 (`gateway/migrations/` is reserved), the kagent delegation and A2A adapter.
 
 ## Contract
@@ -53,6 +53,14 @@ listener. Until the identity, tenant and kagent adapters exist they are wired
 to `httpapi.Unwired`: `/healthz` answers 200, `/readyz` answers 503 and every
 business route answers 503.
 
+## OIDC login
+
+The handlers in [internal/oidc](internal/oidc/doc.go) implement Authorization
+Code with PKCE. The executable keeps login disabled until a session creator
+is available (#6). Configure the exact Keycloak realm issuer, client ID and
+public HTTPS callback URL. The default login transaction store supports one
+replica only. Use a shared atomic transaction store before scaling out.
+
 ## Tests
 
 ```sh
@@ -61,7 +69,7 @@ go vet ./...
 go test -race -count=1 ./...
 ```
 
-The standard library is the only dependency (`go.mod` has no `require`).
+Go 1.26 or later is required. The OIDC package uses go-oidc and oauth2.
 `internal/httpapi/contract_test.go` drives the real handler and checks that
 every response documented in `openapi.json` is produced, that nothing
 undocumented is returned, and that the `Problem.code` enum matches the codes
