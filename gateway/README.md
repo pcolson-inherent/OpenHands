@@ -180,3 +180,16 @@ expires after 15 minutes without another OIDC login. Session cookie rotation
 does not extend access. The gateway needs SELECT, INSERT and DELETE on
 synced_memberships, SELECT on effective_memberships and row locking privileges
 on users and tenants. Keep the same configuration on every replica.
+
+### Audit log access
+
+`GET /v1/tenants/{tenant_id}/audit` requires an owner or administrator of
+an active group. The route checks the current role on each page. With OIDC
+group synchronization enabled it reads `effective_memberships`. Archived
+groups, personal spaces and unrelated accounts receive the same 403.
+
+Set `GATEWAY_AUDIT_RETENTION_DAYS` to an integer from 30 to 3650. The default
+is 365. The API hides older events immediately. Physical deletion requires a
+separate platform job with the same retention period. No deletion job runs
+inside the gateway. Rate-limit this endpoint at the ingress because denied
+reads also generate journal entries.

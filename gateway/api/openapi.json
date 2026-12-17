@@ -139,6 +139,39 @@
         }
       }
     },
+    "/v1/tenants/{tenant_id}/audit": {
+      "get": {
+        "operationId": "readGroupAudit",
+        "summary": "Read an active group's audit log as its owner or administrator",
+        "security": [{ "webSession": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/TenantId" },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500 } },
+          { "name": "cursor", "in": "query", "schema": { "type": "string" } },
+          { "name": "since", "in": "query", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "until", "in": "query", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "actor", "in": "query", "schema": { "type": "string", "format": "uuid" } },
+          { "name": "operation", "in": "query", "schema": { "type": "string" } },
+          { "name": "outcome", "in": "query", "schema": { "enum": ["allow", "deny"] } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Most recent events first. Reuse next_cursor with the same filters.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuditPage" } } }
+          },
+          "400": {
+            "description": "Invalid tenant, filters or cursor.",
+            "content": { "application/problem+json": { "schema": {
+              "type": "object", "required": ["code","title","status","request_id"],
+              "properties": { "code": { "enum": ["invalid_tenant","invalid_query","invalid_cursor"] }, "title": { "type": "string" }, "status": { "const": 400 }, "request_id": { "type": "string" } }
+            } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/v1/tenants": {
       "get": {
         "operationId": "listMySpaces",
@@ -251,6 +284,34 @@
       "Member": {"type": "object", "required": ["tenant_id", "user_id", "role"], "properties": {"tenant_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "user_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "role": {"type": "string", "enum": ["admin", "member", "reader"]}}, "additionalProperties": false},
       "OwnershipChange": {"type": "object", "required": ["tenant_id", "owner_user_id", "former_owner_role"], "properties": {"tenant_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "owner_user_id": {"type": "string", "format": "uuid", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "former_owner_role": {"const": "admin"}}, "additionalProperties": false},
       "MembershipProblem": {"type": "object", "required": ["title", "status", "code"], "properties": {"title": {"type": "string"}, "status": {"type": "integer"}, "code": {"type": "string", "enum": ["invalid_tenant", "invalid_user", "invalid_role", "invalid_body", "payload_too_large", "unsupported_media_type", "forbidden", "not_found", "owner_must_transfer", "conflict", "unavailable", "origin_not_allowed", "invalid_csrf_token"]}, "request_id": {"type": "string"}}},
+      "AuditPage": {
+        "type": "object",
+        "required": ["tenant_id", "retention_days", "events"],
+        "properties": {
+          "tenant_id": { "type": "string", "format": "uuid" },
+          "retention_days": { "type": "integer", "minimum": 30, "maximum": 3650 },
+          "next_cursor": { "type": "string" },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "time", "correlation_id", "actor_id", "operation", "outcome", "reason", "resource"],
+              "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "time": { "type": "string", "format": "date-time" },
+                "correlation_id": { "type": "string" },
+                "actor_id": { "type": "string", "format": "uuid" },
+                "operation": { "type": "string" },
+                "outcome": { "enum": ["allow", "deny"] },
+                "reason": { "type": "string" },
+                "resource": { "type": "object", "required": ["type"], "properties": { "type": { "type": "string" }, "id": { "type": "string", "format": "uuid" } } },
+                "previous_role": { "type": "string" },
+                "new_role": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
       "SpaceList": {
         "type": "object",
         "required": ["tenants"],

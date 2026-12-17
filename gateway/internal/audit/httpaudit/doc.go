@@ -4,8 +4,7 @@
 //	    ?limit=1..500 &cursor=... &since=RFC3339 &until=RFC3339
 //	    &actor=<uuid> &operation=<closed set> &outcome=allow|deny
 //
-// It is a constructor only (NewPostgres): nothing is mounted here and the route
-// is not in api/openapi.json. Patterns gives the pattern to register.
+// The managed gateway registers Pattern behind session middleware.
 //
 // # Answer
 //
@@ -31,7 +30,7 @@
 //     readable either: this differs from the audit package, whose default
 //     authorizer keeps archived tenants readable);
 //   - the account is an owner or an admin of that very tenant
-//     (audit.MembershipAuthorizer over pgstore.MembershipSource).
+//     (audit.CheckReadMembership).
 //
 // Every refusal is the same 403, whatever the cause: an outsider cannot tell a
 // missing tenant from a personal space, an archived group, a tenant they are
@@ -88,8 +87,7 @@
 //
 // # Limits
 //
-//   - The tenant state and the membership are two reads, not one snapshot: an
-//     archive or a removal that commits between them applies at the next request.
+//   - Tenant and role share one SQL snapshot. Changes after authorization apply on the next request.
 //   - A refusal on an unknown tenant id is written in a journal nobody can read;
 //     there is no rate limit, so an authenticated account can fill the journal
 //     with refusals (see the audit package). A limit belongs in front of the route.

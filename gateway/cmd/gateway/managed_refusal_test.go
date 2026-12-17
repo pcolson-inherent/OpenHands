@@ -87,14 +87,15 @@ func TestManagedStartupRefusesIncompleteConfigurationBeforeAnyListenerOrDatabase
 	dsn := "postgres://gateway:" + dbCanary + "@" + addr + "/gateway?sslmode=disable"
 
 	cases := map[string]func(env map[string]string){
-		"no issuer":         func(e map[string]string) { delete(e, "GATEWAY_OIDC_ISSUER_URL") },
-		"plain http issuer": func(e map[string]string) { e["GATEWAY_OIDC_ISSUER_URL"] = "http://sso.example/realms/x" },
-		"no client id":      func(e map[string]string) { delete(e, "GATEWAY_OIDC_CLIENT_ID") },
-		"no public origin":  func(e map[string]string) { delete(e, "GATEWAY_PUBLIC_ORIGIN") },
-		"plain http origin": func(e map[string]string) { e["GATEWAY_PUBLIC_ORIGIN"] = "http://canvas.example" },
-		"no policy":         func(e map[string]string) { delete(e, "GATEWAY_ACCOUNT_POLICY") },
-		"unknown policy":    func(e map[string]string) { e["GATEWAY_ACCOUNT_POLICY"] = "all" },
-		"no database":       func(e map[string]string) { delete(e, "GATEWAY_DATABASE_URL") },
+		"short audit retention": func(e map[string]string) { e["GATEWAY_AUDIT_RETENTION_DAYS"] = "29" },
+		"no issuer":             func(e map[string]string) { delete(e, "GATEWAY_OIDC_ISSUER_URL") },
+		"plain http issuer":     func(e map[string]string) { e["GATEWAY_OIDC_ISSUER_URL"] = "http://sso.example/realms/x" },
+		"no client id":          func(e map[string]string) { delete(e, "GATEWAY_OIDC_CLIENT_ID") },
+		"no public origin":      func(e map[string]string) { delete(e, "GATEWAY_PUBLIC_ORIGIN") },
+		"plain http origin":     func(e map[string]string) { e["GATEWAY_PUBLIC_ORIGIN"] = "http://canvas.example" },
+		"no policy":             func(e map[string]string) { delete(e, "GATEWAY_ACCOUNT_POLICY") },
+		"unknown policy":        func(e map[string]string) { e["GATEWAY_ACCOUNT_POLICY"] = "all" },
+		"no database":           func(e map[string]string) { delete(e, "GATEWAY_DATABASE_URL") },
 		"unparseable database": func(e map[string]string) {
 			e["GATEWAY_DATABASE_URL"] = "postgres://gateway:" + dbCanary + "@db.internal:notaport/gateway"
 		},

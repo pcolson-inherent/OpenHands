@@ -39,7 +39,8 @@ type Config struct {
 	// Policy is the account policy the provisioner runs with
 	// (GATEWAY_ACCOUNT_POLICY). "personal" closes the route: every request is a
 	// traced 403 after authentication. "groups" and "both" open it.
-	Policy provision.Policy
+	Policy    provision.Policy
+	GroupSync bool
 	// Retention is the retention period, set explicitly: the zero value is
 	// refused, so that no deployment inherits a period it never chose. Use
 	// audit.NewRetention or audit.ParseRetentionDays. It must be the period
@@ -94,15 +95,11 @@ func NewPostgres(cfg Config) (http.Handler, error) {
 	if clock == nil {
 		clock = time.Now
 	}
-	report := func(err error) {
-		log.LogAttrs(context.Background(), slog.LevelError, "audit consultation dependency failed", slog.String("error", err.Error()))
+	report := func(_ error) {
+		log.LogAttrs(context.Background(), slog.LevelError, "audit consultation dependency failed")
 	}
 
 	store, err := pgstore.New(cfg.DB)
-	if err != nil {
-		return nil, err
-	}
-	src, err := pgstore.NewMembershipSource(cfg.DB)
 	if err != nil {
 		return nil, err
 	}
@@ -113,9 +110,9 @@ func NewPostgres(cfg Config) (http.Handler, error) {
 	reader, err := audit.NewReader(audit.ReaderOptions{
 		Store: store,
 		Authorizer: &authorizer{
-			db:      cfg.DB,
-			groups:  policy != provision.PolicyPersonal,
-			members: audit.NewMembershipAuthorizer(src),
+			db:     cfg.DB,
+			groups: policy != provision.PolicyPersonal,
+			sync:   cfg.GroupSync,
 		},
 		Logger:    logger,
 		Retention: cfg.Retention,

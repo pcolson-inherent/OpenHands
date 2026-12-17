@@ -15,14 +15,13 @@ import (
 // an owner or an admin of an active group tenant, under a policy that exposes
 // groups, passes. Every call reads the database again.
 //
-// Order: policy, then the tenant row (it must exist, be a group and not be
-// archived), then the membership through audit.MembershipAuthorizer. Each
+// Order: policy, then tenant state and membership from the same SQL snapshot. Each
 // refusal carries the closed reason the journal records; the HTTP layer
 // answers the same 403 for all of them.
 type authorizer struct {
-	db      *sql.DB
-	groups  bool
-	members audit.Authorizer
+	db     *sql.DB
+	groups bool
+	sync   bool
 }
 
 var _ audit.Authorizer = (*authorizer)(nil)
@@ -34,8 +33,14 @@ func (a *authorizer) AuthorizeRead(ctx context.Context, actor access.UserID, t t
 	}
 	var kind string
 	var archived bool
-	err := a.db.QueryRowContext(ctx,
-		`SELECT kind, archived_at IS NOT NULL FROM tenants WHERE id = $1::uuid`, t.String()).Scan(&kind, &archived)
+	var role sql.NullString
+	const base = `SELECT t.kind,t.archived_at IS NOT NULL,m.role FROM tenants t LEFT JOIN `
+	const join = ` m ON m.tenant_id=t.id AND m.user_id=$2::uuid WHERE t.id=$1::uuid`
+	query := base + "memberships" + join
+	if a.sync {
+		query = base + "effective_memberships" + join
+	}
+	err := a.db.QueryRowContext(ctx, query, t.String(), actor.String()).Scan(&kind, &archived, &role)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return &audit.DeniedError{Reason: access.ReasonInvalidTenant}
@@ -52,5 +57,9 @@ func (a *authorizer) AuthorizeRead(ctx context.Context, actor access.UserID, t t
 	if archived {
 		return &audit.DeniedError{Reason: access.ReasonTenantArchived}
 	}
-	return a.members.AuthorizeRead(ctx, actor, t)
+	var m *access.Membership
+	if role.Valid {
+		m = &access.Membership{TenantID: t, UserID: actor, Role: access.Role(role.String)}
+	}
+	return audit.CheckReadMembership(actor, t, m)
 }

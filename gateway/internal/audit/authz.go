@@ -44,6 +44,11 @@ func (a *MembershipAuthorizer) AuthorizeRead(ctx context.Context, actor access.U
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
+	return CheckReadMembership(actor, t, m)
+}
+
+// CheckReadMembership also serves callers reading the tenant and membership in one snapshot.
+func CheckReadMembership(actor access.UserID, t tenant.ID, m *access.Membership) error {
 	switch {
 	case m == nil:
 		return &DeniedError{Reason: access.ReasonNotMember}
