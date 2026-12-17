@@ -1,0 +1,1534 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gateway · Managed Canvas · Account and space isolation</title>
+<style>body{margin:4vw auto;max-width:1120px;padding:1rem;font:16px/1.6 system-ui;color:#192637;background:#fafaf7;display:grid;grid-template-columns:260px minmax(0,1fr);gap:3rem}a{color:#21508d;overflow-wrap:anywhere}nav a{display:block;font:13px/2 monospace}nav{position:sticky;top:2rem;align-self:start}aside{background:#ffefd9;border-left:4px solid #aa520a;padding:1rem}section{border-top:1px solid #ccd4db;padding:1.5rem 0}pre{overflow:auto;background:white;font-size:13px}summary{cursor:pointer}svg{width:100%}text{font-size:15px;text-anchor:middle;fill:#173058}@media(max-width:800px){body{display:block}nav{position:static}}</style><nav style="position:static"><b>Managed Canvas · Account and space isolation</b><a href="#f0">references/guide.md · +1 −0</a><a href="#f1">api/agent-server-config.test.ts · +41 −0</a><a href="#f2">backend-registry/managed-registry.test.ts · +216 −0</a><a href="#f3">gateway/managed-purge.test.ts · +173 −0</a><a href="#f4">gateway/gateway-app.test.tsx · +252 −1</a><a href="#f5">docs/GATEWAY_MANAGED_MODE.md · +33 −0</a><a href="#f6">gateway/canvas-browser.mjs · +24 −0</a><a href="#f7">gateway/canvas_test.go · +7 −1</a><a href="#f8">api/agent-server-config.ts · +15 −0</a><a href="#f9">backend-registry/active-store.ts · +47 −0</a><a href="#f10">backend-registry/health-storage.ts · +3 −2</a><a href="#f11">backend-registry/last-conversation-store.ts · +4 −2</a><a href="#f12">backend-registry/managed-backend.ts · +46 −0</a><a href="#f13">backend-registry/storage.ts · +8 −4</a><a href="#f14">backend-registry/types.ts · +17 −0</a><a href="#f15">backend-registry/url-selection.ts · +6 −3</a><a href="#f16">gateway/gateway-navigation.ts · +5 −0</a><a href="#f17">gateway/managed-boot-purge.ts · +4 −0</a><a href="#f18">gateway/managed-purge.ts · +50 −0</a><a href="#f19">gateway/managed-storage.ts · +35 −0</a><a href="#f20">gateway/gateway-app.tsx · +10 −2</a><a href="#f21">gateway/gateway-spaces.tsx · +8 −1</a><a href="#f22">src/entry.client.tsx · +2 −0</a><a href="#f23">hooks/use-managed-scope-sync.ts · +79 −0</a></nav><main><h1>One account, one authorized space</h1>
+<p>Previously the backend registry could initialize from local settings even when the managed screen ignored them. Now managed Canvas waits for a verified session and a listed space before creating a backend identifier.</p>
+<svg viewBox="0 0 720 160" role="img" aria-label="Session and selected space identify a registry entry. Sign out clears it.">
+<rect x="4" y="12" width="216" height="90" rx="8" fill="#cdebea"/><text x="112" y="48">Issuer and subject</text><text x="112" y="75">+ listed tenant UUID</text>
+<path d="M220 57h35m-8 -7 8 7 -8 7M470 57h35m-8 -7 8 7 -8 7" fill="none" stroke="#173058" stroke-width="2"/>
+<rect x="255" y="12" width="215" height="90" rx="8" fill="#c9ddfa"/><text x="362" y="48">In-memory backend ID</text><text x="362" y="75">Account + space cache</text>
+<rect x="506" y="12" width="210" height="90" rx="8" fill="#ffefd9"/><text x="611" y="48">Sign out or expiry</text><text x="611" y="75">Clear scope and data</text><text x="360" y="137">A different account triggers cleanup and a full reload.</text></svg>
+<h2>Boundary</h2><p>The local build keeps its original registry. Managed mode ignores injected hosts, keys and backend selection links. A backend ID partitions client caches. The gateway still authorizes each request.</p>
+<aside>Use a dedicated origin. Startup and logout remove Canvas storage keys, including legacy local settings on that origin. Language and unrelated storage survive. This change enables no execution route.</aside>
+<h2>Reproduction</h2><p>Chromium signs out while viewing a private group, signs in as a second subject and retries the former group and personal URLs in two tabs. Both are unavailable. A custom backend URL produces no outbound request. The test uses PostgreSQL and a simulated TLS issuer.</p>
+<h2>Review the changes</h2><section id="f0"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/.agents/skills/frontend-api-contracts/references/guide.md#L1">.agents/skills/frontend-api-contracts/references/guide.md:1</a><details><summary>Source changes · +1 −0</summary><pre>diff --git a/.agents/skills/frontend-api-contracts/references/guide.md b/.agents/skills/frontend-api-contracts/references/guide.md
+index 4b8ce42..8491564 100644
+--- a/.agents/skills/frontend-api-contracts/references/guide.md
++++ b/.agents/skills/frontend-api-contracts/references/guide.md
+@@ -149,6 +149,7 @@ return new ConversationClient(getAgentServerClientOptions()).someMethod(...);
+ - Static mock verification needs a build created with `VITE_MOCK_API=true` (use `npm run build:mock`); the client must start MSW whenever that flag is enabled, even in production/static builds, otherwise routes like `/settings` and the conversations pane fall through to the static server and crash on undefined `.filter`/`.map` assumptions.
+ - Frontend compatibility is enforced by `assertAgentServerVersionIsSupported()` in `src/api/agent-server-compatibility.ts`, using `compatibility.minimumAgentServer` from `config/defaults.json`. `OptionService.getConfig()` calls `loadAgentServerInfo()` to enforce that floor, detect unavailable/auth-failing servers, and cache `usable_tools` for tool gating.
+ - Backend registry: there is no longer a separate &quot;bundled&quot; backend. On first read of the `openhands-backends` localStorage key (`raw === null`), `readStoredBackends()` seeds the registry with one default local backend (`makeDefaultLocalBackend()`, id `BUNDLED_BACKEND_ID = &quot;default-local&quot;`, host/api-key from `agent-server-config`). After that the seed is just an ordinary registered backend — users can rename or remove it like any other. `getEffectiveLocalBackend()` returns the first registered local, falling back to a synthesized default if the registry has no locals (used by API clients that need a baseline `local` target). The &quot;Manage backends&quot; modal and the BackendSelector dropdown both read from the single registered list, so the seeded default appears in both without any special-casing.
++- Managed mode (`VITE_GATEWAY_ENABLED=true`, `docs/GATEWAY_MANAGED_MODE.md`): the registry ignores every local setting. `readStoredBackends()`, `readStoredActiveBackend()`, the health and last-conversation stores and `?backend=`/`?org=` URL pinning return nothing and write nothing, and `setRegisteredBackends()`/`setActiveSelection()` do nothing. The `agent-server-config` getters (base URL, session key, locked Cloud host, working dir, auth-required) return their empty value. The only backend is the one `setManagedScope()` derives from the gateway session and the space in the URL: `managed:&lt;issuer&gt;:&lt;subject&gt;:&lt;tenant&gt;` (URI-encoded parts), `kind: &quot;cloud&quot;`, no host or key, with `managedScope` set. Because backend ids are part of every backend-keyed cache key, those caches are scoped by account and space with no extra work. `useManagedScopeSync` is the single writer; do not call `setManagedScope()` elsewhere. Sign out, a lost session and an account change go through `src/api/gateway/managed-purge.ts`; managed mode clears Canvas data and preserves unrelated keys and `i18nextLng` (`managed-storage.ts`), and `managed-boot-purge.ts` must stay the first import of `entry.client.tsx`.
+ - Shared `Dropdown` open behavior: when the menu opens, it clears the input/search text so callers can show the current selection via `placeholder` while still rendering the full option list. Generic dropdown tests should not expect the selected label to remain in the input after reopening unless the parent explicitly controls that display.
+ - `useLoadOlderEvents` needs an immediate `isLoading` ref guard and a current-store `historyPagination.hasMore` check in addition to React state because `ChatInterface` can trigger pagination from `onScroll`, `onWheel`, and the no-overflow effect in the same tick; closure-based state alone allows duplicate page requests.
+ - `ChatInterface` continuity tests should assert that conversation messages render without the full `chat-messages-skeleton`, not that `data-testid=&quot;loading-spinner&quot;` is absent: the lazy older-events indicator reuses the shared `LoadingSpinner` component and legitimately renders that inner test id while history backfill is running.</pre></details></section>
+<section id="f1"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/__tests__/api/agent-server-config.test.ts#L1">__tests__/api/agent-server-config.test.ts:1</a><details><summary>Source changes · +41 −0</summary><pre>diff --git a/__tests__/api/agent-server-config.test.ts b/__tests__/api/agent-server-config.test.ts
+index 4c3cffc..24ef7a0 100644
+--- a/__tests__/api/agent-server-config.test.ts
++++ b/__tests__/api/agent-server-config.test.ts
+@@ -303,3 +303,44 @@ describe(&quot;getAgentServerSessionApiKey runtime-injection fallback&quot;, () =&gt; {
+     expect(getAgentServerSessionApiKey()).toBeNull();
+   });
+ });
++
++describe(&quot;managed mode&quot;, () =&gt; {
++  afterEach(() =&gt; {
++    delete (window as unknown as Record&lt;string, unknown&gt;)
++      .__AGENT_CANVAS_AUTH_REQUIRED__;
++  });
++
++  it(&quot;ignores every local backend setting&quot;, () =&gt; {
++    vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;true&quot;);
++    vi.stubEnv(&quot;VITE_BACKEND_BASE_URL&quot;, &quot;http://localhost:9000&quot;);
++    vi.stubEnv(&quot;VITE_SESSION_API_KEY&quot;, &quot;baked-key&quot;);
++    vi.stubEnv(&quot;VITE_WORKING_DIR&quot;, &quot;/Users/someone/workspaces&quot;);
++    vi.stubEnv(&quot;VITE_LOCK_TO_CLOUD&quot;, &quot;https://app.example.test&quot;);
++    vi.stubEnv(&quot;VITE_AUTH_REQUIRED&quot;, &quot;true&quot;);
++    Object.assign(window, {
++      __AGENT_CANVAS_SESSION_API_KEY__: &quot;injected-key&quot;,
++      __AGENT_CANVAS_LOCK_TO_CLOUD__: &quot;https://injected.example.test&quot;,
++      __AGENT_CANVAS_AUTH_REQUIRED__: true,
++    });
++
++    expect(getAgentServerBaseUrl()).toBeNull();
++    expect(getAgentServerSessionApiKey()).toBeNull();
++    expect(getAgentServerFormDefaults()).toEqual({
++      baseUrl: &quot;&quot;,
++      sessionApiKey: &quot;&quot;,
++    });
++    expect(getAgentServerWorkingDir()).toBe(DEFAULT_WORKING_DIR);
++    expect(getLockedCloudHost()).toBeNull();
++    expect(isAuthRequired()).toBe(false);
++    expect(isAuthRequiredAndMissing()).toBe(false);
++  });
++
++  it(&quot;keeps local mode reading the same settings&quot;, () =&gt; {
++    vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;false&quot;);
++    vi.stubEnv(&quot;VITE_BACKEND_BASE_URL&quot;, &quot;http://localhost:9000&quot;);
++    vi.stubEnv(&quot;VITE_SESSION_API_KEY&quot;, &quot;baked-key&quot;);
++
++    expect(getAgentServerBaseUrl()).toBe(&quot;http://localhost:9000&quot;);
++    expect(getAgentServerSessionApiKey()).toBe(&quot;baked-key&quot;);
++  });
++});</pre></details></section>
+<section id="f2"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/__tests__/api/backend-registry/managed-registry.test.ts#L1">__tests__/api/backend-registry/managed-registry.test.ts:1</a><details><summary>Source changes · +216 −0</summary><pre>diff --git a/__tests__/api/backend-registry/managed-registry.test.ts b/__tests__/api/backend-registry/managed-registry.test.ts
+new file mode 100644
+index 0000000..08b23a3
+--- /dev/null
++++ b/__tests__/api/backend-registry/managed-registry.test.ts
+@@ -0,0 +1,216 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from &quot;vitest&quot;;
++import {
++  __resetActiveStoreForTests,
++  getActiveBackend,
++  getEffectiveLocalBackend,
++  getRegisteredBackends,
++  NO_BACKEND_ID,
++  setActiveSelection,
++  setManagedScope,
++  setRegisteredBackends,
++} from &quot;#/api/backend-registry/active-store&quot;;
++import { SEEDED_DEFAULT_BACKEND_ID } from &quot;#/api/backend-registry/default-backend&quot;;
++import {
++  recordBackendFailure,
++  __resetHealthStoreForTests,
++} from &quot;#/api/backend-registry/health-store&quot;;
++import { setLastConversationId } from &quot;#/api/backend-registry/last-conversation-store&quot;;
++import {
++  ACTIVE_BACKEND_STORAGE_KEY,
++  BACKENDS_STORAGE_KEY,
++} from &quot;#/api/backend-registry/storage&quot;;
++import {
++  BACKEND_QUERY_PARAM,
++  withBackendSelectionParams,
++} from &quot;#/api/backend-registry/url-selection&quot;;
++import type { Backend } from &quot;#/api/backend-registry/types&quot;;
++
++const ISSUER = &quot;https://sso.example/realms/canvas&quot;;
++const TENANT_A = &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;;
++const TENANT_B = &quot;9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d&quot;;
++
++const storedLocalBackend: Backend = {
++  id: &quot;stored-local&quot;,
++  name: &quot;Stored local&quot;,
++  host: &quot;http://localhost:9000&quot;,
++  apiKey: &quot;stored-key&quot;,
++  kind: &quot;local&quot;,
++};
++
++function storageSnapshot(): Record&lt;string, string&gt; {
++  const entries: Record&lt;string, string&gt; = {};
++  [window.localStorage, window.sessionStorage].forEach((storage, area) =&gt; {
++    for (let index = 0; index &lt; storage.length; index += 1) {
++      const key = storage.key(index)!;
++      entries[`${area}:${key}`] = storage.getItem(key)!;
++    }
++  });
++  return entries;
++}
++
++function seedLocalBackendSettings() {
++  window.localStorage.setItem(
++    BACKENDS_STORAGE_KEY,
++    JSON.stringify([storedLocalBackend]),
++  );
++  window.localStorage.setItem(
++    ACTIVE_BACKEND_STORAGE_KEY,
++    JSON.stringify({ backendId: storedLocalBackend.id }),
++  );
++  window.sessionStorage.setItem(
++    ACTIVE_BACKEND_STORAGE_KEY,
++    JSON.stringify({ backendId: storedLocalBackend.id }),
++  );
++  vi.stubEnv(&quot;VITE_BACKEND_BASE_URL&quot;, &quot;http://localhost:9999&quot;);
++  vi.stubEnv(&quot;VITE_SESSION_API_KEY&quot;, &quot;baked-key&quot;);
++  vi.stubEnv(&quot;VITE_LOCK_TO_CLOUD&quot;, &quot;https://app.example.test&quot;);
++  window.history.replaceState(
++    null,
++    &quot;&quot;,
++    `/?${BACKEND_QUERY_PARAM}=${storedLocalBackend.id}`,
++  );
++}
++
++beforeEach(() =&gt; {
++  window.localStorage.clear();
++  window.sessionStorage.clear();
++  window.history.replaceState(null, &quot;&quot;, &quot;/&quot;);
++  __resetHealthStoreForTests();
++  __resetActiveStoreForTests();
++});
++
++afterEach(() =&gt; {
++  window.localStorage.clear();
++  window.sessionStorage.clear();
++  window.history.replaceState(null, &quot;&quot;, &quot;/&quot;);
++  vi.unstubAllEnvs();
++  __resetHealthStoreForTests();
++  __resetActiveStoreForTests();
++});
++
++describe(&quot;backend registry in managed mode&quot;, () =&gt; {
++  beforeEach(() =&gt; {
++    seedLocalBackendSettings();
++    vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;true&quot;);
++    __resetHealthStoreForTests();
++    __resetActiveStoreForTests();
++  });
++
++  it(&quot;ignores stored, launcher, locked and URL backend settings&quot;, () =&gt; {
++    expect(getRegisteredBackends()).toEqual([]);
++    expect(getActiveBackend().backend.id).toBe(NO_BACKEND_ID);
++    expect(getEffectiveLocalBackend()).toBeNull();
++    expect(getActiveBackend().backend.id).not.toBe(SEEDED_DEFAULT_BACKEND_ID);
++  });
++
++  it(&quot;derives its only backend from the account and the space, with no host or key&quot;, () =&gt; {
++    setManagedScope({ issuer: ISSUER, subject: &quot;user-1&quot;, tenantId: TENANT_A });
++
++    const { backend, orgId } = getActiveBackend();
++    expect(getRegisteredBackends()).toEqual([backend]);
++    expect(backend).toMatchObject({ host: &quot;&quot;, apiKey: &quot;&quot; });
++    expect(backend.managedScope).toEqual({
++      issuer: ISSUER,
++      subject: &quot;user-1&quot;,
++      tenantId: TENANT_A,
++    });
++    expect(orgId).toBeNull();
++    expect(getEffectiveLocalBackend()).toBeNull();
++  });
++
++  it(&quot;gives every account and every space a different backend id&quot;, () =&gt; {
++    const ids = new Set&lt;string&gt;();
++    const idFor = (issuer: string, subject: string, tenantId: string) =&gt; {
++      setManagedScope({ issuer, subject, tenantId });
++      return getActiveBackend().backend.id;
++    };
++    ids.add(idFor(ISSUER, &quot;user-1&quot;, TENANT_A));
++    ids.add(idFor(ISSUER, &quot;user-1&quot;, TENANT_B));
++    ids.add(idFor(ISSUER, &quot;user-2&quot;, TENANT_A));
++    ids.add(idFor(&quot;https://other.example&quot;, &quot;user-1&quot;, TENANT_A));
++    // A separator inside the subject must not make two accounts collide.
++    ids.add(idFor(`${ISSUER}:user`, &quot;1&quot;, TENANT_A));
++
++    expect(ids.size).toBe(5);
++    expect(idFor(ISSUER, &quot;user-1&quot;, TENANT_A.toUpperCase())).toBe(
++      idFor(ISSUER, &quot;user-1&quot;, TENANT_A),
++    );
++  });
++
++  it(&quot;leaves no backend once the scope is cleared&quot;, () =&gt; {
++    setManagedScope({ issuer: ISSUER, subject: &quot;user-1&quot;, tenantId: TENANT_A });
++    setManagedScope(null);
++
++    expect(getRegisteredBackends()).toEqual([]);
++    expect(getActiveBackend().backend.id).toBe(NO_BACKEND_ID);
++  });
++
++  it(&quot;refuses to register, select or persist another backend&quot;, () =&gt; {
++    setManagedScope({ issuer: ISSUER, subject: &quot;user-1&quot;, tenantId: TENANT_A });
++    const before = getActiveBackend().backend;
++    const storedBefore = storageSnapshot();
++
++    setRegisteredBackends([storedLocalBackend]);
++    setActiveSelection({ backendId: storedLocalBackend.id });
++    recordBackendFailure(before.id, new Error(&quot;down&quot;));
++    setLastConversationId(before.id, null, &quot;conversation-1&quot;);
++
++    expect(getRegisteredBackends()).toEqual([before]);
++    expect(getActiveBackend().backend).toEqual(before);
++    expect(storageSnapshot()).toEqual(storedBefore);
++  });
++
++  it(&quot;never writes the scope to the browser&quot;, () =&gt; {
++    window.localStorage.clear();
++    window.sessionStorage.clear();
++
++    setManagedScope({ issuer: ISSUER, subject: &quot;user-1&quot;, tenantId: TENANT_A });
++    setManagedScope({ issuer: ISSUER, subject: &quot;user-1&quot;, tenantId: TENANT_B });
++    setManagedScope(null);
++
++    expect(storageSnapshot()).toEqual({});
++  });
++
++  it(&quot;keeps the account and the space out of links&quot;, () =&gt; {
++    setManagedScope({ issuer: ISSUER, subject: &quot;user-1&quot;, tenantId: TENANT_A });
++
++    expect(withBackendSelectionParams(&quot;/spaces/x&quot;, getActiveBackend())).toBe(
++      &quot;/spaces/x&quot;,
++    );
++  });
++});
++
++describe(&quot;backend registry outside managed mode&quot;, () =&gt; {
++  it(&quot;keeps the stored backends, selection and URL pinning&quot;, () =&gt; {
++    window.localStorage.setItem(
++      BACKENDS_STORAGE_KEY,
++      JSON.stringify([storedLocalBackend]),
++    );
++    window.history.replaceState(
++      null,
++      &quot;&quot;,
++      `/?${BACKEND_QUERY_PARAM}=${storedLocalBackend.id}`,
++    );
++    __resetActiveStoreForTests();
++
++    expect(getActiveBackend().backend).toEqual(storedLocalBackend);
++    expect(getEffectiveLocalBackend()).toEqual(storedLocalBackend);
++    expect(
++      withBackendSelectionParams(&quot;/conversations/1&quot;, getActiveBackend()),
++    ).toBe(`/conversations/1?${BACKEND_QUERY_PARAM}=${storedLocalBackend.id}`);
++  });
++
++  it(&quot;persists registrations and selections as before and ignores a managed scope&quot;, () =&gt; {
++    setRegisteredBackends([storedLocalBackend]);
++    setActiveSelection({ backendId: storedLocalBackend.id });
++    setManagedScope({ issuer: ISSUER, subject: &quot;user-1&quot;, tenantId: TENANT_A });
++
++    expect(window.localStorage.getItem(BACKENDS_STORAGE_KEY)).toContain(
++      storedLocalBackend.id,
++    );
++    expect(window.localStorage.getItem(ACTIVE_BACKEND_STORAGE_KEY)).toContain(
++      storedLocalBackend.id,
++    );
++    expect(getActiveBackend().backend).toEqual(storedLocalBackend);
++  });
++});</pre></details></section>
+<section id="f3"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/__tests__/api/gateway/managed-purge.test.ts#L1">__tests__/api/gateway/managed-purge.test.ts:1</a><details><summary>Source changes · +173 −0</summary><pre>diff --git a/__tests__/api/gateway/managed-purge.test.ts b/__tests__/api/gateway/managed-purge.test.ts
+new file mode 100644
+index 0000000..466cdc1
+--- /dev/null
++++ b/__tests__/api/gateway/managed-purge.test.ts
+@@ -0,0 +1,173 @@
++import { QueryClient, QueryObserver } from &quot;@tanstack/react-query&quot;;
++import { afterEach, beforeEach, describe, expect, it, vi } from &quot;vitest&quot;;
++import {
++  __resetActiveStoreForTests,
++  getRegisteredBackends,
++  setManagedScope,
++} from &quot;#/api/backend-registry/active-store&quot;;
++import {
++  purgeInactiveManagedQueries,
++  purgeManagedBrowserData,
++} from &quot;#/api/gateway/managed-purge&quot;;
++import { purgeManagedBrowserStorage } from &quot;#/api/gateway/managed-storage&quot;;
++import { GATEWAY_QUERY_KEYS } from &quot;#/hooks/query/query-keys&quot;;
++
++const SCOPE = {
++  issuer: &quot;https://sso.example/realms/canvas&quot;,
++  subject: &quot;user-1&quot;,
++  tenantId: &quot;3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f&quot;,
++};
++
++function fillStorage() {
++  window.localStorage.setItem(&quot;openhands-pinned-conversations&quot;, &quot;[1]&quot;);
++  window.localStorage.setItem(&quot;oh:home-prompt-draft&quot;, &quot;secret draft&quot;);
++  window.sessionStorage.setItem(&quot;openhands-active-backend&quot;, &quot;{}&quot;);
++  window.localStorage.setItem(&quot;i18nextLng&quot;, &quot;fr&quot;);
++}
++
++beforeEach(() =&gt; {
++  window.localStorage.clear();
++  window.sessionStorage.clear();
++  vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;true&quot;);
++  __resetActiveStoreForTests();
++});
++
++afterEach(() =&gt; {
++  window.localStorage.clear();
++  window.sessionStorage.clear();
++  vi.unstubAllEnvs();
++  __resetActiveStoreForTests();
++});
++
++describe(&quot;managed browser storage purge&quot;, () =&gt; {
++  it(&quot;removes Canvas data and keeps the language preference&quot;, () =&gt; {
++    fillStorage();
++
++    const removed = purgeManagedBrowserStorage();
++
++    expect(removed).toBe(3);
++    expect(window.localStorage.length).toBe(1);
++    expect(window.localStorage.getItem(&quot;i18nextLng&quot;)).toBe(&quot;fr&quot;);
++    expect(window.sessionStorage.length).toBe(0);
++  });
++
++  it(&quot;preserves unrelated storage on a shared origin&quot;, () =&gt; {
++    window.localStorage.setItem(&quot;other:draft&quot;, &quot;keep&quot;);
++    window.sessionStorage.setItem(&quot;other:selection&quot;, &quot;keep&quot;);
++    purgeManagedBrowserStorage();
++    expect(window.localStorage.getItem(&quot;other:draft&quot;)).toBe(&quot;keep&quot;);
++    expect(window.sessionStorage.getItem(&quot;other:selection&quot;)).toBe(&quot;keep&quot;);
++  });
++
++  it(&quot;purges the tab even if local storage access throws&quot;, () =&gt; {
++    window.sessionStorage.setItem(&quot;oh:tab&quot;, &quot;secret&quot;);
++    const getter = vi
++      .spyOn(window, &quot;localStorage&quot;, &quot;get&quot;)
++      .mockImplementation(() =&gt; {
++        throw new DOMException(&quot;blocked&quot;, &quot;SecurityError&quot;);
++      });
++    try {
++      expect(purgeManagedBrowserStorage()).toBe(1);
++      expect(window.sessionStorage.length).toBe(0);
++    } finally {
++      getter.mockRestore();
++    }
++  });
++
++  it(&quot;leaves local mode storage untouched&quot;, () =&gt; {
++    vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;&quot;);
++    fillStorage();
++
++    expect(purgeManagedBrowserStorage()).toBe(0);
++    expect(window.localStorage.length).toBe(3);
++    expect(window.sessionStorage.length).toBe(1);
++  });
++
++  it(&quot;clears what a previous session left before the app starts&quot;, async () =&gt; {
++    fillStorage();
++    vi.resetModules();
++
++    await import(&quot;#/api/gateway/managed-boot-purge&quot;);
++
++    expect(window.localStorage.length).toBe(1);
++    expect(window.sessionStorage.length).toBe(0);
++  });
++
++  it(&quot;does nothing at start in local mode&quot;, async () =&gt; {
++    vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;&quot;);
++    fillStorage();
++    vi.resetModules();
++
++    await import(&quot;#/api/gateway/managed-boot-purge&quot;);
++
++    expect(window.localStorage.length).toBe(3);
++  });
++});
++
++describe(&quot;managed data purge&quot;, () =&gt; {
++  it(&quot;forgets the backend, every cached query and stored Canvas data&quot;, () =&gt; {
++    const queryClient = new QueryClient();
++    queryClient.setQueryData([&quot;settings&quot;, &quot;managed:x&quot;], { secret: true });
++    queryClient.setQueryData(GATEWAY_QUERY_KEYS.access, { session: true });
++    setManagedScope(SCOPE);
++    fillStorage();
++
++    purgeManagedBrowserData(queryClient);
++
++    expect(queryClient.getQueryCache().getAll()).toEqual([]);
++    expect(getRegisteredBackends()).toEqual([]);
++    expect(window.localStorage.length).toBe(1);
++    expect(window.sessionStorage.length).toBe(0);
++  });
++
++  it(&quot;keeps the access answer when a screen still observes it&quot;, () =&gt; {
++    const queryClient = new QueryClient();
++    queryClient.setQueryData([&quot;settings&quot;, &quot;managed:x&quot;], { secret: true });
++    queryClient.setQueryData(GATEWAY_QUERY_KEYS.access, { session: true });
++
++    purgeManagedBrowserData(queryClient, { keepAccess: true });
++
++    expect(queryClient.getQueryData([&quot;settings&quot;, &quot;managed:x&quot;])).toBeUndefined();
++    expect(queryClient.getQueryData(GATEWAY_QUERY_KEYS.access)).toEqual({
++      session: true,
++    });
++  });
++
++  it(&quot;does nothing outside managed mode&quot;, () =&gt; {
++    vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;&quot;);
++    const queryClient = new QueryClient();
++    queryClient.setQueryData([&quot;settings&quot;, &quot;local&quot;], { kept: true });
++    fillStorage();
++
++    purgeManagedBrowserData(queryClient);
++
++    expect(queryClient.getQueryData([&quot;settings&quot;, &quot;local&quot;])).toEqual({
++      kept: true,
++    });
++    expect(window.localStorage.length).toBe(3);
++  });
++
++  it(&quot;drops the data of a space nothing observes, and only that&quot;, () =&gt; {
++    const queryClient = new QueryClient();
++    queryClient.setQueryData([&quot;conversations&quot;, &quot;managed:old&quot;], [1]);
++    queryClient.setQueryData(GATEWAY_QUERY_KEYS.access, { session: true });
++    queryClient.setQueryData([&quot;conversations&quot;, &quot;managed:new&quot;], [2]);
++    // The screen of the space now shown observes its own data.
++    const unsubscribe = new QueryObserver(queryClient, {
++      queryKey: [&quot;conversations&quot;, &quot;managed:new&quot;],
++      enabled: false,
++    }).subscribe(() =&gt; {});
++
++    purgeInactiveManagedQueries(queryClient);
++
++    expect(
++      queryClient.getQueryData([&quot;conversations&quot;, &quot;managed:old&quot;]),
++    ).toBeUndefined();
++    expect(queryClient.getQueryData(GATEWAY_QUERY_KEYS.access)).toEqual({
++      session: true,
++    });
++    expect(queryClient.getQueryData([&quot;conversations&quot;, &quot;managed:new&quot;])).toEqual([
++      2,
++    ]);
++  });
++});</pre></details></section>
+<section id="f4"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/__tests__/components/features/gateway/gateway-app.test.tsx#L1">__tests__/components/features/gateway/gateway-app.test.tsx:1</a><details><summary>Source changes · +252 −1</summary><pre>diff --git a/__tests__/components/features/gateway/gateway-app.test.tsx b/__tests__/components/features/gateway/gateway-app.test.tsx
+index b6ab616..ea5fa87 100644
+--- a/__tests__/components/features/gateway/gateway-app.test.tsx
++++ b/__tests__/components/features/gateway/gateway-app.test.tsx
+@@ -10,10 +10,19 @@ import { createMemoryRouter, RouterProvider } from &quot;react-router&quot;;
+ import { afterEach, beforeEach, describe, expect, it, vi } from &quot;vitest&quot;;
+ import { server } from &quot;#/mocks/node&quot;;
+ import GatewayRoute from &quot;#/routes/gateway-app&quot;;
+-import { redirectBrowserTo } from &quot;#/api/gateway/gateway-navigation&quot;;
++import {
++  redirectBrowserTo,
++  reloadBrowser,
++} from &quot;#/api/gateway/gateway-navigation&quot;;
++import {
++  __resetActiveStoreForTests,
++  getActiveBackend,
++  getRegisteredBackends,
++} from &quot;#/api/backend-registry/active-store&quot;;
+
+ vi.mock(&quot;#/api/gateway/gateway-navigation&quot;, () =&gt; ({
+   redirectBrowserTo: vi.fn(),
++  reloadBrowser: vi.fn(),
+ }));
+
+ const PERSONAL = {
+@@ -1343,4 +1352,246 @@ describe(&quot;managed mode gateway app&quot;, () =&gt; {
+       });
+     });
+   });
++
++  describe(&quot;browser data isolation&quot;, () =&gt; {
++    const SECOND_SESSION = {
++      subject: &quot;user-2&quot;,
++      name: &quot;Grace Hopper&quot;,
++      csrf_token: &quot;csrf-2&quot;,
++    };
++
++    beforeEach(() =&gt; {
++      vi.stubEnv(&quot;VITE_GATEWAY_ENABLED&quot;, &quot;true&quot;);
++      window.localStorage.clear();
++      window.sessionStorage.clear();
++      __resetActiveStoreForTests();
++      vi.mocked(reloadBrowser).mockClear();
++    });
++
++    afterEach(() =&gt; {
++      vi.unstubAllEnvs();
++      window.localStorage.clear();
++      window.sessionStorage.clear();
++      __resetActiveStoreForTests();
++    });
++
++    /** What the next screens of this space would cache under the active backend. */
++    function cacheForActiveBackend(queryClient: QueryClient, value: string) {
++      const { id } = getActiveBackend().backend;
++      queryClient.setQueryData([&quot;conversations&quot;, id], [value]);
++      window.localStorage.setItem(`oh:draft:${id}`, value);
++      return id;
++    }
++
++    it(&quot;scopes the backend to the account and to the space in the URL&quot;, async () =&gt; {
++      useGateway();
++      const user = userEvent.setup();
++      renderGateway(`/spaces/${PERSONAL.id}`);
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope).toEqual({
++          issuer: session().issuer,
++          subject: &quot;user-1&quot;,
++          tenantId: PERSONAL.id,
++        }),
++      );
++      const personalBackendId = getActiveBackend().backend.id;
++
++      await user.selectOptions(await selector(), GROUP.id);
++
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope?.tenantId).toBe(
++          GROUP.id,
++        ),
++      );
++      expect(getActiveBackend().backend.id).not.toBe(personalBackendId);
++      expect(getRegisteredBackends()).toHaveLength(1);
++    });
++
++    it(&quot;registers no backend for a space the account cannot open&quot;, async () =&gt; {
++      useGateway();
++      renderGateway(`/spaces/${OTHER_GROUP.id}`);
++
++      await screen.findByText(&quot;GATEWAY$SPACE_UNAVAILABLE_TITLE&quot;);
++
++      expect(getRegisteredBackends()).toEqual([]);
++    });
++
++    it(&quot;drops the data of the space that was left, not the one now shown&quot;, async () =&gt; {
++      useGateway();
++      const user = userEvent.setup();
++      const { queryClient } = renderGateway(`/spaces/${PERSONAL.id}`);
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope).toBeDefined(),
++      );
++      const personalBackendId = cacheForActiveBackend(queryClient, &quot;personal&quot;);
++
++      await user.selectOptions(await selector(), GROUP.id);
++
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope?.tenantId).toBe(
++          GROUP.id,
++        ),
++      );
++      await waitFor(() =&gt;
++        expect(
++          queryClient.getQueryData([&quot;conversations&quot;, personalBackendId]),
++        ).toBeUndefined(),
++      );
++      expect(reloadBrowser).not.toHaveBeenCalled();
++    });
++
++    it(&quot;drops a space&#x27;s data once the account can no longer open it&quot;, async () =&gt; {
++      useGateway();
++      const { queryClient, router } = renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope).toBeDefined(),
++      );
++      const backendId = cacheForActiveBackend(queryClient, &quot;plateforme&quot;);
++
++      await act(() =&gt; router.navigate(`/spaces/${OTHER_GROUP.id}`));
++
++      await screen.findByText(&quot;GATEWAY$SPACE_UNAVAILABLE_TITLE&quot;);
++      expect(getRegisteredBackends()).toEqual([]);
++      await waitFor(() =&gt;
++        expect(
++          queryClient.getQueryData([&quot;conversations&quot;, backendId]),
++        ).toBeUndefined(),
++      );
++    });
++
++    it(&quot;forgets the account&#x27;s cache, backend and storage on sign out&quot;, async () =&gt; {
++      useGateway();
++      server.use(
++        http.post(
++          &quot;/auth/logout&quot;,
++          () =&gt; new HttpResponse(null, { status: 204 }),
++        ),
++      );
++      window.localStorage.setItem(&quot;i18nextLng&quot;, &quot;fr&quot;);
++      const user = userEvent.setup();
++      const { queryClient } = renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope).toBeDefined(),
++      );
++      const backendId = cacheForActiveBackend(queryClient, &quot;secret&quot;);
++      window.sessionStorage.setItem(&quot;oh:tab&quot;, &quot;secret&quot;);
++
++      await user.click(
++        screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$SIGN_OUT&quot; }),
++      );
++
++      await screen.findByText(&quot;GATEWAY$SIGNED_OUT_TITLE&quot;);
++      await waitFor(() =&gt; expect(getRegisteredBackends()).toEqual([]));
++      expect(queryClient.getQueryData([&quot;conversations&quot;, backendId])).toBe(
++        undefined,
++      );
++      expect(window.localStorage.getItem(`oh:draft:${backendId}`)).toBeNull();
++      expect(window.sessionStorage.length).toBe(0);
++      expect(window.localStorage.getItem(&quot;i18nextLng&quot;)).toBe(&quot;fr&quot;);
++    });
++
++    it(&quot;keeps the data when the gateway refuses the sign out&quot;, async () =&gt; {
++      useGateway();
++      server.use(
++        http.post(&quot;/auth/logout&quot;, () =&gt;
++          HttpResponse.json({ code: &quot;invalid_csrf_token&quot; }, { status: 403 }),
++        ),
++      );
++      const user = userEvent.setup();
++      const { queryClient } = renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope).toBeDefined(),
++      );
++      const backendId = cacheForActiveBackend(queryClient, &quot;kept&quot;);
++
++      await user.click(
++        screen.getByRole(&quot;button&quot;, { name: &quot;GATEWAY$SIGN_OUT&quot; }),
++      );
++
++      await screen.findByText(&quot;GATEWAY$SIGN_OUT_FAILED&quot;);
++      expect(queryClient.getQueryData([&quot;conversations&quot;, backendId])).toEqual([
++        &quot;kept&quot;,
++      ]);
++    });
++
++    it(&quot;shows a second account none of the first account&#x27;s data&quot;, async () =&gt; {
++      useGateway();
++      const { queryClient } = renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope).toBeDefined(),
++      );
++      const firstBackendId = cacheForActiveBackend(queryClient, &quot;ada&quot;);
++      window.sessionStorage.setItem(&quot;oh:tab&quot;, &quot;ada&quot;);
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt;
++          HttpResponse.json(session(SECOND_SESSION)),
++        ),
++        http.get(&quot;/v1/tenants&quot;, () =&gt; HttpResponse.json({ tenants: [GROUP] })),
++      );
++
++      act(() =&gt; {
++        focusManager.setFocused(false);
++        focusManager.setFocused(true);
++      });
++
++      await waitFor(() =&gt; expect(reloadBrowser).toHaveBeenCalledTimes(1));
++      expect(
++        queryClient.getQueryData([&quot;conversations&quot;, firstBackendId]),
++      ).toBeUndefined();
++      expect(
++        window.localStorage.getItem(`oh:draft:${firstBackendId}`),
++      ).toBeNull();
++      expect(window.sessionStorage.length).toBe(0);
++      expect(getActiveBackend().backend.id).not.toBe(firstBackendId);
++    });
++
++    it(&quot;does not reload when the same account is checked again&quot;, async () =&gt; {
++      useGateway();
++      renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++      const backendId = getActiveBackend().backend.id;
++
++      act(() =&gt; {
++        focusManager.setFocused(false);
++        focusManager.setFocused(true);
++      });
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++
++      expect(reloadBrowser).not.toHaveBeenCalled();
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.id).toBe(backendId),
++      );
++    });
++
++    it(&quot;forgets the cache and the backend when the session is gone&quot;, async () =&gt; {
++      useGateway();
++      const { queryClient } = renderGateway(`/spaces/${GROUP.id}`);
++      await screen.findByRole(&quot;heading&quot;, { name: &quot;Plateforme&quot; });
++      await waitFor(() =&gt;
++        expect(getActiveBackend().backend.managedScope).toBeDefined(),
++      );
++      const backendId = cacheForActiveBackend(queryClient, &quot;ada&quot;);
++      server.use(
++        http.get(&quot;/auth/session&quot;, () =&gt;
++          HttpResponse.json({ code: &quot;unauthenticated&quot; }, { status: 401 }),
++        ),
++      );
++
++      act(() =&gt; {
++        focusManager.setFocused(false);
++        focusManager.setFocused(true);
++      });
++
++      await screen.findByText(&quot;GATEWAY$SESSION_EXPIRED_TITLE&quot;);
++      expect(getRegisteredBackends()).toEqual([]);
++      expect(
++        queryClient.getQueryData([&quot;conversations&quot;, backendId]),
++      ).toBeUndefined();
++      expect(window.localStorage.getItem(`oh:draft:${backendId}`)).toBeNull();
++    });
++  });
+ });</pre></details></section>
+<section id="f5"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/docs/GATEWAY_MANAGED_MODE.md#L1">docs/GATEWAY_MANAGED_MODE.md:1</a><details><summary>Source changes · +33 −0</summary><pre>diff --git a/docs/GATEWAY_MANAGED_MODE.md b/docs/GATEWAY_MANAGED_MODE.md
+index 8cb0066..802459e 100644
+--- a/docs/GATEWAY_MANAGED_MODE.md
++++ b/docs/GATEWAY_MANAGED_MODE.md
+@@ -38,6 +38,39 @@ it refreshes access. It checks the session before and after the space list.
+ If the identity or CSRF token changes, Canvas discards the result and offers
+ a retry. The gateway authorizes each operation independently.
+
++## Account and space isolation
++
++Managed mode keeps nothing about an account in the browser and never mixes two
++accounts or two spaces.
++
++- **One backend, from the gateway only.** The backend registry ignores the
++  `openhands-backends` and `openhands-active-backend` keys, the launcher and
++  locked Cloud backends, `VITE_BACKEND_BASE_URL`, `VITE_SESSION_API_KEY`,
++  `VITE_LOCK_TO_CLOUD`, `VITE_WORKING_DIR`, `VITE_AUTH_REQUIRED`, their
++  injected window equivalents and `?backend=`/`?org=` links. Adding, editing,
++  removing or selecting a backend does nothing, and no key is written. Local
++  mode reads and writes all of these exactly as before.
++- **Scoped by account and space.** While the gateway lists the space in the
++  URL for the signed in account, the registry holds one backend whose id is
++  `managed:&lt;issuer&gt;:&lt;subject&gt;:&lt;tenant id&gt;` (each part URI-encoded, so two
++  scopes never collide). It has no host and no key. Every cache keyed by
++  backend id is therefore keyed by account and space. While access is being
++  checked, unavailable or refused, or the space is not listed, there is no
++  backend at all.
++- **Leaving a space** drops the cached data nothing observes any more. The
++  space now shown keeps its own.
++- **Signing out** (after the gateway accepts it) clears the registry, every
++  cached query and Canvas keys in `localStorage` and `sessionStorage`
++  (`openhands-*`, `oh:*`, `conversation-state-*` and `archived-conversations`).
++  Language and unrelated applications’ keys survive. A refused sign out clears nothing.
++- **A lost session** (401, expiry) clears the same data, keeping only the
++  access check the sign in screen still observes.
++- **A different account** than the one the page showed (the session cookie
++  was replaced in another tab) clears the same data and reloads the page, so
++  nothing held in memory survives.
++- **A new page load** removes those same keys before the app reads storage, so
++  data left by an earlier session or another account is never shown.
++
+ ## Gateway contract used
+
+ All calls are same origin, with the session cookie, at the origin root (they are</pre></details></section>
+<section id="f6"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/gateway/cmd/gateway/canvas-browser.mjs#L1">gateway/cmd/gateway/canvas-browser.mjs:1</a><details><summary>Source changes · +24 −0</summary><pre>diff --git a/gateway/cmd/gateway/canvas-browser.mjs b/gateway/cmd/gateway/canvas-browser.mjs
+index e0949de..20d0467 100644
+--- a/gateway/cmd/gateway/canvas-browser.mjs
++++ b/gateway/cmd/gateway/canvas-browser.mjs
+@@ -108,9 +108,33 @@ try {
+   await expect(page).toHaveURL(personal);
+   await expect(page.locator(&quot;body&quot;)).not.toContainText(&quot;Temporary group&quot;);
+   await hold();
++  await nameGroup(&quot;Create a group&quot;, &quot;First account only&quot;);
++  await page.evaluate(() =&gt; {
++    localStorage.setItem(&quot;openhands-active-backend&quot;, &quot;private&quot;);
++    sessionStorage.setItem(&quot;oh:home-prompt-draft&quot;, &quot;private&quot;);
++  });
+   await action(&quot;Sign out&quot;).click();
+   await expect(page.getByTestId(&quot;gateway-signed-out&quot;)).toBeVisible();
+   await hold();
++  assert.deepEqual(
++    await page.evaluate(() =&gt; [
++      localStorage.getItem(&quot;openhands-active-backend&quot;),
++      sessionStorage.getItem(&quot;oh:home-prompt-draft&quot;),
++    ]),
++    [null, null],
++  );
++  const change = await context.request.post(origin + &quot;/test-next-account&quot;);
++  assert.equal(change.status(), 204);
++  await page.getByTestId(&quot;gateway-signed-out&quot;).getByRole(&quot;button&quot;).click();
++  await expect(page.getByTestId(&quot;gateway-space-unavailable&quot;)).toBeVisible();
++  await expect(page.locator(&quot;body&quot;)).not.toContainText(&quot;First account only&quot;);
++  await expect(action(&quot;Create a group&quot;)).toHaveCount(0);
++  await hold();
++  await other.goto(personal + &quot;?backend=https%3A%2F%2Fcustom.invalid&quot;);
++  await expect(other.getByTestId(&quot;gateway-space-unavailable&quot;)).toBeVisible();
++  await expect(other.locator(&quot;body&quot;)).not.toContainText(&quot;First account only&quot;);
++  const secondSession = await context.request.get(origin + &quot;/auth/session&quot;);
++  assert.equal((await secondSession.json()).subject, &quot;user-2&quot;);
+   assert.deepEqual([...unexpected], []);
+ } finally {
+   await context.close();</pre></details></section>
+<section id="f7"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/gateway/cmd/gateway/canvas_test.go#L14">gateway/cmd/gateway/canvas_test.go:14</a><details><summary>Source changes · +7 −1</summary><pre>diff --git a/gateway/cmd/gateway/canvas_test.go b/gateway/cmd/gateway/canvas_test.go
+index 1a2e799..8843c1d 100644
+--- a/gateway/cmd/gateway/canvas_test.go
++++ b/gateway/cmd/gateway/canvas_test.go
+@@ -19,15 +19,21 @@ func TestCanvasSpaceSelection(t *testing.T) {
+ &#9;if _, err := os.Stat(build + &quot;/index.html&quot;); err != nil {
+ &#9;&#9;t.Fatal(err)
+ &#9;}
++&#9;db, p := newDatabase(t, true), newFakeProvider(t)
+ &#9;files := http.FileServer(http.Dir(build))
+ &#9;canvas := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++&#9;&#9;// Only the test server controls the identity issued on the next login.
++&#9;&#9;if r.Method == http.MethodPost &amp;&amp; r.URL.Path == &quot;/test-next-account&quot; {
++&#9;&#9;&#9;p.loginAs(&quot;user-2&quot;)
++&#9;&#9;&#9;w.WriteHeader(http.StatusNoContent)
++&#9;&#9;&#9;return
++&#9;&#9;}
+ &#9;&#9;if strings.HasPrefix(r.URL.Path, &quot;/spaces/&quot;) {
+ &#9;&#9;&#9;http.ServeFile(w, r, build+&quot;/index.html&quot;)
+ &#9;&#9;&#9;return
+ &#9;&#9;}
+ &#9;&#9;files.ServeHTTP(w, r)
+ &#9;})
+-&#9;db, p := newDatabase(t, true), newFakeProvider(t)
+ &#9;g := startGateway(t, gatewayOptions{db: db, provider: p, canvas: canvas, configure: func(env map[string]string) {
+ &#9;&#9;env[&quot;GATEWAY_GROUP_CREATORS&quot;] = `[[&quot;` + p.issuer() + `&quot;,&quot;user-1&quot;]]`
+ &#9;}})</pre></details></section>
+<section id="f8"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/agent-server-config.ts#L3">src/api/agent-server-config.ts:3</a><details><summary>Source changes · +15 −0</summary><pre>diff --git a/src/api/agent-server-config.ts b/src/api/agent-server-config.ts
+index 7e5175a..590eac4 100644
+--- a/src/api/agent-server-config.ts
++++ b/src/api/agent-server-config.ts
+@@ -1,3 +1,5 @@
++import { isGatewayEnabled } from &quot;./gateway/gateway-config&quot;;
++
+ export const DEFAULT_WORKING_DIR = &quot;workspace/project&quot;;
+
+ export type LockedCloudAuthMode = &quot;api-key&quot; | &quot;cookie&quot;;
+@@ -96,6 +98,7 @@ export function getCookieAuthCloudHost(): string | null {
+ }
+
+ function getConfiguredBaseUrl(): string | null {
++  if (isGatewayEnabled()) return null;
+   return normalizeBaseUrl(import.meta.env.VITE_BACKEND_BASE_URL);
+ }
+
+@@ -117,6 +120,9 @@ function getConfiguredBaseUrl(): string | null {
+  * instead of the onboarding flow.
+  */
+ export function getBakedSessionApiKey(): string | null {
++  // A local session key is a local backend setting: managed mode ignores it.
++  if (isGatewayEnabled()) return null;
++
+   const envKey = trimToNull(import.meta.env.VITE_SESSION_API_KEY);
+   if (envKey) return envKey;
+
+@@ -139,6 +145,9 @@ export function getAgentServerFormDefaults(): AgentServerFormDefaults {
+ }
+
+ export function getLockedCloudHost(): string | null {
++  // Managed mode never locks to, or authenticates against, a Cloud host.
++  if (isGatewayEnabled()) return null;
++
+   const envHost = normalizeCloudHost(import.meta.env.VITE_LOCK_TO_CLOUD);
+   if (envHost) return envHost;
+
+@@ -179,6 +188,9 @@ export function getLockedCloudAuthMode(): LockedCloudAuthMode {
+ }
+
+ export function getAgentServerBaseUrl(): string | null {
++  // The page origin is the gateway, never a local agent server.
++  if (isGatewayEnabled()) return null;
++
+   const configuredUrl = getConfiguredBaseUrl();
+   if (configuredUrl) return configuredUrl;
+
+@@ -194,6 +206,8 @@ export function getAgentServerSessionApiKey(): string | null {
+ }
+
+ export function getAgentServerWorkingDir(): string {
++  if (isGatewayEnabled()) return DEFAULT_WORKING_DIR;
++
+   const envDir = import.meta.env.VITE_WORKING_DIR?.trim();
+   if (envDir) return envDir;
+
+@@ -276,6 +290,7 @@ export function getAgentServerHeaders(): Record&lt;string, string&gt; {
+ }
+
+ export function isAuthRequired(): boolean {
++  if (isGatewayEnabled()) return false;
+   return (
+     import.meta.env.VITE_AUTH_REQUIRED === &quot;true&quot; ||
+     (typeof window !== &quot;undefined&quot; &amp;&amp;</pre></details></section>
+<section id="f9"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/active-store.ts#L30">src/api/backend-registry/active-store.ts:30</a><details><summary>Source changes · +47 −0</summary><pre>diff --git a/src/api/backend-registry/active-store.ts b/src/api/backend-registry/active-store.ts
+index 3957b8b..93a5c03 100644
+--- a/src/api/backend-registry/active-store.ts
++++ b/src/api/backend-registry/active-store.ts
+@@ -1,4 +1,10 @@
+ import { getBackendHealthEntry } from &quot;./health-store&quot;;
++import {
++  isManagedRegistry,
++  makeManagedBackend,
++  managedBackendId,
++  type ManagedScope,
++} from &quot;./managed-backend&quot;;
+ import {
+   readStoredActiveBackend,
+   readStoredBackends,
+@@ -104,6 +110,8 @@ function computeSnapshot(
+  * parameters — keeps the same backend.
+  */
+ function readInitialSelection(backends: Backend[]): BackendSelection | null {
++  // Managed mode ignores the URL and every stored selection.
++  if (isManagedRegistry()) return null;
+   const search = currentLocationSearch();
+   const fromUrl = readBackendSelectionFromUrl(backends, search);
+   if (fromUrl) {
+@@ -129,6 +137,8 @@ let snapshot: Snapshot = computeSnapshot(
+
+ const listeners = new Set&lt;Listener&gt;();
+
++let managedScope: ManagedScope | null = null;
++
+ function notify(): void {
+   listeners.forEach((listener) =&gt; listener());
+ }
+@@ -164,12 +174,16 @@ export function getSnapshot(): Snapshot {
+ }
+
+ export function setActiveSelection(selection: BackendSelection | null): void {
++  // Managed mode has one backend, chosen by the gateway session and the space
++  // in the URL: nothing else can select or persist a backend.
++  if (isManagedRegistry()) return;
+   writeStoredActiveBackend(selection);
+   snapshot = computeSnapshot(snapshot.backends, selection);
+   notify();
+ }
+
+ export function setRegisteredBackends(backends: Backend[]): void {
++  if (isManagedRegistry()) return;
+   writeStoredBackends(backends);
+
+   let nextSelection = snapshot.selection;
+@@ -185,6 +199,38 @@ export function setRegisteredBackends(backends: Backend[]): void {
+   notify();
+ }
+
++export function getManagedScope(): ManagedScope | null {
++  return managedScope;
++}
++
++/**
++ * Managed mode&#x27;s only writer of the registry. The scope names the signed in
++ * account and the space the URL opens; the single backend is derived from it,
++ * so every cache keyed by backend id is also keyed by account and space.
++ * `null` (signed out, no space, space refused) leaves no backend at all.
++ * It never stores anything and does nothing outside managed mode.
++ */
++export function setManagedScope(scope: ManagedScope | null): void {
++  if (!isManagedRegistry()) return;
++  const next = scope
++    ? { ...scope, tenantId: scope.tenantId.toLowerCase() }
++    : null;
++  const unchanged =
++    next === null || managedScope === null
++      ? next === managedScope
++      : managedBackendId(next) === managedBackendId(managedScope);
++  if (unchanged) return;
++  managedScope = next;
++  snapshot = computeManagedSnapshot(next);
++  notify();
++}
++
++function computeManagedSnapshot(scope: ManagedScope | null): Snapshot {
++  if (!scope) return computeSnapshot([], null);
++  const backend = makeManagedBackend(scope);
++  return computeSnapshot([backend], { backendId: backend.id, orgId: null });
++}
++
+ export function subscribeActiveBackend(listener: Listener): () =&gt; void {
+   listeners.add(listener);
+   return () =&gt; {
+@@ -195,6 +241,7 @@ export function subscribeActiveBackend(listener: Listener): () =&gt; void {
+ /** Test-only: re-read storage and clear listeners. */
+
+ export function __resetActiveStoreForTests(): void {
++  managedScope = null;
+   const backends = readStoredBackends();
+   snapshot = computeSnapshot(backends, readInitialSelection(backends));
+   listeners.clear();</pre></details></section>
+<section id="f10"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/health-storage.ts#L4">src/api/backend-registry/health-storage.ts:4</a><details><summary>Source changes · +3 −2</summary><pre>diff --git a/src/api/backend-registry/health-storage.ts b/src/api/backend-registry/health-storage.ts
+index f7ee5b9..a7f5f50 100644
+--- a/src/api/backend-registry/health-storage.ts
++++ b/src/api/backend-registry/health-storage.ts
+@@ -1,4 +1,5 @@
+ import { getUserFacingConnectionErrorMessage } from &quot;#/utils/user-facing-error&quot;;
++import { isManagedRegistry } from &quot;./managed-backend&quot;;
+
+ export const BACKEND_HEALTH_STORAGE_KEY = &quot;openhands-backend-health&quot;;
+
+@@ -39,7 +40,7 @@ function isValidEntry(value: unknown): value is BackendHealthEntry {
+ }
+
+ export function readStoredHealth(): BackendHealthMap {
+-  if (typeof window === &quot;undefined&quot;) return {};
++  if (typeof window === &quot;undefined&quot; || isManagedRegistry()) return {};
+   try {
+     const raw = window.localStorage.getItem(BACKEND_HEALTH_STORAGE_KEY);
+     if (!raw) return {};
+@@ -59,7 +60,7 @@ export function readStoredHealth(): BackendHealthMap {
+ }
+
+ export function writeStoredHealth(map: BackendHealthMap): void {
+-  if (typeof window === &quot;undefined&quot;) return;
++  if (typeof window === &quot;undefined&quot; || isManagedRegistry()) return;
+   try {
+     if (Object.keys(map).length === 0) {
+       window.localStorage.removeItem(BACKEND_HEALTH_STORAGE_KEY);</pre></details></section>
+<section id="f11"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/last-conversation-store.ts#L12">src/api/backend-registry/last-conversation-store.ts:12</a><details><summary>Source changes · +4 −2</summary><pre>diff --git a/src/api/backend-registry/last-conversation-store.ts b/src/api/backend-registry/last-conversation-store.ts
+index 9598446..6ad5619 100644
+--- a/src/api/backend-registry/last-conversation-store.ts
++++ b/src/api/backend-registry/last-conversation-store.ts
+@@ -7,6 +7,8 @@
+ // the dropdown&#x27;s onChange and the data is purely a UX shortcut — losing
+ // it just falls back to the conversations list.
+
++import { isManagedRegistry } from &quot;./managed-backend&quot;;
++
+ export const LAST_CONVERSATION_STORAGE_KEY =
+   &quot;openhands-last-conversation-by-backend&quot;;
+
+@@ -17,7 +19,7 @@ function selectionKey(backendId: string, orgId: string | null): string {
+ }
+
+ function readMap(): StoredMap {
+-  if (typeof window === &quot;undefined&quot;) return {};
++  if (typeof window === &quot;undefined&quot; || isManagedRegistry()) return {};
+   try {
+     const raw = window.localStorage.getItem(LAST_CONVERSATION_STORAGE_KEY);
+     if (!raw) return {};
+@@ -34,7 +36,7 @@ function readMap(): StoredMap {
+ }
+
+ function writeMap(map: StoredMap): void {
+-  if (typeof window === &quot;undefined&quot;) return;
++  if (typeof window === &quot;undefined&quot; || isManagedRegistry()) return;
+   try {
+     window.localStorage.setItem(
+       LAST_CONVERSATION_STORAGE_KEY,</pre></details></section>
+<section id="f12"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/managed-backend.ts#L6">src/api/backend-registry/managed-backend.ts:6</a><details><summary>Source changes · +46 −0</summary><pre>diff --git a/src/api/backend-registry/managed-backend.ts b/src/api/backend-registry/managed-backend.ts
+new file mode 100644
+index 0000000..da36109
+--- /dev/null
++++ b/src/api/backend-registry/managed-backend.ts
+@@ -0,0 +1,46 @@
++import { isGatewayEnabled } from &quot;../gateway/gateway-config&quot;;
++import type { Backend, ManagedScope } from &quot;./types&quot;;
++
++export type { ManagedScope };
++
++export const MANAGED_BACKEND_NAME = &quot;Managed space&quot;;
++
++const MANAGED_BACKEND_ID_PREFIX = &quot;managed&quot;;
++
++/** Whether the registry runs in managed mode: only gateway-provided data counts. */
++export function isManagedRegistry(): boolean {
++  return isGatewayEnabled();
++}
++
++/** Identifies one account across issuers; never shared between two accounts. */
++export function managedAccountKey(
++  scope: Pick&lt;ManagedScope, &quot;issuer&quot; | &quot;subject&quot;&gt;,
++): string {
++  return `${encodeURIComponent(scope.issuer)}:${encodeURIComponent(scope.subject)}`;
++}
++
++/**
++ * Every backend-keyed cache (queries, drafts, last conversation, ...) embeds
++ * the backend id, so putting the account and the space in the id keeps them
++ * from ever being shared across accounts or spaces. `encodeURIComponent`
++ * escapes `:`, so two different scopes can never produce the same id.
++ */
++export function managedBackendId(scope: ManagedScope): string {
++  return `${MANAGED_BACKEND_ID_PREFIX}:${managedAccountKey(scope)}:${scope.tenantId.toLowerCase()}`;
++}
++
++/**
++ * The only backend managed mode has. It carries no host and no key: the
++ * browser reaches the gateway on its own origin and kagent runs behind it.
++ */
++export function makeManagedBackend(scope: ManagedScope): Backend {
++  return {
++    id: managedBackendId(scope),
++    name: MANAGED_BACKEND_NAME,
++    host: &quot;&quot;,
++    apiKey: &quot;&quot;,
++    kind: &quot;cloud&quot;,
++    authMode: &quot;cookie&quot;,
++    managedScope: { ...scope, tenantId: scope.tenantId.toLowerCase() },
++  };
++}</pre></details></section>
+<section id="f13"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/storage.ts#L14">src/api/backend-registry/storage.ts:14</a><details><summary>Source changes · +8 −4</summary><pre>diff --git a/src/api/backend-registry/storage.ts b/src/api/backend-registry/storage.ts
+index daec346..e38ce83 100644
+--- a/src/api/backend-registry/storage.ts
++++ b/src/api/backend-registry/storage.ts
+@@ -3,6 +3,7 @@ import {
+   makeDefaultLocalBackend,
+   makeLockedCloudBackend,
+ } from &quot;./default-backend&quot;;
++import { isManagedRegistry } from &quot;./managed-backend&quot;;
+ import type {
+   Backend,
+   BackendAuthMode,
+@@ -93,7 +94,8 @@ function syncLauncherDefaultLocalBackend(backends: Backend[]): Backend[] {
+ }
+
+ export function writeStoredBackends(backends: Backend[]): void {
+-  if (typeof window === &quot;undefined&quot;) return;
++  // Managed mode keeps nothing about backends in the browser.
++  if (typeof window === &quot;undefined&quot; || isManagedRegistry()) return;
+   try {
+     window.localStorage.setItem(BACKENDS_STORAGE_KEY, JSON.stringify(backends));
+   } catch {
+@@ -102,7 +104,9 @@ export function writeStoredBackends(backends: Backend[]): void {
+ }
+
+ export function readStoredBackends(): Backend[] {
+-  if (typeof window === &quot;undefined&quot;) return [];
++  // Managed mode ignores every locally stored, launcher-seeded or locked
++  // backend: its only backend comes from the gateway session.
++  if (typeof window === &quot;undefined&quot; || isManagedRegistry()) return [];
+
+   try {
+     const lockedCloudBackend = makeLockedCloudBackend();
+@@ -203,7 +207,7 @@ function removeStorageItem(storage: Storage | undefined, key: string): void {
+ }
+
+ export function readStoredActiveBackend(): BackendSelection | null {
+-  if (typeof window === &quot;undefined&quot;) return null;
++  if (typeof window === &quot;undefined&quot; || isManagedRegistry()) return null;
+
+   // Active backend is tab-scoped so reloading tab A does not adopt tab B&#x27;s
+   // backend. localStorage remains a last-used fallback for fresh tabs and old
+@@ -221,7 +225,7 @@ export function readStoredActiveBackend(): BackendSelection | null {
+ export function writeStoredActiveBackend(
+   selection: BackendSelection | null,
+ ): void {
+-  if (typeof window === &quot;undefined&quot;) return;
++  if (typeof window === &quot;undefined&quot; || isManagedRegistry()) return;
+
+   if (!selection) {
+     removeStorageItem(window.sessionStorage, ACTIVE_BACKEND_STORAGE_KEY);</pre></details></section>
+<section id="f14"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/types.ts#L1">src/api/backend-registry/types.ts:1</a><details><summary>Source changes · +17 −0</summary><pre>diff --git a/src/api/backend-registry/types.ts b/src/api/backend-registry/types.ts
+index 07008ea..dc86dce 100644
+--- a/src/api/backend-registry/types.ts
++++ b/src/api/backend-registry/types.ts
+@@ -1,6 +1,17 @@
+ export type BackendKind = &quot;local&quot; | &quot;cloud&quot;;
+ export type BackendAuthMode = &quot;api-key&quot; | &quot;cookie&quot;;
+
++/**
++ * The account and space a managed-mode backend belongs to. `issuer` and
++ * `subject` come from the gateway session, `tenantId` from the space in the
++ * URL that the gateway lists for that account.
++ */
++export interface ManagedScope {
++  issuer: string;
++  subject: string;
++  tenantId: string;
++}
++
+ export interface Backend {
+   id: string;
+   name: string;
+@@ -19,6 +30,12 @@ export interface Backend {
+   marsSessionId?: string;
+   /** The MARS agent config the session was launched from, when known. */
+   marsConfigId?: string;
++  /**
++   * Set only on the single backend of managed mode (the tenant gateway). It
++   * is never stored, edited or used for local agent-server calls, and it has
++   * no host or key: the browser reaches the gateway on its own origin.
++   */
++  managedScope?: ManagedScope;
+ }
+
+ export interface BackendSelection {</pre></details></section>
+<section id="f15"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/backend-registry/url-selection.ts#L19">src/api/backend-registry/url-selection.ts:19</a><details><summary>Source changes · +6 −3</summary><pre>diff --git a/src/api/backend-registry/url-selection.ts b/src/api/backend-registry/url-selection.ts
+index 0461dca..1c4ff09 100644
+--- a/src/api/backend-registry/url-selection.ts
++++ b/src/api/backend-registry/url-selection.ts
+@@ -1,4 +1,5 @@
+ import { LOCKED_CLOUD_BACKEND_ID } from &quot;./default-backend&quot;;
++import { isManagedRegistry } from &quot;./managed-backend&quot;;
+ import type { Backend, BackendSelection, ResolvedActiveBackend } from &quot;./types&quot;;
+
+ /**
+@@ -28,7 +29,9 @@ export function withBackendSelectionParams(
+   active: ResolvedActiveBackend,
+ ): string {
+   const { backend, orgId } = active;
+-  if (!backend.id) return path;
++  // Managed links never carry a backend: the account and space are not put
++  // in an address that can be copied or shared.
++  if (!backend.id || isManagedRegistry()) return path;
+
+   const hashIndex = path.indexOf(&quot;#&quot;);
+   const fragment = hashIndex === -1 ? &quot;&quot; : path.slice(hashIndex);
+@@ -60,7 +63,7 @@ export function readBackendSelectionFromUrl(
+   backends: Backend[],
+   search: string,
+ ): BackendSelection | null {
+-  if (!search) return null;
++  if (!search || isManagedRegistry()) return null;
+
+   let params: URLSearchParams;
+   try {
+@@ -88,7 +91,7 @@ export function readLockedCloudOrgFromUrl(
+   backends: Backend[],
+   search: string,
+ ): BackendSelection | null {
+-  if (!search) return null;
++  if (!search || isManagedRegistry()) return null;
+   let params: URLSearchParams;
+   try {
+     params = new URLSearchParams(search);</pre></details></section>
+<section id="f16"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/gateway/gateway-navigation.ts#L5">src/api/gateway/gateway-navigation.ts:5</a><details><summary>Source changes · +5 −0</summary><pre>diff --git a/src/api/gateway/gateway-navigation.ts b/src/api/gateway/gateway-navigation.ts
+index 38ec673..9caeded 100644
+--- a/src/api/gateway/gateway-navigation.ts
++++ b/src/api/gateway/gateway-navigation.ts
+@@ -5,3 +5,8 @@
+ export function redirectBrowserTo(url: string): void {
+   window.location.assign(url);
+ }
++
++/** Reloads the page so nothing held in memory survives an account change. */
++export function reloadBrowser(): void {
++  window.location.reload();
++}</pre></details></section>
+<section id="f17"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/gateway/managed-boot-purge.ts#L1">src/api/gateway/managed-boot-purge.ts:1</a><details><summary>Source changes · +4 −0</summary><pre>diff --git a/src/api/gateway/managed-boot-purge.ts b/src/api/gateway/managed-boot-purge.ts
+new file mode 100644
+index 0000000..b7ca662
+--- /dev/null
++++ b/src/api/gateway/managed-boot-purge.ts
+@@ -0,0 +1,4 @@
++import { purgeManagedBrowserStorage } from &quot;./managed-storage&quot;;
++
++// Clear Canvas data before modules read storage during initialization.
++purgeManagedBrowserStorage();</pre></details></section>
+<section id="f18"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/gateway/managed-purge.ts#L19">src/api/gateway/managed-purge.ts:19</a><details><summary>Source changes · +50 −0</summary><pre>diff --git a/src/api/gateway/managed-purge.ts b/src/api/gateway/managed-purge.ts
+new file mode 100644
+index 0000000..46bb017
+--- /dev/null
++++ b/src/api/gateway/managed-purge.ts
+@@ -0,0 +1,50 @@
++import type { QueryClient } from &quot;@tanstack/react-query&quot;;
++import { setManagedScope } from &quot;../backend-registry/active-store&quot;;
++import { GATEWAY_QUERY_KEYS } from &quot;#/hooks/query/query-keys&quot;;
++import { isGatewayEnabled } from &quot;./gateway-config&quot;;
++import { purgeManagedBrowserStorage } from &quot;./managed-storage&quot;;
++
++interface PurgeOptions {
++  /**
++   * Keep the gateway access query. A screen that still observes it would
++   * otherwise start a new check as soon as it is removed.
++   */
++  keepAccess?: boolean;
++}
++
++/**
++ * Forgets everything the signed in account left in this browser: the backend
++ * registry scope, every cached query and stored Canvas data. Managed mode only.
++ */
++export function purgeManagedBrowserData(
++  queryClient: QueryClient,
++  { keepAccess = false }: PurgeOptions = {},
++): void {
++  if (!isGatewayEnabled()) return;
++  setManagedScope(null);
++  if (keepAccess) {
++    queryClient.removeQueries({
++      predicate: (query) =&gt; !isGatewayAccessKey(query.queryKey),
++    });
++  } else {
++    queryClient.clear();
++  }
++  purgeManagedBrowserStorage();
++}
++
++/**
++ * Drops the data of the space that was just left. Queries something still
++ * observes (the screen of the new space) are kept, as is the access answer.
++ */
++export function purgeInactiveManagedQueries(queryClient: QueryClient): void {
++  queryClient.removeQueries({
++    predicate: (query) =&gt;
++      query.getObserversCount() === 0 &amp;&amp; !isGatewayAccessKey(query.queryKey),
++  });
++}
++
++function isGatewayAccessKey(queryKey: readonly unknown[]): boolean {
++  return GATEWAY_QUERY_KEYS.access.every(
++    (part, index) =&gt; queryKey[index] === part,
++  );
++}</pre></details></section>
+<section id="f19"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/api/gateway/managed-storage.ts#L32">src/api/gateway/managed-storage.ts:32</a><details><summary>Source changes · +35 −0</summary><pre>diff --git a/src/api/gateway/managed-storage.ts b/src/api/gateway/managed-storage.ts
+new file mode 100644
+index 0000000..56ed027
+--- /dev/null
++++ b/src/api/gateway/managed-storage.ts
+@@ -0,0 +1,35 @@
++import { isGatewayEnabled } from &quot;./gateway-config&quot;;
++
++// Other applications can share this origin. Only remove Canvas data.
++const CANVAS_PREFIXES = [&quot;openhands-&quot;, &quot;oh:&quot;, &quot;conversation-state-&quot;];
++
++function clearStorage(name: &quot;localStorage&quot; | &quot;sessionStorage&quot;): number {
++  let removed = 0;
++  try {
++    const storage = window[name];
++    if (!storage) return 0;
++    const keys: string[] = [];
++    for (let index = 0; index &lt; storage.length; index += 1) {
++      const key = storage.key(index);
++      if (key !== null) keys.push(key);
++    }
++    for (const key of keys) {
++      if (
++        key === &quot;archived-conversations&quot; ||
++        CANVAS_PREFIXES.some((prefix) =&gt; key.startsWith(prefix))
++      ) {
++        storage.removeItem(key);
++        removed += 1;
++      }
++    }
++  } catch {
++    /* Storage access can be blocked independently for each store. */
++  }
++  return removed;
++}
++
++/** Returns the number of Canvas keys removed. */
++export function purgeManagedBrowserStorage(): number {
++  if (typeof window === &quot;undefined&quot; || !isGatewayEnabled()) return 0;
++  return clearStorage(&quot;localStorage&quot;) + clearStorage(&quot;sessionStorage&quot;);
++}</pre></details></section>
+<section id="f20"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/components/features/gateway/gateway-app.tsx#L11">src/components/features/gateway/gateway-app.tsx:11</a><details><summary>Source changes · +10 −2</summary><pre>diff --git a/src/components/features/gateway/gateway-app.tsx b/src/components/features/gateway/gateway-app.tsx
+index d9cf2b7..7edf361 100644
+--- a/src/components/features/gateway/gateway-app.tsx
++++ b/src/components/features/gateway/gateway-app.tsx
+@@ -1,4 +1,6 @@
+ import React from &quot;react&quot;;
++import { useQueryClient } from &quot;@tanstack/react-query&quot;;
++import { purgeManagedBrowserData } from &quot;#/api/gateway/managed-purge&quot;;
+ import { GatewayLoginScreen } from &quot;./gateway-login-screen&quot;;
+ import { GatewaySpaces, useGatewayReturnTo } from &quot;./gateway-spaces&quot;;
+
+@@ -9,9 +11,15 @@ import { GatewaySpaces, useGatewayReturnTo } from &quot;./gateway-spaces&quot;;
+ export function GatewayApp() {
+   const [signedOut, setSignedOut] = React.useState(false);
+   const signIn = useGatewayReturnTo();
++  const queryClient = useQueryClient();
++
++  // Signing out forgets everything the account left in this browser: its
++  // backend, every cached query and stored Canvas data. It runs once the spaces
++  // screen is gone, so no observer starts a new check in between.
++  React.useEffect(() =&gt; {
++    if (signedOut) purgeManagedBrowserData(queryClient);
++  }, [signedOut, queryClient]);
+
+-  // The spaces screen unmounts on sign out, which also drops every cached
+-  // gateway answer (they are not kept once nobody observes them).
+   if (signedOut) {
+     return &lt;GatewayLoginScreen reason=&quot;signed-out&quot; onSignIn={signIn} /&gt;;
+   }</pre></details></section>
+<section id="f21"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/components/features/gateway/gateway-spaces.tsx#L33">src/components/features/gateway/gateway-spaces.tsx:33</a><details><summary>Source changes · +8 −1</summary><pre>diff --git a/src/components/features/gateway/gateway-spaces.tsx b/src/components/features/gateway/gateway-spaces.tsx
+index 9f39444..bacfa7e 100644
+--- a/src/components/features/gateway/gateway-spaces.tsx
++++ b/src/components/features/gateway/gateway-spaces.tsx
+@@ -9,6 +9,7 @@ import {
+   type GatewayGroupNotice,
+ } from &quot;#/hooks/mutation/use-gateway-group-actions&quot;;
+ import { useGatewayMembersAccess } from &quot;#/hooks/mutation/use-gateway-members-access&quot;;
++import { useManagedScopeSync } from &quot;#/hooks/use-managed-scope-sync&quot;;
+ import { useGatewayAccess } from &quot;#/hooks/query/use-gateway-access&quot;;
+ import { buildAgentCanvasPath } from &quot;#/utils/base-path&quot;;
+ import { buildSpacePath, parseGatewayLocation } from &quot;#/utils/gateway-paths&quot;;
+@@ -61,6 +62,13 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
+     onNotice: setNotice,
+   });
+   const membersAccess = useGatewayMembersAccess({ onNotice: setNotice });
++  const location = parseGatewayLocation(currentPath);
++  const listedTenantId =
++    access.status === &quot;ready&quot; &amp;&amp; location.kind === &quot;space&quot;
++      ? (access.tenants.find((tenant) =&gt; tenant.id === location.tenantId)?.id ??
++        null)
++      : null;
++  useManagedScopeSync(access, listedTenantId);
+
+   if (access.status === &quot;loading&quot;) return &lt;GatewayLoading /&gt;;
+   if (access.status === &quot;unauthenticated&quot;) {
+@@ -71,7 +79,6 @@ export function GatewaySpaces({ onSignedOut }: GatewaySpacesProps) {
+   }
+
+   const { session, tenants, canCreateGroup } = access;
+-  const location = parseGatewayLocation(currentPath);
+   const selected =
+     location.kind === &quot;space&quot;
+       ? (tenants.find((tenant) =&gt; tenant.id === location.tenantId) ?? null)</pre></details></section>
+<section id="f22"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/entry.client.tsx#L1">src/entry.client.tsx:1</a><details><summary>Source changes · +2 −0</summary><pre>diff --git a/src/entry.client.tsx b/src/entry.client.tsx
+index de4ace9..137b094 100644
+--- a/src/entry.client.tsx
++++ b/src/entry.client.tsx
+@@ -4,6 +4,8 @@
+  * For more information, see https://remix.run/file-conventions/entry.client
+  */
+
++// Must stay the first import: it clears leftovers before other modules read storage.
++import &quot;./api/gateway/managed-boot-purge&quot;;
+ import { HydratedRouter } from &quot;react-router/dom&quot;;
+ import { startTransition, StrictMode } from &quot;react&quot;;
+ import { hydrateRoot } from &quot;react-dom/client&quot;;</pre></details></section>
+<section id="f23"><a href="https://github.com/pcolson-inherent/OpenHands/blob/e36eb89301f1614ffc5296a871fe724262cf9884/src/hooks/use-managed-scope-sync.ts#L24">src/hooks/use-managed-scope-sync.ts:24</a><details><summary>Source changes · +79 −0</summary><pre>diff --git a/src/hooks/use-managed-scope-sync.ts b/src/hooks/use-managed-scope-sync.ts
+new file mode 100644
+index 0000000..f64eb63
+--- /dev/null
++++ b/src/hooks/use-managed-scope-sync.ts
+@@ -0,0 +1,79 @@
++import React from &quot;react&quot;;
++import { useQueryClient } from &quot;@tanstack/react-query&quot;;
++import { setManagedScope } from &quot;#/api/backend-registry/active-store&quot;;
++import { managedAccountKey } from &quot;#/api/backend-registry/managed-backend&quot;;
++import { isGatewayEnabled } from &quot;#/api/gateway/gateway-config&quot;;
++import { reloadBrowser } from &quot;#/api/gateway/gateway-navigation&quot;;
++import {
++  purgeInactiveManagedQueries,
++  purgeManagedBrowserData,
++} from &quot;#/api/gateway/managed-purge&quot;;
++import type { GatewayAccess } from &quot;./query/use-gateway-access&quot;;
++
++/**
++ * Keeps the backend registry in step with what the gateway says: one backend,
++ * for the signed in account and the space the URL opens, and none while the
++ * access is being checked, unavailable or refused.
++ *
++ * - Leaving a space drops the data nothing observes any more, so a space never
++ *   sees what another one cached.
++ * - A session that is gone drops everything the account cached.
++ * - A different account than the one this page showed (changed in another tab)
++ *   drops everything and reloads, so nothing held in memory survives.
++ */
++export function useManagedScopeSync(
++  access: GatewayAccess,
++  tenantId: string | null,
++): void {
++  const queryClient = useQueryClient();
++  const shownAccount = React.useRef&lt;string | null&gt;(null);
++  const shownTenant = React.useRef&lt;string | null&gt;(null);
++
++  const ready = access.status === &quot;ready&quot; ? access.session : null;
++  const issuer = ready?.issuer ?? null;
++  const subject = ready?.subject ?? null;
++  const unauthenticated = access.status === &quot;unauthenticated&quot;;
++
++  React.useEffect(() =&gt; {
++    // The gateway screens only exist in managed mode; stay inert anywhere else.
++    if (!isGatewayEnabled()) return;
++    if (unauthenticated) {
++      shownAccount.current = null;
++      shownTenant.current = null;
++      purgeManagedBrowserData(queryClient, { keepAccess: true });
++      return;
++    }
++    if (issuer === null || subject === null) {
++      // Loading or unavailable: the previous account is not shown meanwhile.
++      setManagedScope(null);
++      return;
++    }
++
++    const account = managedAccountKey({ issuer, subject });
++    if (shownAccount.current !== null &amp;&amp; shownAccount.current !== account) {
++      shownAccount.current = null;
++      shownTenant.current = null;
++      purgeManagedBrowserData(queryClient, { keepAccess: true });
++      reloadBrowser();
++      return;
++    }
++    shownAccount.current = account;
++
++    if (tenantId === null) {
++      // The space is gone (left, archived, refused): drop what it cached.
++      if (shownTenant.current !== null)
++        purgeInactiveManagedQueries(queryClient);
++      shownTenant.current = null;
++      setManagedScope(null);
++      return;
++    }
++    if (shownTenant.current !== null &amp;&amp; shownTenant.current !== tenantId) {
++      purgeInactiveManagedQueries(queryClient);
++    }
++    shownTenant.current = tenantId;
++    setManagedScope({ issuer, subject, tenantId });
++  }, [queryClient, unauthenticated, issuer, subject, tenantId]);
++
++  // Leaving managed mode&#x27;s screens (sign out) leaves no backend behind.
++  React.useEffect(() =&gt; () =&gt; setManagedScope(null), []);
++}</pre></details></section>
+</main>
